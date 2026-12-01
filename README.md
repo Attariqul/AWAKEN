@@ -9,7 +9,7 @@
 [![Database](https://img.shields.io/badge/SQLite-WAL%20Mode-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/wal.html)
 [![Security](https://img.shields.io/badge/LAN%20Sync-AES--256--GCM%20%2B%20HMAC--SHA256-16A34A)](https://en.wikipedia.org/wiki/Authenticated_encryption)
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows-6366F1)](#target-perangkat)
-[![Tests](https://img.shields.io/badge/Tests-22%2F22%20Passing-22C55E)](#pengujian-otomatis)
+[![Tests](https://img.shields.io/badge/Tests-27%2F27%20Passing-22C55E)](#pengujian-otomatis)
 
 *100% lokal tanpa server cloud • State deterministik berbasis event log • Terenkripsi end-to-end di jaringan Wi-Fi bersama*
 
@@ -35,9 +35,11 @@
 
 ## Fitur Utama per Modul
 
-### 1. Dashboard Terpadu
+### 1. Dashboard Terpadu (*Bento UI* & *Design System*)
+- Antarmuka *Bento Grid* responsif berbasis token semantik (`AwakenTokens` / `AwakenTheme`) dengan kontras WCAG AA (`>= 4.5:1`) di mode Gelap & Terang, angka tabular untuk saldo dan jam, serta komponen reusable (`AwakenHeroCard`, `AwakenSurfaceCard`, `AwakenStatusBadge`, `AwakenMetricTile`) terdokumentasi di `design-system/awaken/MASTER.md`.
 - Ringkasan **Total Saldo**, pemasukan, dan pengeluaran bulan berjalan secara deterministik.
-- Daftar **Habit Hari Ini** dengan tombol *check-in* 1-ketuk dan indikator *streak* tertinggi.
+- Kartu **Jadwal Hari Ini** yang menampilkan agenda dari modul Jadwal Mingguan beserta tombol cepat **Import Jadwal Excel**.
+- Daftar **Habit Hari Ini** dengan tombol *check-in* 1-ketuk, bilah progres harian, dan indikator *streak* tertinggi (ikon vektor penuh).
 - Kartu **Alarm Terdekat** dengan sakelar aktif/nonaktif cepat.
 - Indikator status jaringan LAN (*Host Aktif*, *Terhubung*, atau *Mode Offline*) serta tombol *Quick Actions*.
 
@@ -59,8 +61,13 @@
 - ***Streak Freeze*:** Perlindungan *streak* berstatus `frozen` dengan kuota bergulir per 7 hari (`freeze_quota`).
 - **Lencana & *Heatmap* Konsistensi:** Lencana pencapaian (`3`, `7`, `14`, `30`, `60`, `100` hari) dan kalender *heatmap* **28 hari & 90 hari**.
 
-### 4. Alarm Lintas Perangkat & Diagnostik HyperOS
+### 4. Alarm Lintas Perangkat, Jadwal Mingguan & Import Excel (`.xlsx` / `.csv`)
 - **CRUD Alarm Lengkap:** Judul, format 24-jam `HH:MM`, aturan pengulangan (`once`, `daily`, `alternate_day`, `specific_days`), durasi *snooze* (`1..60` menit), opsi `sync_dismiss`, dan penautan ke *Habit* (`linked_habit_id`).
+- **Import Jadwal dari Excel (`.xlsx` / `.csv`):**
+  - Parser murni-Dart (`ExcelScheduleImporter`) yang mendukung workbook `.xlsx` multi-sheet maupun `.csv` (pemisah `,` dan `;`).
+  - Deteksi kolom otomatis (Indonesia & Inggris: `Hari`, `Jam Mulai`, `Jam Selesai`, `Judul`/`Mata Kuliah`, `Kategori`, `Ruang/Lokasi`, `Catatan`), pemecahan rentang waktu (`07:30 - 09:10`), konversi angka serial waktu Excel, serta ekspansi multi-hari (`Senin, Rabu`, `Sen-Kam`, `Setiap Hari`).
+  - Pembuatan template `.xlsx` siap pakai (`Simpan Template .xlsx` / `Unduh Template .xlsx`), pratinjau dengan *checkbox*, opsi lewati duplikat, dan pembuatan **alarm otomatis** per jadwal (`Tepat jam`, `-10 mnt`, `-15 mnt`, `-30 mnt`).
+- **Tab Jadwal Mingguan:** Filter harian (`Semua`, `Sen`–`Min`), tambah jadwal manual, pembuatan alarm 1-klik per item jadwal, serta sinkronisasi antarperangkat via LAN (`schedule_items`).
 - **Tautan Alarm → Habit:** Notifikasi/dialog alarm berbunyi menyediakan aksi langsung **Matikan**, **Snooze**, dan **Tandai Habit Selesai**.
 - ***Profil Senyap Kuliah* (*Quiet Hours*):** Opsi penundaan pemicuan terjadwal di hari & jam kuliah aktif (default Senin–Kamis).
 - **Cek Kesehatan Alarm HyperOS (`/alarms/diagnostics`):** Memeriksa izin *Exact Alarm*, *Notifikasi*, dan *Battery Optimization* di Android serta menampilkan panduan konfigurasi *Autostart*, *No Restrictions*, dan *Lock in Recents* untuk POCO F6.
@@ -122,10 +129,10 @@ sequenceDiagram
 
 ## Skema Basis Data & Evolusi Modular
 
-### SQLite WAL (9 Tabel + 9 Indeks)
+### SQLite WAL (Schema v2: 10 Tabel + 10 Indeks)
 Database diinisialisasi oleh `AppDatabase` (`lib/core/database/app_database.dart`) dengan `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, dan `PRAGMA synchronous = NORMAL`:
 - **Lokal (tidak disinkronkan):** `app_meta`, `paired_devices`, `sync_logs` *(shared secret disimpan terpisah di OS Keystore / Windows Credential Manager melalui `SecretStore`)*.
-- **Tersinkronisasi via LAN:** `wallets`, `transactions`, `budgets`, `habits`, `habit_logs` *(dengan indeks unik parsial `uq_habit_log_active`)*, dan `alarms`.
+- **Tersinkronisasi via LAN:** `wallets`, `transactions`, `budgets`, `habits`, `habit_logs` *(dengan indeks unik parsial `uq_habit_log_active`)*, `alarms`, dan `schedule_items`.
 
 ### Jalur Evolusi v2.0 (Rust FFI Ready)
 Lapisan kriptografi (`CryptoProvider`) dan transport sinkronisasi (`SyncTransport`) dipisahkan di balik antarmuka abstrak, sehingga modul kripto/jaringan Dart dapat digantikan implementasi Rust via `flutter_rust_bridge` di masa mendatang tanpa mengubah UI maupun skema SQLite.
@@ -138,6 +145,9 @@ Lapisan kriptografi (`CryptoProvider`) dan transport sinkronisasi (`SyncTranspor
 AWAKEN/
 ├── android/
 │   └── app/src/main/AndroidManifest.xml
+├── design-system/
+│   └── awaken/
+│       └── MASTER.md
 ├── lib/
 │   ├── main.dart
 │   ├── app.dart
@@ -151,22 +161,28 @@ AWAKEN/
 │   │   │   ├── app_database.dart
 │   │   │   └── sync_record_mixin.dart
 │   │   ├── providers/app_providers.dart
-│   │   └── utils/
-│   │       ├── currency_formatter.dart
-│   │       └── date_time_utils.dart
+│   │   ├── theme/
+│   │   │   └── awaken_theme.dart
+│   │   ├── utils/
+│   │   │   ├── currency_formatter.dart
+│   │   │   └── date_time_utils.dart
+│   │   └── widgets/
+│   │       └── awaken_ui.dart
 │   ├── data/
-│   │   ├── models/        # 8 model (Wallet, Transaction, Budget, Habit, HabitLog, Alarm, PairedDevice, SyncLog)
-│   │   └── repositories/  # FinanceRepository, HabitRepository, AlarmRepository, SyncRepository
+│   │   ├── models/        # 9 model (Wallet, Transaction, Budget, Habit, HabitLog, Alarm, ScheduleItem, PairedDevice, SyncLog)
+│   │   └── repositories/  # FinanceRepository, HabitRepository, AlarmRepository, ScheduleRepository, SyncRepository
 │   ├── domain/services/
 │   │   ├── finance_calculator.dart
 │   │   ├── streak_engine.dart
-│   │   └── alarm_scheduler.dart
+│   │   ├── alarm_scheduler.dart
+│   │   └── excel_schedule_importer.dart
 │   ├── features/
 │   │   ├── dashboard/dashboard_screen.dart
 │   │   ├── finance/finance_screen.dart
 │   │   ├── habits/habits_screen.dart
 │   │   ├── alarms/
 │   │   │   ├── alarms_screen.dart
+│   │   │   ├── excel_import_dialog.dart
 │   │   │   └── hyperos_diagnostics_screen.dart
 │   │   └── sync/sync_screen.dart
 │   └── sync/
@@ -177,6 +193,7 @@ AWAKEN/
 │       └── lan_discovery.dart
 └── test/
     ├── aes_hmac_crypto_test.dart
+    ├── excel_schedule_importer_test.dart
     ├── finance_calculator_test.dart
     ├── streak_engine_test.dart
     ├── lww_merger_test.dart
@@ -224,13 +241,14 @@ Agar alarm tepat waktu meski layar terkunci atau setelah ponsel *restart*, buka 
 
 ## Pengujian Otomatis
 
-Seluruh **22 pengujian** di 6 berkas *test suite* tervalidasi lulus (`flutter analyze --no-pub` bersih tanpa isu):
+Seluruh **27 pengujian** di 7 berkas *test suite* tervalidasi lulus (`flutter analyze --no-pub` bersih tanpa isu):
 
 | Suite Tes | Cakupan Verifikasi |
 | :--- | :--- |
 | `aes_hmac_crypto_test.dart` | Derivasi kunci X25519 + PIN HKDF, *round-trip* AES-256-GCM + HMAC-SHA256, penolakan *tampering*, token WebSocket. |
+| `excel_schedule_importer_test.dart` | *Round-trip* template `.xlsx`, deteksi header ID/EN, pemecahan rentang jam & serial Excel, ekspansi multi-hari, CSV `;`, dan sinkronisasi `schedule_items` via `LwwMerger`. |
 | `finance_calculator_test.dart` | Saldo multi-dompet (`income`/`expense`/`transfer`), pengabaian *soft-delete*, status anggaran `<75%`/`75–99%`/`≥100%`, ekspor CSV. |
 | `streak_engine_test.dart` | `daily`, `alternate_day` (`rest` menjaga *streak*), `specific_days`, kuota *Streak Freeze*, lencana, *heatmap* 28/90 hari. |
 | `lww_merger_test.dart` | *Merge* LWW atomik SQLite, *tie-breaker* `updated_by_device`, *tombstone*, resolusi tabrakan `uq_habit_log_active`. |
 | `lan_sync_integration_test.dart` | Simulasi **Offline Split-Brain** 2 DB + server & klien LAN nyata: *lockout* 3× PIN salah, konvergensi data, *replay/clock skew*, WebSocket `alarm_dismissed`. |
-| `widget_smoke_test.dart` | Rendering penuh `AwakenApp` pada 5 tab utama, rute diagnostik HyperOS, serta alur pembuatan dompet, *habit*, dan alarm. |
+| `widget_smoke_test.dart` | Rendering penuh `AwakenApp` pada 5 tab utama, rute diagnostik HyperOS, alur dompet/*habit*/alarm, serta uji responsif tab Jadwal & dialog Import Excel di desktop (`1280×800`) dan mobile (`390×844`). |

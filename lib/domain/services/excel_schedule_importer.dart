@@ -137,6 +137,32 @@ class ExcelScheduleImporter {
     return DecodedWorkbook(sheets: sheets);
   }
 
+  /// Memilih nama sheet terbaik yang berisi paling banyak jadwal valid.
+  String pickBestSheet(DecodedWorkbook workbook) {
+    if (workbook.sheetNames.isEmpty) return '';
+    var bestName = workbook.sheetNames.first;
+    var bestCount = -1;
+    var bestBonus = -1;
+
+    for (final name in workbook.sheetNames) {
+      final rows = workbook.sheets[name] ?? const <List<String>>[];
+      final count = parseSheetRows(rows).entries.length;
+      final lower = name.toLowerCase();
+      final bonus = (lower.contains('jadwal') ||
+              lower.contains('schedule') ||
+              lower.contains('kuliah') ||
+              lower.contains('mingguan'))
+          ? 1
+          : 0;
+      if (count > bestCount || (count == bestCount && bonus > bestBonus)) {
+        bestCount = count;
+        bestBonus = bonus;
+        bestName = name;
+      }
+    }
+    return bestName;
+  }
+
   /// Mem-parsing matriks baris menjadi entri jadwal terstruktur dengan validasi & peringatan.
   ScheduleImportPreview parseSheetRows(List<List<String>> rawRows) {
     final rows = rawRows
@@ -150,6 +176,11 @@ class ExcelScheduleImporter {
       );
     }
 
+    final matrixPreview = _tryParseMatrixSheet(rows);
+    if (matrixPreview != null) {
+      return matrixPreview;
+    }
+
     final headerDetection = _detectHeaderRow(rows);
     final startRowIdx = headerDetection.headerRowIndex >= 0
         ? headerDetection.headerRowIndex + 1
@@ -157,6 +188,19 @@ class ExcelScheduleImporter {
     final colMap = headerDetection.headerRowIndex >= 0
         ? headerDetection.columns
         : _inferPositionalColumns(rows.first);
+
+    final bannerText = rows
+        .take(startRowIdx > 0 ? startRowIdx : 1)
+        .expand((r) => r)
+        .join(' ')
+        .toLowerCase();
+    final inferredCategory = (bannerText.contains('mata kuliah') ||
+            bannerText.contains('matkul') ||
+            bannerText.contains('krs') ||
+            bannerText.contains('sks') ||
+            bannerText.contains('kuliah'))
+        ? 'Kuliah'
+        : 'Umum';
 
     final entries = <ParsedScheduleEntry>[];
     final warnings = <String>[];
@@ -181,6 +225,11 @@ class ExcelScheduleImporter {
 
       if (title.isEmpty && rawDay.isEmpty && rawStart.isEmpty) {
         continue;
+      }
+
+      // Hentikan pemindaian tabel utama saat menyentuh baris TOTAL / REKAP / bagian baru
+      if (entries.isNotEmpty && _isFooterOrSectionBreak(row, title, rawDay, rawStart)) {
+        break;
       }
 
       if (title.isEmpty) {
@@ -212,7 +261,7 @@ class ExcelScheduleImporter {
             startTime: timeRange.start,
             endTime: timeRange.end,
             title: title,
-            category: category.isEmpty ? 'Umum' : category,
+            category: category.isEmpty ? inferredCategory : category,
             location: location,
             note: note,
           ),
@@ -225,6 +274,37 @@ class ExcelScheduleImporter {
       warnings: warnings,
       detectedHeaders: headerDetection.detectedLabels,
     );
+  }
+
+  static bool _isFooterOrSectionBreak(
+    List<String> row,
+    String title,
+    String rawDay,
+    String rawStart,
+  ) {
+    final firstNonEmpty = row
+        .firstWhere((c) => c.trim().isNotEmpty, orElse: () => '')
+        .trim()
+        .toLowerCase();
+    final lowerTitle = title.trim().toLowerCase();
+    for (final marker in const <String>[
+      'total',
+      'rekap',
+      'jumlah',
+      'ringkasan',
+      'catatan penting',
+    ]) {
+      if (firstNonEmpty.startsWith(marker) || lowerTitle.startsWith(marker)) {
+        return true;
+      }
+    }
+    if (rawDay.isEmpty && rawStart.isEmpty) {
+      final nonEmptyCount = row.where((c) => c.trim().isNotEmpty).length;
+      if (nonEmptyCount <= 1) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Menghasilkan berkas template `.xlsx` yang valid dengan contoh jadwal siap edit.
@@ -394,9 +474,14 @@ class ExcelScheduleImporter {
     return '$h:$m';
   }
 
-  /// Mem-parsing string hari (`Senin`, `Sen-Kam`, `Mon, Wed`, `Setiap Hari`, `1..7`).
+  /// Mem-parsing string hari (`Senin`, `Sen-Kam`, `Kamis\n(Terpadat)`, `Mon, Wed`, `Setiap Hari`, `1..7`).
   static List<int> parseDays(String raw) {
-    final cleaned = raw.trim().toLowerCase();
+    final withoutParens = raw.replaceAll(RegExp(r'\([^)]*\)'), ' ');
+    final cleaned = withoutParens
+        .replaceAll(RegExp(r'[\r\n]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .toLowerCase();
     if (cleaned.isEmpty) return const <int>[];
 
     if (cleaned == 'setiap hari' ||
@@ -817,6 +902,267 @@ class ExcelScheduleImporter {
   }
 
   // ---------------------------------------------------------------------------
+  // Matrix Timetable Detection & Parsing (e.g. Jadwal Mingguan per Blok Waktu)
+  // ---------------------------------------------------------------------------
+
+  static ScheduleImportPreview? _tryParseMatrixSheet(List<List<String>> rows) {
+    final scanLimit = rows.length < 10 ? rows.length : 10;
+    final headerRangeRegex = RegExp(
+      r'([0-9]{1,2}[:.][0-9]{2})\s*(?:-|–|—|s\.?d\.?|to)\s*([0-9]{1,2}[:.][0-9]{2})',
+      caseSensitive: false,
+    );
+
+    for (var r = 0; r < scanLimit; r++) {
+      final row = rows[r];
+      int? dayCol;
+      int? noteCol;
+      final timeBlocks =
+          <({int col, String label, String startTime, String endTime})>[];
+
+      for (var c = 0; c < row.length; c++) {
+        final rawHeader = row[c].trim();
+        if (rawHeader.isEmpty) continue;
+        final lower = rawHeader.toLowerCase();
+
+        if (dayCol == null &&
+            (lower == 'hari' ||
+                lower == 'day' ||
+                lower == 'days' ||
+                lower == 'weekday')) {
+          dayCol = c;
+          continue;
+        }
+
+        final rangeMatch = headerRangeRegex.firstMatch(rawHeader);
+        if (rangeMatch != null) {
+          final s = parseSingleTime(rangeMatch.group(1)!);
+          final e = parseSingleTime(rangeMatch.group(2)!);
+          if (s != null) {
+            final cleanBlockLabel = rawHeader
+                .replaceAll(RegExp(r'\([^)]*\)'), '')
+                .replaceAll(RegExp(r'[-–—]+\s*.*$'), '')
+                .trim();
+            timeBlocks.add((
+              col: c,
+              label: cleanBlockLabel.isEmpty ? 'Jadwal' : cleanBlockLabel,
+              startTime: s,
+              endTime: e ?? '',
+            ));
+            continue;
+          }
+        }
+
+        if (noteCol == null &&
+            (lower.contains('fokus') ||
+                lower.contains('catatan') ||
+                lower.contains('note'))) {
+          noteCol = c;
+        }
+      }
+
+      if (dayCol == null || timeBlocks.length < 2) continue;
+
+      final entries = <ParsedScheduleEntry>[];
+      for (var i = r + 1; i < rows.length; i++) {
+        final dataRow = rows[i];
+        final rowNum = i + 1;
+        final rawDay = dayCol < dataRow.length ? dataRow[dayCol].trim() : '';
+        if (rawDay.isEmpty) {
+          if (entries.isNotEmpty) break;
+          continue;
+        }
+
+        final days = parseDays(rawDay);
+        if (days.isEmpty) {
+          if (entries.isNotEmpty) break;
+          continue;
+        }
+
+        final rowNote =
+            (noteCol != null && noteCol < dataRow.length)
+                ? dataRow[noteCol].trim()
+                : '';
+
+        for (final block in timeBlocks) {
+          if (block.col >= dataRow.length) continue;
+          final cellText = dataRow[block.col].trim();
+          if (cellText.isEmpty) continue;
+
+          final parsedLines = _parseMatrixCellLines(
+            cellText: cellText,
+            blockLabel: block.label,
+            defaultStart: block.startTime,
+            defaultEnd: block.endTime,
+          );
+
+          for (final day in days) {
+            for (final item in parsedLines) {
+              entries.add(
+                ParsedScheduleEntry(
+                  sourceRowNumber: rowNum,
+                  dayOfWeek: day,
+                  startTime: item.startTime,
+                  endTime: item.endTime,
+                  title: item.title,
+                  category: item.category,
+                  location: item.location,
+                  note: rowNote,
+                ),
+              );
+            }
+          }
+        }
+      }
+
+      return ScheduleImportPreview(
+        entries: entries,
+        warnings: const <String>[],
+        detectedHeaders: <String, String>{
+          'mode': 'Matriks Mingguan',
+          'day': row[dayCol].trim(),
+          'blocks': '${timeBlocks.length} blok waktu',
+        },
+      );
+    }
+
+    return null;
+  }
+
+  static List<
+      ({
+        String startTime,
+        String endTime,
+        String title,
+        String category,
+        String location,
+      })> _parseMatrixCellLines({
+    required String cellText,
+    required String blockLabel,
+    required String defaultStart,
+    required String defaultEnd,
+  }) {
+    final rawLines = cellText
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (rawLines.isEmpty) return const [];
+
+    final lineTimePrefix = RegExp(
+      r'^([0-9]{1,2}[:.][0-9]{2})\s*(?:[-–—]\s*([0-9]{1,2}[:.][0-9]{2}))?\s*(?:[:.\-–—]\s*)?(.*)$',
+    );
+    final hasAnyTimedLine = rawLines.any((l) {
+      final m = lineTimePrefix.firstMatch(l);
+      return m != null && parseSingleTime(m.group(1)!) != null;
+    });
+
+    if (!hasAnyTimedLine) {
+      final combined = rawLines.join(' ');
+      return <({
+        String startTime,
+        String endTime,
+        String title,
+        String category,
+        String location,
+      })>[
+        (
+          startTime: defaultStart,
+          endTime: defaultEnd,
+          title: combined,
+          category: _inferMatrixCategory(combined, blockLabel),
+          location: _extractRoomTag(combined),
+        ),
+      ];
+    }
+
+    final items = <({
+      String startTime,
+      String endTime,
+      String title,
+      String category,
+      String location,
+    })>[];
+
+    for (final line in rawLines) {
+      final m = lineTimePrefix.firstMatch(line);
+      if (m != null) {
+        final s = parseSingleTime(m.group(1)!);
+        if (s != null) {
+          final e =
+              m.group(2) != null ? (parseSingleTime(m.group(2)!) ?? '') : '';
+          var title = (m.group(3) ?? '').trim();
+          if (title.isEmpty) title = line;
+          title = title.replaceFirst(RegExp(r'\.$'), '').trim();
+          items.add((
+            startTime: s,
+            endTime: e.isNotEmpty ? e : (items.isEmpty ? '' : defaultEnd),
+            title: title,
+            category: _inferMatrixCategory(title, blockLabel),
+            location: _extractRoomTag(title),
+          ));
+          continue;
+        }
+      }
+
+      if (items.isNotEmpty) {
+        final prev = items.removeLast();
+        final mergedTitle = '${prev.title} · $line';
+        items.add((
+          startTime: prev.startTime,
+          endTime: prev.endTime,
+          title: mergedTitle,
+          category: _inferMatrixCategory(mergedTitle, blockLabel),
+          location:
+              prev.location.isNotEmpty ? prev.location : _extractRoomTag(line),
+        ));
+      } else {
+        items.add((
+          startTime: defaultStart,
+          endTime: defaultEnd,
+          title: line,
+          category: _inferMatrixCategory(line, blockLabel),
+          location: _extractRoomTag(line),
+        ));
+      }
+    }
+
+    return items;
+  }
+
+  static String _inferMatrixCategory(String text, String blockLabel) {
+    final lower = text.toLowerCase();
+    if (lower.contains('kuliah')) return 'Kuliah';
+    if (lower.contains('olahraga') || lower.contains('calisthenics')) {
+      return 'Olahraga';
+    }
+    if (lower.contains('sertifikat')) return 'Sertifikat';
+    if (lower.contains('lab') ||
+        lower.contains('ctf') ||
+        lower.contains('study') ||
+        lower.contains('teori') ||
+        lower.contains('tugas')) {
+      return 'Belajar & Lab';
+    }
+    if (lower.contains('screen-off') ||
+        lower.contains('journaling') ||
+        lower.contains('tidur')) {
+      return 'Rutinitas Malam';
+    }
+    if (lower.contains('istirahat') || lower.contains('ibadah')) {
+      return 'Istirahat';
+    }
+    return blockLabel;
+  }
+
+  static String _extractRoomTag(String text) {
+    final match = RegExp(
+      r'\(((?:IF\s*-\s*)?(?:RK|Lab|Ruang)[^)]+)\)',
+      caseSensitive: false,
+    ).firstMatch(text);
+    return match?.group(1)?.trim() ?? '';
+  }
+
+  // ---------------------------------------------------------------------------
   // Header Detection & Column Mapping
   // ---------------------------------------------------------------------------
 
@@ -825,7 +1171,7 @@ class ExcelScheduleImporter {
     Map<String, int> columns,
     Map<String, String> detectedLabels,
   }) _detectHeaderRow(List<List<String>> rows) {
-    final scanLimit = rows.length < 5 ? rows.length : 5;
+    final scanLimit = rows.length < 10 ? rows.length : 10;
     for (var r = 0; r < scanLimit; r++) {
       final row = rows[r];
       final columns = <String, int>{};
@@ -892,7 +1238,7 @@ class ExcelScheduleImporter {
 
     const dayAliases = <String>['hari', 'weekday', 'days', 'day'];
     for (final alias in dayAliases) {
-      if (cell == alias || cell.contains(alias)) return 'day';
+      if (cell == alias || cell.startsWith('$alias ')) return 'day';
     }
 
     const titleAliases = <String>[
@@ -931,7 +1277,6 @@ class ExcelScheduleImporter {
       'ruang',
       'lokasi',
       'tempat',
-      'kelas',
       'location',
       'room',
     ];
@@ -942,6 +1287,7 @@ class ExcelScheduleImporter {
     const noteAliases = <String>[
       'catatan',
       'keterangan',
+      'sinergi',
       'dosen',
       'pengajar',
       'notes',

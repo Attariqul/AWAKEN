@@ -37,6 +37,7 @@ class _ExcelImportDialogState extends State<_ExcelImportDialog> {
 
   String? _fileName;
   DecodedWorkbook? _workbook;
+  Map<String, int> _sheetCounts = const <String, int>{};
   String? _selectedSheet;
   ScheduleImportPreview? _preview;
   Set<int> _selectedIndices = <int>{};
@@ -66,14 +67,22 @@ class _ExcelImportDialogState extends State<_ExcelImportDialog> {
       final bytes = await file.readAsBytes();
       final importer = widget.parentRef.read(excelScheduleImporterProvider);
       final wb = importer.decodeWorkbook(bytes, fileName: file.name);
-      final firstSheet = wb.sheetNames.first;
-      final preview = importer.parseSheetRows(wb.sheets[firstSheet]!);
+      final counts = <String, int>{
+        for (final name in wb.sheetNames)
+          name: importer
+              .parseSheetRows(wb.sheets[name] ?? const <List<String>>[])
+              .entries
+              .length,
+      };
+      final bestSheet = importer.pickBestSheet(wb);
+      final preview = importer.parseSheetRows(wb.sheets[bestSheet]!);
 
       if (!mounted) return;
       setState(() {
         _fileName = file.name;
         _workbook = wb;
-        _selectedSheet = firstSheet;
+        _sheetCounts = counts;
+        _selectedSheet = bestSheet;
         _preview = preview;
         _selectedIndices = Set<int>.from(
           List<int>.generate(preview.entries.length, (i) => i),
@@ -325,10 +334,13 @@ class _ExcelImportDialogState extends State<_ExcelImportDialog> {
                   decoration: const InputDecoration(labelText: 'Pilih Sheet'),
                   items: _workbook!.sheetNames
                       .map(
-                        (s) => DropdownMenuItem<String>(
-                          value: s,
-                          child: Text(s),
-                        ),
+                        (s) {
+                          final count = _sheetCounts[s] ?? 0;
+                          return DropdownMenuItem<String>(
+                            value: s,
+                            child: Text('$s ($count jadwal)'),
+                          );
+                        },
                       )
                       .toList(),
                   onChanged: (v) {

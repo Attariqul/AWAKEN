@@ -73,6 +73,94 @@ void main() {
       expect(ExcelScheduleImporter.subtractMinutesFromHhmm('07:30', 15), '07:15');
       expect(ExcelScheduleImporter.subtractMinutesFromHhmm('00:10', 15), '23:55');
     });
+
+    test('pickBestSheet skips Dashboard and parses KRS Jadwal Kuliah cleanly without Kelas override or TOTAL warnings', () {
+      final workbook = DecodedWorkbook(
+        sheets: <String, List<List<String>>>{
+          'Dashboard': <List<String>>[
+            <String>['DASHBOARD ROADMAP'],
+            <String>['Indikator', 'Capaian', 'Target'],
+            <String>['Total SKS', '21', '21'],
+          ],
+          'Jadwal Kuliah': <List<String>>[
+            <String>['JADWAL KULIAH RESMI (KRS) - SEMESTER AKTIF (21 SKS)'],
+            <String>['Seluruh kuliah berlangsung Senin-Kamis.'],
+            <String>['No', 'Kelas', 'Kode', 'Nama Mata Kuliah', 'SKS', 'Hari', 'Jam', 'Ruangan', 'Sinergi dengan Roadmap'],
+            <String>['1', 'A1', 'INF1133', 'ALGORITMA DAN STRUKTUR DATA II', '3', 'Selasa', '10:40 - 13:10', 'IF - Lab. Komp 4', 'Fondasi Python'],
+            <String>['2', 'A3', 'INF1233', 'KEAMANAN SISTEM KOMPUTER', '3', 'Kamis', '10:40 - 13:10', 'IF - Ruang Kuliah 1.8', 'Hardening'],
+            <String>['TOTAL', '', '', 'Total Kredit Semester', '', '4 Hari Kuliah', 'Senin - Kamis', '', ''],
+            <String>['Hari', 'Jumlah MK', 'Rentang Kuliah'],
+            <String>['Senin', '1', '14:00 - 16:30'],
+          ],
+        },
+      );
+
+      final bestSheet = importer.pickBestSheet(workbook);
+      expect(bestSheet, 'Jadwal Kuliah');
+
+      final preview = importer.parseSheetRows(workbook.sheets[bestSheet]!);
+      expect(preview.warnings, isEmpty);
+      expect(preview.entries.length, 2);
+      expect(preview.entries.first.title, 'ALGORITMA DAN STRUKTUR DATA II');
+      expect(preview.entries.first.dayOfWeek, 2);
+      expect(preview.entries.first.startTime, '10:40');
+      expect(preview.entries.first.endTime, '13:10');
+      expect(preview.entries.first.location, 'IF - Lab. Komp 4');
+      expect(preview.entries.first.category, 'Kuliah');
+      expect(preview.entries.first.note, 'Fondasi Python');
+    });
+
+    test('parses matrix Jadwal Mingguan with time-block headers, annotated days, and multiline timed cells', () {
+      final rows = <List<String>>[
+        <String>['MATRIKS JADWAL MINGGUAN TERPADU'],
+        <String>['Catatan ringkas'],
+        <String>[
+          'Hari',
+          'Pagi (05:15 - 09:30)',
+          'Siang - Sore (09:30 - 17:30)',
+          'Malam (19:30 - 21:30) - Lab / VM',
+          'Akhir Hari (21:30 - 22:00)',
+          'Fokus & Catatan Hari',
+        ],
+        <String>[
+          'Senin',
+          '05:30-06:10 Olahraga Pagi.\n07:30-09:30 Teori Network Engineering.',
+          '14:00-16:30 KULIAH: Metode Numerik (RK 1.7).',
+          'Lab Network: Packet Tracer.',
+          'Screen-off 21:30.\nJournaling & tidur 22:00.',
+          'Fondasi jaringan',
+        ],
+        <String>[
+          'Kamis\n(Terpadat)',
+          '05:30-06:00 Olahraga Ringkas.',
+          '08:00-10:30 KULIAH: RPL (RK 1.11).\n10:40-13:10 KULIAH: Keamanan Sistem (RK 1.8).',
+          '',
+          '',
+          'Prioritas kuliah',
+        ],
+        <String>['TARGET HARIAN & CHECKLIST'],
+        <String>['Kategori Hari', 'Hari', 'Durasi Belajar'],
+      ];
+
+      final preview = importer.parseSheetRows(rows);
+      expect(preview.warnings, isEmpty);
+      expect(preview.detectedHeaders['mode'], 'Matriks Mingguan');
+      // Senin: 2 (Pagi) + 1 (Siang) + 1 (Malam) + 1 (Akhir Hari) = 5; Kamis: 1 + 2 = 3 => 8
+      expect(preview.entries.length, 8);
+
+      final seninKuliah = preview.entries.firstWhere(
+        (e) => e.dayOfWeek == 1 && e.title.contains('Metode Numerik'),
+      );
+      expect(seninKuliah.startTime, '14:00');
+      expect(seninKuliah.endTime, '16:30');
+      expect(seninKuliah.category, 'Kuliah');
+      expect(seninKuliah.location, 'RK 1.7');
+
+      final kamisEntries = preview.entries.where((e) => e.dayOfWeek == 4).toList();
+      expect(kamisEntries.length, 3);
+      expect(kamisEntries[1].location, 'RK 1.11');
+      expect(kamisEntries[2].location, 'RK 1.8');
+    });
   });
 
   group('ScheduleRepository & LwwMerger', () {

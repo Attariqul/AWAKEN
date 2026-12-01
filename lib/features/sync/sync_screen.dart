@@ -12,7 +12,9 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/theme/awaken_theme.dart';
 import '../../core/utils/date_time_utils.dart';
+import '../../core/widgets/awaken_ui.dart';
 import '../../data/models/paired_device_model.dart';
 import '../../data/models/sync_log_model.dart';
 import '../../sync/lan_discovery.dart';
@@ -362,7 +364,8 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                         var raw = jsonCtrl.text.trim();
                         if (raw.isEmpty) {
                           setLocalState(
-                            () => statusMsg = 'Masukkan isi JSON atau path file backup.',
+                            () => statusMsg =
+                                'Masukkan isi JSON atau path file backup.',
                           );
                           return;
                         }
@@ -408,7 +411,7 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
     final connectedWsPeerId = ref.watch(connectedWsPeerIdProvider);
     final pairedAsync = ref.watch(pairedDevicesProvider);
     final logsAsync = ref.watch(syncLogsProvider);
-    final scheme = Theme.of(context).colorScheme;
+    final t = context.tokens;
 
     final primaryIp = _localIps.isNotEmpty ? _localIps.first : '127.0.0.1';
     final qrPayload = _activePairing?.buildQrPayload(preferredIp: primaryIp);
@@ -438,454 +441,497 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
           await _loadLocalIps();
           invalidateAllData(ref);
         },
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
-          children: <Widget>[
-            // 1. Kartu Perangkat Lokal
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Icon(
-                          db.localPlatform == 'android'
-                              ? Icons.smartphone_rounded
-                              : Icons.laptop_windows_rounded,
-                          color: scheme.primary,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                db.localDeviceName,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleMedium
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                              Text(
-                                'ID: ${db.localDeviceId.substring(0, db.localDeviceId.length.clamp(0, 12))}… · Platform: ${db.localPlatform}',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _showBackupRestoreDialog,
-                          icon: const Icon(Icons.backup_outlined, size: 18),
-                          label: const Text('Backup'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'IP LAN Terdeteksi: ${_localIps.isEmpty ? 'Tidak terdeteksi (cek Wi-Fi)' : _localIps.join(', ')}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth >= 860;
+            final hostCard = _buildHostCard(
+              context: context,
+              hostActive: hostActive,
+              qrPayload: qrPayload,
+              t: t,
+            );
+            final pairCard = _buildPairCard(context: context, t: t);
 
-            // 2. Mode Sync Host & Pairing 60 Detik
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text(
-                        'Mode Sync Host',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      subtitle: Text(
-                        hostActive
-                            ? 'Server LAN aktif di port ${AppConstants.defaultSyncPort} + siaran discovery.'
-                            : 'Aktifkan agar perangkat lain di Wi-Fi sama dapat pairing & sinkronisasi.',
-                      ),
-                      value: hostActive,
-                      onChanged: _toggleHostMode,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: <Widget>[
-                        FilledButton.icon(
-                          onPressed: _openPairingWindow,
-                          icon: const Icon(Icons.qr_code_2_rounded),
-                          label: const Text('Buka Pairing (60 dtk)'),
-                        ),
-                      ],
-                    ),
-                    if (_activePairing != null && qrPayload != null) ...<Widget>[
-                      const SizedBox(height: 16),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHighest
-                              .withValues(alpha: 0.45),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
+            return ListView(
+              padding: const EdgeInsets.only(top: 8, bottom: 36),
+              children: <Widget>[
+                AwakenPageBody(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      // 1. Kartu Perangkat Lokal
+                      AwakenSurfaceCard(
                         child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Text(
-                              'Jendela Pairing Aktif: $_remainingSeconds detik',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                color: scheme.primary,
+                            AwakenSectionHeader(
+                              icon: db.localPlatform == 'android'
+                                  ? Icons.smartphone_rounded
+                                  : Icons.laptop_windows_rounded,
+                              iconColor: t.primary,
+                              title: db.localDeviceName,
+                              subtitle:
+                                  'ID: ${db.localDeviceId.substring(0, db.localDeviceId.length.clamp(0, 12))}… · Platform: ${db.localPlatform}',
+                              trailing: OutlinedButton.icon(
+                                onPressed: _showBackupRestoreDialog,
+                                icon: const Icon(Icons.backup_outlined, size: 18),
+                                label: const Text('Backup'),
                               ),
                             ),
                             const SizedBox(height: 12),
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: QrImageView(
-                                data: qrPayload,
-                                version: QrVersions.auto,
-                                size: 170,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              'PIN 6 Digit',
-                              style: Theme.of(context).textTheme.labelMedium,
-                            ),
-                            SelectableText(
-                              _activePairing!.pin,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .headlineMedium
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 6,
-                                  ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'Peringatan Keamanan: 3× salah PIN = sesi pairing otomatis terkunci.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: scheme.error,
-                                fontWeight: FontWeight.w600,
-                              ),
+                            AwakenStatusBadge(
+                              label: _localIps.isEmpty
+                                  ? 'IP LAN: Tidak terdeteksi (cek Wi-Fi)'
+                                  : 'IP LAN: ${_localIps.join(', ')}',
+                              icon: Icons.lan_outlined,
+                              color: _localIps.isEmpty ? t.textMuted : t.accent,
                             ),
                           ],
                         ),
                       ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
+                      const SizedBox(height: AwakenSpace.md),
 
-            // 3. Pair Perangkat Baru (Scan QR, Cari LAN, Input IP Manual)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      'Pair Perangkat Baru',
-                      style: Theme.of(context)
-                          .textTheme
-                          .titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: <Widget>[
-                        if (!kIsWeb && Platform.isAndroid)
-                          FilledButton.tonalIcon(
-                            onPressed: _openQrScanner,
-                            icon: const Icon(Icons.qr_code_scanner_rounded),
-                            label: const Text('Scan QR'),
-                          ),
-                        OutlinedButton.icon(
-                          onPressed: _isScanning ? null : _discoverPeers,
-                          icon: _isScanning
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.radar_rounded),
-                          label: const Text('Cari Perangkat di LAN'),
-                        ),
-                      ],
-                    ),
-                    if (_discoveredPeers.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 10),
-                      ..._discoveredPeers.map(
-                        (peer) => ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.devices_rounded),
-                          title: Text(peer.deviceName),
-                          subtitle: Text(
-                            '${peer.ip}:${peer.port} (${peer.platform})',
-                          ),
-                          trailing: TextButton(
-                            onPressed: () {
-                              _ipCtrl.text = peer.ip;
-                              _portCtrl.text = peer.port.toString();
-                            },
-                            child: const Text('Pilih'),
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Input IP Manual & PIN 6 Digit (fallback AP Isolation Wi-Fi kost):',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          flex: 3,
-                          child: TextField(
-                            controller: _ipCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Alamat IP Host',
-                              hintText: '192.168.1.15',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          flex: 2,
-                          child: TextField(
-                            controller: _portCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Port',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _pinCtrl,
-                      keyboardType: TextInputType.number,
-                      maxLength: 6,
-                      decoration: const InputDecoration(
-                        labelText: 'PIN 6 Digit',
-                        counterText: '',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: _isPairing ? null : _pairWithHost,
-                      icon: _isPairing
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.link_rounded),
-                      label: const Text('Pair Sekarang'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            // 4. Perangkat Terpasang
-            Text(
-              'Perangkat Terpasang',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            pairedAsync.when(
-              data: (devices) {
-                if (devices.isEmpty) {
-                  return const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Text(
-                        'Belum ada perangkat terpasang. Lakukan pairing melalui QR atau IP manual di atas.',
-                      ),
-                    ),
-                  );
-                }
-                return Column(
-                  children: devices.map((device) {
-                    final wsActive = connectedWsPeerId == device.deviceId;
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
+                      // 2 & 3. Host Mode + Pair Perangkat Baru (2 kolom di layar lebar)
+                      if (isWide)
+                        Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Row(
-                              children: <Widget>[
-                                Icon(
-                                  device.platform == 'android'
-                                      ? Icons.phone_android_rounded
-                                      : Icons.computer_rounded,
-                                  color: scheme.primary,
+                            Expanded(child: hostCard),
+                            const SizedBox(width: AwakenSpace.md),
+                            Expanded(child: pairCard),
+                          ],
+                        )
+                      else ...<Widget>[
+                        hostCard,
+                        const SizedBox(height: AwakenSpace.md),
+                        pairCard,
+                      ],
+
+                      const SizedBox(height: AwakenSpace.xl),
+
+                      // 4. Perangkat Terpasang
+                      AwakenSectionHeader(
+                        icon: Icons.devices_rounded,
+                        iconColor: t.primary,
+                        title: 'Perangkat Terpasang',
+                      ),
+                      const SizedBox(height: AwakenSpace.md),
+                      pairedAsync.when(
+                        data: (devices) {
+                          if (devices.isEmpty) {
+                            return AwakenEmptyState(
+                              icon: Icons.devices_other_rounded,
+                              title: 'Belum Ada Perangkat Terpasang',
+                              description:
+                                  'Lakukan pairing melalui QR atau IP manual di atas untuk mulai menyinkronkan data lewat Wi-Fi.',
+                            );
+                          }
+                          return Column(
+                            children: devices.map((device) {
+                              final wsActive =
+                                  connectedWsPeerId == device.deviceId;
+                              return Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: AwakenSpace.sm,
                                 ),
-                                const SizedBox(width: 10),
-                                Expanded(
+                                child: AwakenSurfaceCard(
                                   child: Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: <Widget>[
-                                      Text(
-                                        device.deviceName,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w700,
-                                        ),
+                                      Row(
+                                        children: <Widget>[
+                                          Container(
+                                            width: 40,
+                                            height: 40,
+                                            decoration: BoxDecoration(
+                                              color: t.primarySoft,
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                            child: Icon(
+                                              device.platform == 'android'
+                                                  ? Icons.phone_android_rounded
+                                                  : Icons.computer_rounded,
+                                              color: t.isDark
+                                                  ? t.textPrimary
+                                                  : t.primary,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: <Widget>[
+                                                Text(
+                                                  device.deviceName,
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  '${device.lastIp ?? '-'}:${device.lastPort} · Sync: ${DateTimeUtils.formatShortLocal(device.lastSyncAt)}',
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .bodySmall,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: 'Hapus Perangkat',
+                                            icon: const Icon(
+                                              Icons.delete_outline_rounded,
+                                            ),
+                                            onPressed: () async {
+                                              await ref
+                                                  .read(secretStoreProvider)
+                                                  .deleteSecret(
+                                                    device.deviceId,
+                                                  );
+                                              await ref
+                                                  .read(syncRepositoryProvider)
+                                                  .removePairedDevice(
+                                                    device.deviceId,
+                                                  );
+                                              if (wsActive) {
+                                                await _toggleWebSocket(
+                                                  device,
+                                                  false,
+                                                );
+                                              }
+                                              invalidateAllData(ref);
+                                            },
+                                          ),
+                                        ],
                                       ),
-                                      Text(
-                                        '${device.lastIp ?? '-'}:${device.lastPort} · Sync terakhir: ${DateTimeUtils.formatShortLocal(device.lastSyncAt)}',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall,
+                                      const SizedBox(height: 12),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: <Widget>[
+                                          FilledButton.icon(
+                                            onPressed: _isSyncing
+                                                ? null
+                                                : () => _syncNow(device),
+                                            icon: const Icon(
+                                              Icons.sync_rounded,
+                                              size: 18,
+                                            ),
+                                            label: const Text('Sync Sekarang'),
+                                          ),
+                                          FilterChip(
+                                            avatar: Icon(
+                                              wsActive
+                                                  ? Icons.bolt_rounded
+                                                  : Icons.bolt_outlined,
+                                              size: 16,
+                                            ),
+                                            label: Text(
+                                              wsActive
+                                                  ? 'Live WS Aktif'
+                                                  : 'Hubungkan Live WS',
+                                            ),
+                                            selected: wsActive,
+                                            onSelected: (v) =>
+                                                _toggleWebSocket(device, v),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
                                 ),
-                                IconButton(
-                                  tooltip: 'Hapus Perangkat',
-                                  icon: const Icon(Icons.delete_outline_rounded),
-                                  onPressed: () async {
-                                    await ref
-                                        .read(secretStoreProvider)
-                                        .deleteSecret(device.deviceId);
-                                    await ref
-                                        .read(syncRepositoryProvider)
-                                        .removePairedDevice(device.deviceId);
-                                    if (wsActive) {
-                                      await _toggleWebSocket(device, false);
-                                    }
-                                    invalidateAllData(ref);
-                                  },
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: <Widget>[
-                                FilledButton.icon(
-                                  onPressed: _isSyncing
-                                      ? null
-                                      : () => _syncNow(device),
-                                  icon: const Icon(Icons.sync_rounded, size: 18),
-                                  label: const Text('Sync Sekarang'),
-                                ),
-                                FilterChip(
-                                  avatar: Icon(
-                                    wsActive
-                                        ? Icons.bolt_rounded
-                                        : Icons.bolt_outlined,
-                                    size: 16,
-                                  ),
-                                  label: Text(
-                                    wsActive
-                                        ? 'Live WS Aktif'
-                                        : 'Hubungkan Live WS',
-                                  ),
-                                  selected: wsActive,
-                                  onSelected: (v) =>
-                                      _toggleWebSocket(device, v),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
+                              );
+                            }).toList(),
+                          );
+                        },
+                        loading: () =>
+                            const Center(child: CircularProgressIndicator()),
+                        error: (e, _) => Text('Gagal memuat perangkat: $e'),
                       ),
-                    );
-                  }).toList(),
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Text('Gagal memuat perangkat: $e'),
-            ),
-            const SizedBox(height: 16),
 
-            // 5. Riwayat Sinkronisasi
-            Text(
-              'Riwayat Sinkronisasi',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            logsAsync.when(
-              data: (List<SyncLogModel> logs) {
-                if (logs.isEmpty) {
-                  return const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Text('Belum ada riwayat sinkronisasi.'),
-                    ),
-                  );
-                }
-                return Card(
-                  child: Column(
-                    children: logs.take(15).map((log) {
-                      final color = switch (log.status) {
-                        'success' => const Color(0xFF10B981),
-                        'rejected' => const Color(0xFFF59E0B),
-                        _ => const Color(0xFFEF4444),
-                      };
-                      return ListTile(
-                        dense: true,
-                        leading: Icon(
-                          log.status == 'success'
-                              ? Icons.check_circle_outline_rounded
-                              : Icons.error_outline_rounded,
-                          color: color,
-                        ),
-                        title: Text(
-                          '↑${log.pushedCount} ↓${log.pulledCount} · ${log.status.toUpperCase()}',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        subtitle: Text(
-                          '${DateTimeUtils.formatShortLocal(log.syncedAt)}${log.detail.isNotEmpty ? ' · ${log.detail}' : ''}',
-                        ),
-                      );
-                    }).toList(),
+                      const SizedBox(height: AwakenSpace.xl),
+
+                      // 5. Riwayat Sinkronisasi
+                      AwakenSectionHeader(
+                        icon: Icons.history_rounded,
+                        iconColor: t.accent,
+                        title: 'Riwayat Sinkronisasi',
+                      ),
+                      const SizedBox(height: AwakenSpace.md),
+                      logsAsync.when(
+                        data: (List<SyncLogModel> logs) {
+                          if (logs.isEmpty) {
+                            return AwakenSurfaceCard(
+                              child: Text(
+                                'Belum ada riwayat sinkronisasi.',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            );
+                          }
+                          return AwakenSurfaceCard(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            child: Column(
+                              children: logs.take(15).map((log) {
+                                final color = switch (log.status) {
+                                  'success' => t.accent,
+                                  'rejected' => t.warning,
+                                  _ => t.danger,
+                                };
+                                return ListTile(
+                                  dense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  leading: Icon(
+                                    log.status == 'success'
+                                        ? Icons.check_circle_outline_rounded
+                                        : Icons.error_outline_rounded,
+                                    color: color,
+                                  ),
+                                  title: Text(
+                                    '↑${log.pushedCount} ↓${log.pulledCount} · ${log.status.toUpperCase()}',
+                                    style: AwakenTheme.tabular(
+                                      const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    '${DateTimeUtils.formatShortLocal(log.syncedAt)}${log.detail.isNotEmpty ? ' · ${log.detail}' : ''}',
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          );
+                        },
+                        loading: () =>
+                            const Center(child: CircularProgressIndicator()),
+                        error: (e, _) => Text('Gagal memuat riwayat sync: $e'),
+                      ),
+                    ],
                   ),
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Text('Gagal memuat riwayat sync: $e'),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHostCard({
+    required BuildContext context,
+    required bool hostActive,
+    required String? qrPayload,
+    required AwakenTokens t,
+  }) {
+    return AwakenSurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text(
+              'Mode Sync Host',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: Text(
+              hostActive
+                  ? 'Server LAN aktif di port ${AppConstants.defaultSyncPort} + siaran discovery.'
+                  : 'Aktifkan agar perangkat lain di Wi-Fi sama dapat pairing & sinkronisasi.',
+            ),
+            value: hostActive,
+            onChanged: _toggleHostMode,
+          ),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: _openPairingWindow,
+            icon: const Icon(Icons.qr_code_2_rounded),
+            label: const Text('Buka Pairing (60 dtk)'),
+          ),
+          if (_activePairing != null && qrPayload != null) ...<Widget>[
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: t.surfaceSubtle,
+                borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
+                border: Border.all(color: t.border),
+              ),
+              child: Column(
+                children: <Widget>[
+                  AwakenStatusBadge(
+                    label: 'Jendela Pairing Aktif: $_remainingSeconds detik',
+                    icon: Icons.timer_outlined,
+                    color: t.primary,
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: QrImageView(
+                      data: qrPayload,
+                      version: QrVersions.auto,
+                      size: 165,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'PIN 6 DIGIT',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  SelectableText(
+                    _activePairing!.pin,
+                    style: AwakenTheme.tabular(
+                      Theme.of(context).textTheme.headlineMedium?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 6,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '3× salah PIN = sesi pairing otomatis terkunci.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: t.danger,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
-        ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPairCard({
+    required BuildContext context,
+    required AwakenTokens t,
+  }) {
+    return AwakenSurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          AwakenSectionHeader(
+            icon: Icons.link_rounded,
+            iconColor: t.accent,
+            title: 'Pair Perangkat Baru',
+            subtitle: 'X25519 ECDH + AES-256-GCM + HMAC-SHA256',
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              if (!kIsWeb && Platform.isAndroid)
+                FilledButton.tonalIcon(
+                  onPressed: _openQrScanner,
+                  icon: const Icon(Icons.qr_code_scanner_rounded),
+                  label: const Text('Scan QR'),
+                ),
+              OutlinedButton.icon(
+                onPressed: _isScanning ? null : _discoverPeers,
+                icon: _isScanning
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.radar_rounded),
+                label: const Text('Cari Perangkat di LAN'),
+              ),
+            ],
+          ),
+          if (_discoveredPeers.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            ..._discoveredPeers.map(
+              (peer) => ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.devices_rounded),
+                title: Text(peer.deviceName),
+                subtitle: Text('${peer.ip}:${peer.port} (${peer.platform})'),
+                trailing: TextButton(
+                  onPressed: () {
+                    _ipCtrl.text = peer.ip;
+                    _portCtrl.text = peer.port.toString();
+                  },
+                  child: const Text('Pilih'),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Text(
+            'Input IP Manual & PIN 6 Digit (fallback AP Isolation):',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _ipCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Alamat IP Host',
+                    hintText: '192.168.1.15',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  controller: _portCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Port',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _pinCtrl,
+            keyboardType: TextInputType.number,
+            maxLength: 6,
+            decoration: const InputDecoration(
+              labelText: 'PIN 6 Digit',
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: _isPairing ? null : _pairWithHost,
+            icon: _isPairing
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.link_rounded),
+            label: const Text('Pair Sekarang'),
+          ),
+        ],
       ),
     );
   }

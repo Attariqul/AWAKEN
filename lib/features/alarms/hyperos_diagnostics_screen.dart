@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/app_providers.dart';
+import '../../core/theme/awaken_theme.dart';
+import '../../core/widgets/awaken_ui.dart';
 import '../../domain/services/alarm_scheduler.dart';
 
 /// Layar Diagnostik Kesehatan Alarm khusus Android / Xiaomi HyperOS (POCO F6) & info Desktop Windows.
@@ -32,7 +34,7 @@ class _HyperOsDiagnosticsScreenState
   @override
   Widget build(BuildContext context) {
     final service = ref.watch(hyperOsDiagnosticsServiceProvider);
-    final scheme = Theme.of(context).colorScheme;
+    final t = context.tokens;
 
     return Scaffold(
       appBar: AppBar(
@@ -43,6 +45,7 @@ class _HyperOsDiagnosticsScreenState
             icon: const Icon(Icons.refresh_rounded),
             onPressed: _refresh,
           ),
+          const SizedBox(width: 8),
         ],
       ),
       body: FutureBuilder<HyperOsHealthReport>(
@@ -63,38 +66,26 @@ class _HyperOsDiagnosticsScreenState
           final report = snapshot.data!;
           if (!report.isAndroid) {
             return ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.symmetric(vertical: 16),
               children: <Widget>[
-                Card(
-                  child: Padding(
+                AwakenPageBody(
+                  child: AwakenSurfaceCard(
                     padding: const EdgeInsets.all(20),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Icon(
-                              Icons.desktop_windows_rounded,
-                              size: 32,
-                              color: scheme.primary,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                'Mode Desktop Windows / Non-Android',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleMedium
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                          ],
+                        AwakenSectionHeader(
+                          icon: Icons.desktop_windows_rounded,
+                          iconColor: t.primary,
+                          title: 'Mode Desktop Windows / Non-Android',
+                          subtitle: 'Status layanan alarm lokal desktop',
                         ),
-                        const SizedBox(height: 12),
-                        const Text(
+                        const SizedBox(height: AwakenSpace.md),
+                        Text(
                           'Pembatasan latar belakang Xiaomi HyperOS tidak berlaku pada perangkat Desktop. '
                           'Alarm desktop berjalan menggunakan timer aktif selama aplikasi AWAKEN terbuka, '
                           'dan tetap mendukung sinkronisasi Sync Dismiss melalui LAN dengan POCO F6.',
+                          style: Theme.of(context).textTheme.bodyMedium,
                         ),
                       ],
                     ),
@@ -105,97 +96,100 @@ class _HyperOsDiagnosticsScreenState
           }
 
           return ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.symmetric(vertical: 16),
             children: <Widget>[
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        'Status Izin Android',
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 10),
-                      _PermissionRow(
-                        title: 'Exact Alarm (SCHEDULE_EXACT_ALARM)',
-                        granted: report.exactAlarmGranted,
-                        description:
-                            'Wajib agar alarm berbunyi tepat waktu meski layar mati.',
-                      ),
-                      const Divider(),
-                      _PermissionRow(
-                        title: 'Notifikasi (POST_NOTIFICATIONS)',
-                        granted: report.notificationGranted,
-                        description:
-                            'Diperlukan untuk menampilkan notifikasi alarm & layar penuh.',
-                      ),
-                      const Divider(),
-                      _PermissionRow(
-                        title: 'Bebas Penghemat Baterai (Ignore Battery Optimizations)',
-                        granted: report.batteryOptimizationIgnored,
-                        description:
-                            'Mencegah sistem mematikan layanan alarm di latar belakang.',
-                      ),
-                      const SizedBox(height: 14),
-                      FilledButton.icon(
-                        onPressed: () async {
-                          await service.openAppSettings();
-                        },
-                        icon: const Icon(Icons.settings_applications_rounded),
-                        label: const Text('Buka Pengaturan Aplikasi Android'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
+              AwakenPageBody(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    AwakenSurfaceCard(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Icon(Icons.checklist_rounded, color: scheme.primary),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Checklist POCO F6 / Xiaomi HyperOS',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
+                          AwakenSectionHeader(
+                            icon: Icons.verified_user_outlined,
+                            iconColor: t.primary,
+                            title: 'Status Izin Android',
+                            subtitle:
+                                'Pastikan seluruh izin aktif untuk ketepatan alarm.',
+                          ),
+                          const SizedBox(height: AwakenSpace.md),
+                          _PermissionRow(
+                            title: 'Exact Alarm (SCHEDULE_EXACT_ALARM)',
+                            granted: report.exactAlarmGranted,
+                            description:
+                                'Wajib agar alarm berbunyi tepat waktu meski layar mati.',
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8),
+                            child: Divider(),
+                          ),
+                          _PermissionRow(
+                            title: 'Notifikasi (POST_NOTIFICATIONS)',
+                            granted: report.notificationGranted,
+                            description:
+                                'Diperlukan untuk menampilkan notifikasi alarm & layar penuh.',
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8),
+                            child: Divider(),
+                          ),
+                          _PermissionRow(
+                            title:
+                                'Bebas Penghemat Baterai (Ignore Battery Optimizations)',
+                            granted: report.batteryOptimizationIgnored,
+                            description:
+                                'Mencegah sistem mematikan layanan alarm di latar belakang.',
+                          ),
+                          const SizedBox(height: AwakenSpace.lg),
+                          FilledButton.icon(
+                            onPressed: () async {
+                              await service.openAppSettings();
+                            },
+                            icon: const Icon(Icons.settings_applications_rounded),
+                            label: const Text('Buka Pengaturan Aplikasi Android'),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
-                      const _HyperOsStep(
-                        step: '1',
-                        title: 'Aktifkan Mulai Otomatis (Autostart)',
-                        detail:
-                            'Setelan → Aplikasi → Kelola Aplikasi → AWAKEN → aktifkan Mulai Otomatis di Latar Belakang.',
+                    ),
+                    const SizedBox(height: AwakenSpace.lg),
+                    AwakenSurfaceCard(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          AwakenSectionHeader(
+                            icon: Icons.checklist_rounded,
+                            iconColor: t.accent,
+                            title: 'Checklist POCO F6 / Xiaomi HyperOS',
+                            subtitle:
+                                'Langkah manual agar alarm tetap menyala pasca restart.',
+                          ),
+                          const SizedBox(height: AwakenSpace.md),
+                          const _HyperOsStep(
+                            step: '1',
+                            title: 'Aktifkan Mulai Otomatis (Autostart)',
+                            detail:
+                                'Setelan → Aplikasi → Kelola Aplikasi → AWAKEN → aktifkan Mulai Otomatis di Latar Belakang.',
+                          ),
+                          const SizedBox(height: 12),
+                          const _HyperOsStep(
+                            step: '2',
+                            title:
+                                'Penghemat Baterai: Tanpa Pembatasan (No Restrictions)',
+                            detail:
+                                'Info Aplikasi AWAKEN → Penghemat Baterai → pilih "Tidak ada pembatasan" (No restrictions).',
+                          ),
+                          const SizedBox(height: 12),
+                          const _HyperOsStep(
+                            step: '3',
+                            title: 'Kunci Aplikasi di Recents (Lock in Recents)',
+                            detail:
+                                'Buka daftar aplikasi terbaru (Recents) → tekan lama kartu AWAKEN → ketuk ikon Gembok agar tidak dibersihkan RAM cleaner.',
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 10),
-                      const _HyperOsStep(
-                        step: '2',
-                        title: 'Penghemat Baterai: Tanpa Pembatasan (No Restrictions)',
-                        detail:
-                            'Info Aplikasi AWAKEN → Penghemat Baterai → pilih "Tidak ada pembatasan" (No restrictions).',
-                      ),
-                      const SizedBox(height: 10),
-                      const _HyperOsStep(
-                        step: '3',
-                        title: 'Kunci Aplikasi di Recents (Lock in Recents)',
-                        detail:
-                            'Buka daftar aplikasi terbaru (Recents) → tekan lama kartu AWAKEN → ketuk ikon Gembok agar tidak dibersihkan RAM cleaner.',
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -219,24 +213,36 @@ class _PermissionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = granted ? const Color(0xFF10B981) : const Color(0xFFEF4444);
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(
-        granted ? Icons.check_circle_rounded : Icons.warning_amber_rounded,
-        color: color,
-      ),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-      subtitle: Text(description),
-      trailing: Chip(
-        label: Text(
-          granted ? 'Aktif' : 'Perlu Izin',
-          style: TextStyle(color: color, fontWeight: FontWeight.w700),
+    final t = context.tokens;
+    final color = granted ? t.accent : t.danger;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(
+            granted ? Icons.check_circle_rounded : Icons.warning_amber_rounded,
+            color: color,
+          ),
         ),
-        backgroundColor: color.withValues(alpha: 0.14),
-        side: BorderSide(color: color.withValues(alpha: 0.35)),
-        visualDensity: VisualDensity.compact,
-      ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 2),
+              Text(description, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        AwakenStatusBadge(
+          compact: true,
+          label: granted ? 'Aktif' : 'Perlu Izin',
+          color: color,
+        ),
+      ],
     );
   }
 }
@@ -254,19 +260,25 @@ class _HyperOsStep extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final t = context.tokens;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        CircleAvatar(
-          radius: 14,
-          backgroundColor: scheme.primaryContainer,
+        Container(
+          width: 28,
+          height: 28,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: t.primarySoft,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: t.primary.withValues(alpha: 0.3)),
+          ),
           child: Text(
             step,
             style: TextStyle(
               fontWeight: FontWeight.w800,
-              color: scheme.onPrimaryContainer,
-              fontSize: 12,
+              color: t.isDark ? t.textPrimary : t.primary,
+              fontSize: 12.5,
             ),
           ),
         ),

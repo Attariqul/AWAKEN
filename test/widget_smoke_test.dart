@@ -129,4 +129,51 @@ void main() {
       await _pumpRealIo(tester, rounds: 2);
     },
   );
+
+  testWidgets(
+    'Jadwal Mingguan & dialog Import Excel tampil responsif di desktop dan mobile tanpa overflow',
+    (WidgetTester tester) async {
+      for (final size in const <Size>[Size(1280, 800), Size(390, 844)]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+
+        final secretStore = InMemorySecretStore();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              appDatabaseProvider.overrideWithValue(db),
+              secretStoreProvider.overrideWithValue(secretStore),
+            ],
+            child: const AwakenApp(),
+          ),
+        );
+        await _pumpRealIo(tester);
+
+        await tester.tap(find.text('Alarm').first);
+        await _pumpRealIo(tester);
+        await tester.tap(find.text('Jadwal Mingguan'));
+        await _pumpRealIo(tester);
+        expect(
+          find.text('Import Jadwal dari Excel (.xlsx / .csv)'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Import File Excel'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Import Jadwal Excel (.xlsx / .csv)'),
+          findsOneWidget,
+        );
+        expect(find.text('Simpan Template .xlsx'), findsOneWidget);
+
+        await tester.tap(find.text('Batal'));
+        await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpRealIo(tester, rounds: 2);
+      }
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    },
+  );
 }

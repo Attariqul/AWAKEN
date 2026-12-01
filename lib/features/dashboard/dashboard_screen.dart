@@ -4,15 +4,19 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/theme/awaken_theme.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/date_time_utils.dart';
+import '../../core/widgets/awaken_ui.dart';
 import '../../data/models/alarm_model.dart';
 import '../../data/models/habit_log_model.dart';
 import '../../data/models/habit_model.dart';
+import '../../data/models/schedule_item_model.dart';
 import '../../domain/services/alarm_scheduler.dart';
 import '../../domain/services/streak_engine.dart';
+import '../alarms/excel_import_dialog.dart';
 
-/// Halaman utama Dashboard AWAKEN: saldo, ringkasan habit hari ini, alarm terdekat, dan aksi cepat.
+/// Halaman utama Dashboard AWAKEN: Bento grid saldo, jadwal hari ini, alarm terdekat, dan habit.
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
 
@@ -23,6 +27,7 @@ class DashboardScreen extends ConsumerWidget {
     final habitsAsync = ref.watch(habitsProvider);
     final habitLogsAsync = ref.watch(habitLogsProvider);
     final alarmsAsync = ref.watch(alarmsProvider);
+    final scheduleAsync = ref.watch(scheduleItemsProvider);
     final quietHoursAsync = ref.watch(quietHoursProvider);
 
     final calculator = ref.watch(financeCalculatorProvider);
@@ -36,45 +41,66 @@ class DashboardScreen extends ConsumerWidget {
         (themeMode == ThemeMode.system &&
             MediaQuery.platformBrightnessOf(context) == Brightness.dark);
 
-    final scheme = Theme.of(context).colorScheme;
+    final t = context.tokens;
     final todayYmd = DateTimeUtils.todayLocalYmd();
     final now = DateTime.now();
-
-    final lanStatus = _resolveLanStatus(hostActive: hostActive, wsPeerId: wsPeerId);
+    final lanStatus = _resolveLanStatus(
+      tokens: t,
+      hostActive: hostActive,
+      wsPeerId: wsPeerId,
+    );
 
     return Scaffold(
       appBar: AppBar(
         title: Row(
           children: <Widget>[
             Container(
-              width: 32,
-              height: 32,
+              width: 34,
+              height: 34,
               decoration: BoxDecoration(
-                color: scheme.primary,
-                borderRadius: BorderRadius.circular(8),
+                gradient: LinearGradient(
+                  colors: <Color>[t.heroStart, t.primary],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(Icons.bolt_rounded, color: scheme.onPrimary, size: 20),
+              child: const Icon(
+                Icons.bolt_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
             ),
             const SizedBox(width: 10),
-            const Text(AppConstants.appName),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text(AppConstants.appName),
+                  Text(
+                    _formatIndonesianDate(now),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: t.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
         actions: <Widget>[
           Padding(
             padding: const EdgeInsets.only(right: 6),
-            child: ActionChip(
-              avatar: Icon(lanStatus.icon, size: 16, color: lanStatus.color),
-              label: Text(
-                lanStatus.label,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: lanStatus.color,
-                ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => context.go('/sync'),
+              child: AwakenStatusBadge(
+                label: lanStatus.label,
+                icon: lanStatus.icon,
+                color: lanStatus.color,
               ),
-              backgroundColor: lanStatus.color.withValues(alpha: 0.12),
-              side: BorderSide(color: lanStatus.color.withValues(alpha: 0.35)),
-              onPressed: () => context.go('/sync'),
             ),
           ),
           IconButton(
@@ -91,102 +117,276 @@ class DashboardScreen extends ConsumerWidget {
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: () async {
-          invalidateAllData(ref);
-        },
+        onRefresh: () async => invalidateAllData(ref),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final isWide = constraints.maxWidth >= 820;
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+              padding: const EdgeInsets.only(top: 8, bottom: 32),
               children: <Widget>[
-                // 1. Total Saldo & Arus Kas Bulan Ini
-                walletsAsync.when(
-                  data: (wallets) => transactionsAsync.when(
-                    data: (transactions) {
-                      final summary = calculator.calculateCashFlowSummary(
-                        wallets,
-                        transactions,
-                        referenceDateYmd: todayYmd,
-                      );
-                      return _BalanceSummaryCard(
-                        totalBalance: summary.totalBalance,
-                        monthlyIncome: summary.monthlyIncome,
-                        monthlyExpense: summary.monthlyExpense,
-                        walletCount: wallets.length,
-                        onOpenFinance: () => context.go('/finance'),
-                      );
-                    },
-                    loading: () => const _LoadingCard(height: 150),
-                    error: (e, _) => _ErrorCard(message: 'Gagal memuat transaksi: $e'),
-                  ),
-                  loading: () => const _LoadingCard(height: 150),
-                  error: (e, _) => _ErrorCard(message: 'Gagal memuat dompet: $e'),
-                ),
-
-                const SizedBox(height: 16),
-
-                // 2. Aksi Cepat
-                _QuickActionsRow(
-                  onAddTransaction: () => context.go('/finance'),
-                  onAddHabit: () => context.go('/habits'),
-                  onAddAlarm: () => context.go('/alarms'),
-                  onSyncLan: () => context.go('/sync'),
-                ),
-
-                const SizedBox(height: 16),
-
-                // 3. Habit Hari Ini & Alarm Terdekat (Side-by-side pada layar lebar)
-                if (isWide)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                AwakenPageBody(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Expanded(
-                        flex: 3,
-                        child: _buildHabitsTodayCard(
+                      // 1. Hero Saldo & Arus Kas
+                      walletsAsync.when(
+                        data: (wallets) => transactionsAsync.when(
+                          data: (transactions) {
+                            final summary = calculator.calculateCashFlowSummary(
+                              wallets,
+                              transactions,
+                              referenceDateYmd: todayYmd,
+                            );
+                            return _BalanceSummaryCard(
+                              totalBalance: summary.totalBalance,
+                              monthlyIncome: summary.monthlyIncome,
+                              monthlyExpense: summary.monthlyExpense,
+                              walletCount: wallets.length,
+                              onOpenFinance: () => context.go('/finance'),
+                            );
+                          },
+                          loading: () => const _LoadingCard(height: 160),
+                          error: (e, _) =>
+                              _ErrorCard(message: 'Gagal memuat transaksi: $e'),
+                        ),
+                        loading: () => const _LoadingCard(height: 160),
+                        error: (e, _) =>
+                            _ErrorCard(message: 'Gagal memuat dompet: $e'),
+                      ),
+
+                      const SizedBox(height: AwakenSpace.lg),
+
+                      // 2. Strip Aksi Cepat (termasuk Import Jadwal Excel)
+                      _QuickActionsRow(
+                        onAddTransaction: () => context.go('/finance'),
+                        onAddHabit: () => context.go('/habits'),
+                        onAddAlarm: () => context.go('/alarms'),
+                        onImportExcel: () =>
+                            showExcelScheduleImportDialog(context, ref),
+                        onSyncLan: () => context.go('/sync'),
+                      ),
+
+                      const SizedBox(height: AwakenSpace.lg),
+
+                      // 3. Bento Row: Jadwal Hari Ini + Alarm Terdekat
+                      if (isWide)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Expanded(
+                              flex: 3,
+                              child: _buildTodayScheduleCard(
+                                context: context,
+                                ref: ref,
+                                scheduleAsync: scheduleAsync,
+                                now: now,
+                              ),
+                            ),
+                            const SizedBox(width: AwakenSpace.lg),
+                            Expanded(
+                              flex: 2,
+                              child: _buildNearestAlarmCard(
+                                context: context,
+                                ref: ref,
+                                alarmsAsync: alarmsAsync,
+                                quietHoursAsync: quietHoursAsync,
+                                now: now,
+                              ),
+                            ),
+                          ],
+                        )
+                      else ...<Widget>[
+                        _buildTodayScheduleCard(
                           context: context,
                           ref: ref,
-                          habitsAsync: habitsAsync,
-                          habitLogsAsync: habitLogsAsync,
-                          streakEngine: streakEngine,
-                          todayYmd: todayYmd,
+                          scheduleAsync: scheduleAsync,
+                          now: now,
                         ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        flex: 2,
-                        child: _buildNearestAlarmCard(
+                        const SizedBox(height: AwakenSpace.lg),
+                        _buildNearestAlarmCard(
                           context: context,
                           ref: ref,
                           alarmsAsync: alarmsAsync,
                           quietHoursAsync: quietHoursAsync,
                           now: now,
                         ),
+                      ],
+
+                      const SizedBox(height: AwakenSpace.lg),
+
+                      // 4. Ringkasan Habit Hari Ini
+                      _buildHabitsTodayCard(
+                        context: context,
+                        ref: ref,
+                        habitsAsync: habitsAsync,
+                        habitLogsAsync: habitLogsAsync,
+                        streakEngine: streakEngine,
+                        todayYmd: todayYmd,
                       ),
                     ],
-                  )
-                else ...<Widget>[
-                  _buildHabitsTodayCard(
-                    context: context,
-                    ref: ref,
-                    habitsAsync: habitsAsync,
-                    habitLogsAsync: habitLogsAsync,
-                    streakEngine: streakEngine,
-                    todayYmd: todayYmd,
                   ),
-                  const SizedBox(height: 16),
-                  _buildNearestAlarmCard(
-                    context: context,
-                    ref: ref,
-                    alarmsAsync: alarmsAsync,
-                    quietHoursAsync: quietHoursAsync,
-                    now: now,
-                  ),
-                ],
+                ),
               ],
             );
           },
         ),
+      ),
+    );
+  }
+
+  Widget _buildTodayScheduleCard({
+    required BuildContext context,
+    required WidgetRef ref,
+    required AsyncValue<List<ScheduleItemModel>> scheduleAsync,
+    required DateTime now,
+  }) {
+    final t = context.tokens;
+    final todayDay = now.weekday; // 1 = Senin .. 7 = Minggu
+    final todayLabel = ScheduleItemModel.dayLabelFor(todayDay);
+
+    return AwakenSurfaceCard(
+      child: scheduleAsync.when(
+        data: (items) {
+          final todayItems = items
+              .where((item) => item.dayOfWeek == todayDay)
+              .toList()
+            ..sort((a, b) => a.startTime.compareTo(b.startTime));
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              AwakenSectionHeader(
+                icon: Icons.calendar_today_rounded,
+                iconColor: t.accent,
+                title: 'Jadwal Hari Ini ($todayLabel)',
+                subtitle: items.isEmpty
+                    ? 'Impor jadwal dari file Excel (.xlsx)'
+                    : '${todayItems.length} agenda hari ini · ${items.length} total/minggu',
+                trailing: TextButton.icon(
+                  onPressed: () => showExcelScheduleImportDialog(context, ref),
+                  icon: const Icon(Icons.table_view_rounded, size: 17),
+                  label: const Text('Import Excel'),
+                ),
+              ),
+              const SizedBox(height: AwakenSpace.md),
+              if (todayItems.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: t.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
+                    border: Border.all(color: t.border),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.event_available_rounded,
+                        color: t.textMuted,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          items.isEmpty
+                              ? 'Belum ada jadwal tersimpan. Impor langsung dari Excel (.xlsx) atau tambahkan di menu Alarm → Jadwal.'
+                              : 'Tidak ada jadwal pada hari $todayLabel.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                ...todayItems.take(5).map((item) {
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: t.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
+                      border: Border.all(color: t.border),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: t.primarySoft,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            item.timeRangeLabel,
+                            style: AwakenTheme.tabular(
+                              TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: t.isDark ? t.textPrimary : t.primary,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (item.location.isNotEmpty ||
+                                  item.category.isNotEmpty)
+                                Text(
+                                  [
+                                    item.category,
+                                    if (item.location.isNotEmpty) item.location,
+                                  ].join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (item.linkedAlarmId != null)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: Icon(
+                              Icons.alarm_on_rounded,
+                              size: 18,
+                              color: t.accent,
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                }),
+              if (items.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => context.go('/alarms'),
+                    child: const Text('Kelola Jadwal & Alarm →'),
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+        loading: () => const _LoadingCard(height: 120),
+        error: (e, _) => Text('Gagal memuat jadwal: $e'),
       ),
     );
   }
@@ -199,214 +399,254 @@ class DashboardScreen extends ConsumerWidget {
     required StreakEngine streakEngine,
     required String todayYmd,
   }) {
-    final scheme = Theme.of(context).colorScheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: habitsAsync.when(
-          data: (habits) => habitLogsAsync.when(
-            data: (logs) {
-              if (habits.isEmpty) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Icon(
-                          Icons.local_fire_department_rounded,
-                          color: scheme.primary,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Ringkasan Habit Hari Ini',
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Belum ada habit aktif. Tambahkan habit untuk mulai melacak streak harian.',
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton.tonalIcon(
-                      onPressed: () => context.go('/habits'),
-                      icon: const Icon(Icons.add_rounded),
-                      label: const Text('Buat Habit Pertama'),
-                    ),
-                  ],
-                );
-              }
-
-              final reports = <String, HabitStreakReport>{};
-              var doneCount = 0;
-              var activeTodayCount = 0;
-              HabitModel? topHabit;
-              var topStreak = -1;
-
-              for (final habit in habits) {
-                final hLogs = logs.where((l) => l.habitId == habit.id).toList();
-                final report = streakEngine.evaluate(
-                  habit,
-                  hLogs,
-                  todayYmd: todayYmd,
-                );
-                reports[habit.id] = report;
-
-                if (report.todayEffectiveStatus == HeatmapCellStatus.done) {
-                  doneCount++;
-                  activeTodayCount++;
-                } else if (report.todayEffectiveStatus != HeatmapCellStatus.rest) {
-                  activeTodayCount++;
-                }
-
-                if (report.currentStreak > topStreak) {
-                  topStreak = report.currentStreak;
-                  topHabit = habit;
-                }
-              }
-
+    final t = context.tokens;
+    return AwakenSurfaceCard(
+      child: habitsAsync.when(
+        data: (habits) => habitLogsAsync.when(
+          data: (logs) {
+            if (habits.isEmpty) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.local_fire_department_rounded,
-                        color: scheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Ringkasan Habit Hari Ini',
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      Chip(
-                        label: Text('$doneCount/$activeTodayCount selesai'),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ],
+                  AwakenSectionHeader(
+                    icon: Icons.local_fire_department_rounded,
+                    iconColor: t.warning,
+                    title: 'Ringkasan Habit Hari Ini',
+                    subtitle: 'Mulai lacak konsistensi kebiasaan harian Anda.',
                   ),
-                  if (topHabit != null) ...<Widget>[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.secondaryContainer.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          const Text('🔥', style: TextStyle(fontSize: 18)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Streak Tertinggi: ${topHabit.title}',
-                              style: const TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          Text(
-                            '$topStreak hari',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              color: scheme.primary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 10),
-                  ...habits.take(5).map((habit) {
-                    final report = reports[habit.id]!;
-                    final status = report.todayEffectiveStatus;
-                    final isDone = status == HeatmapCellStatus.done;
-                    final isRest = status == HeatmapCellStatus.rest;
-                    final isFrozen = status == HeatmapCellStatus.frozen;
-
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(
-                        habit.title,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          decoration:
-                              isDone ? TextDecoration.lineThrough : null,
-                        ),
-                      ),
-                      subtitle: Text(
-                        '🔥 ${report.currentStreak} hari · ${habit.scheduleType.label}',
-                      ),
-                      trailing: isDone
-                          ? const Chip(
-                              avatar: Icon(
-                                Icons.check_circle_rounded,
-                                color: Color(0xFF10B981),
-                                size: 18,
-                              ),
-                              label: Text('Selesai'),
-                              visualDensity: VisualDensity.compact,
-                            )
-                          : isRest
-                              ? const Chip(
-                                  label: Text('Istirahat'),
-                                  visualDensity: VisualDensity.compact,
-                                )
-                              : isFrozen
-                                  ? const Chip(
-                                      label: Text('Beku'),
-                                      visualDensity: VisualDensity.compact,
-                                    )
-                                  : FilledButton.tonal(
-                                      onPressed: () async {
-                                        try {
-                                          await ref
-                                              .read(habitRepositoryProvider)
-                                              .upsertHabitLog(
-                                                habitId: habit.id,
-                                                logDate: todayYmd,
-                                                status: HabitLogStatus.done,
-                                              );
-                                          invalidateAllData(ref);
-                                        } catch (e) {
-                                          if (context.mounted) {
-                                            ScaffoldMessenger.of(context)
-                                                .showSnackBar(
-                                              SnackBar(content: Text('$e')),
-                                            );
-                                          }
-                                        }
-                                      },
-                                      child: const Text('Selesai'),
-                                    ),
-                    );
-                  }),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: () => context.go('/habits'),
-                      child: const Text('Lihat Semua Habit →'),
-                    ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Belum ada habit aktif. Tambahkan habit untuk mulai melacak streak harian.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    onPressed: () => context.go('/habits'),
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('Buat Habit Pertama'),
                   ),
                 ],
               );
-            },
-            loading: () => const _LoadingCard(height: 140),
-            error: (e, _) => Text('Gagal memuat log habit: $e'),
-          ),
+            }
+
+            final reports = <String, HabitStreakReport>{};
+            var doneCount = 0;
+            var activeTodayCount = 0;
+            HabitModel? topHabit;
+            var topStreak = -1;
+
+            for (final habit in habits) {
+              final hLogs = logs.where((l) => l.habitId == habit.id).toList();
+              final report = streakEngine.evaluate(
+                habit,
+                hLogs,
+                todayYmd: todayYmd,
+              );
+              reports[habit.id] = report;
+
+              if (report.todayEffectiveStatus == HeatmapCellStatus.done) {
+                doneCount++;
+                activeTodayCount++;
+              } else if (report.todayEffectiveStatus !=
+                  HeatmapCellStatus.rest) {
+                activeTodayCount++;
+              }
+
+              if (report.currentStreak > topStreak) {
+                topStreak = report.currentStreak;
+                topHabit = habit;
+              }
+            }
+
+            final progress =
+                activeTodayCount == 0 ? 0.0 : doneCount / activeTodayCount;
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                AwakenSectionHeader(
+                  icon: Icons.local_fire_department_rounded,
+                  iconColor: t.warning,
+                  title: 'Ringkasan Habit Hari Ini',
+                  trailing: AwakenStatusBadge(
+                    label: '$doneCount/$activeTodayCount selesai',
+                    icon: Icons.check_circle_outline_rounded,
+                    color: doneCount == activeTodayCount && activeTodayCount > 0
+                        ? t.accent
+                        : t.primary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: progress.clamp(0.0, 1.0),
+                    minHeight: 7,
+                    backgroundColor: t.surfaceSubtle,
+                    color: t.accent,
+                  ),
+                ),
+                if (topHabit != null) ...<Widget>[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: t.warning.withValues(alpha: t.isDark ? 0.16 : 0.10),
+                      borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
+                      border: Border.all(
+                        color: t.warning.withValues(alpha: 0.32),
+                      ),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.local_fire_department_rounded,
+                          color: t.warning,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Streak Tertinggi: ${topHabit.title}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        Text(
+                          '$topStreak hari',
+                          style: AwakenTheme.tabular(
+                            TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: t.isDark ? t.textPrimary : t.warning,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                ...habits.take(5).map((habit) {
+                  final report = reports[habit.id]!;
+                  final status = report.todayEffectiveStatus;
+                  final isDone = status == HeatmapCellStatus.done;
+                  final isRest = status == HeatmapCellStatus.rest;
+                  final isFrozen = status == HeatmapCellStatus.frozen;
+
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: t.surfaceSubtle,
+                        borderRadius:
+                            BorderRadius.circular(AwakenSpace.radiusMd),
+                        border: Border.all(color: t.border),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  habit.title,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    decoration: isDone
+                                        ? TextDecoration.lineThrough
+                                        : null,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Row(
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.local_fire_department_rounded,
+                                      size: 14,
+                                      color: t.warning,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        '${report.currentStreak} hari · ${habit.scheduleType.label}',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          if (isDone)
+                            AwakenStatusBadge(
+                              label: 'Selesai',
+                              icon: Icons.check_circle_rounded,
+                              color: t.accent,
+                            )
+                          else if (isRest)
+                            AwakenStatusBadge(
+                              label: 'Istirahat',
+                              icon: Icons.bedtime_rounded,
+                              color: t.primary,
+                            )
+                          else if (isFrozen)
+                            AwakenStatusBadge(
+                              label: 'Beku',
+                              icon: Icons.ac_unit_rounded,
+                              color: t.primary,
+                            )
+                          else
+                            FilledButton.tonal(
+                              onPressed: () async {
+                                try {
+                                  await ref
+                                      .read(habitRepositoryProvider)
+                                      .upsertHabitLog(
+                                        habitId: habit.id,
+                                        logDate: todayYmd,
+                                        status: HabitLogStatus.done,
+                                      );
+                                  invalidateAllData(ref);
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('$e')),
+                                    );
+                                  }
+                                }
+                              },
+                              child: const Text('Selesai'),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => context.go('/habits'),
+                    child: const Text('Lihat Semua Habit →'),
+                  ),
+                ),
+              ],
+            );
+          },
           loading: () => const _LoadingCard(height: 140),
-          error: (e, _) => Text('Gagal memuat habit: $e'),
+          error: (e, _) => Text('Gagal memuat log habit: $e'),
         ),
+        loading: () => const _LoadingCard(height: 140),
+        error: (e, _) => Text('Gagal memuat habit: $e'),
       ),
     );
   }
@@ -418,61 +658,62 @@ class DashboardScreen extends ConsumerWidget {
     required AsyncValue<QuietHoursConfig> quietHoursAsync,
     required DateTime now,
   }) {
-    final scheme = Theme.of(context).colorScheme;
+    final t = context.tokens;
     final quietHours = quietHoursAsync.valueOrNull;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: alarmsAsync.when(
-          data: (alarms) {
-            AlarmModel? nearestAlarm;
-            DateTime? nearestTrigger;
+    return AwakenSurfaceCard(
+      child: alarmsAsync.when(
+        data: (alarms) {
+          AlarmModel? nearestAlarm;
+          DateTime? nearestTrigger;
 
-            for (final alarm in alarms) {
-              if (!alarm.enabled) continue;
-              final trigger = AlarmScheduler.computeNextTrigger(
-                alarm,
-                now,
-                quietHours: quietHours,
-              );
-              if (trigger != null &&
-                  (nearestTrigger == null || trigger.isBefore(nearestTrigger))) {
-                nearestTrigger = trigger;
-                nearestAlarm = alarm;
-              }
+          for (final alarm in alarms) {
+            if (!alarm.enabled) continue;
+            final trigger = AlarmScheduler.computeNextTrigger(
+              alarm,
+              now,
+              quietHours: quietHours,
+            );
+            if (trigger != null &&
+                (nearestTrigger == null || trigger.isBefore(nearestTrigger))) {
+              nearestTrigger = trigger;
+              nearestAlarm = alarm;
             }
+          }
 
-            final displayAlarm =
-                nearestAlarm ?? (alarms.isNotEmpty ? alarms.first : null);
+          final displayAlarm =
+              nearestAlarm ?? (alarms.isNotEmpty ? alarms.first : null);
 
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Icon(Icons.alarm_rounded, color: scheme.primary),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Alarm Terdekat',
-                      style: Theme.of(context)
-                          .textTheme
-                          .titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ],
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              AwakenSectionHeader(
+                icon: Icons.alarm_rounded,
+                iconColor: t.primary,
+                title: 'Alarm Terdekat',
+                subtitle: '${alarms.where((a) => a.enabled).length} aktif',
+              ),
+              const SizedBox(height: AwakenSpace.md),
+              if (displayAlarm == null) ...<Widget>[
+                Text(
+                  'Belum ada alarm terjadwal.',
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 12),
-                if (displayAlarm == null) ...<Widget>[
-                  const Text('Belum ada alarm terjadwal.'),
-                  const SizedBox(height: 12),
-                  FilledButton.tonalIcon(
-                    onPressed: () => context.go('/alarms'),
-                    icon: const Icon(Icons.add_alarm_rounded),
-                    label: const Text('Tambah Alarm'),
+                FilledButton.tonalIcon(
+                  onPressed: () => context.go('/alarms'),
+                  icon: const Icon(Icons.add_alarm_rounded),
+                  label: const Text('Tambah Alarm'),
+                ),
+              ] else ...<Widget>[
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: t.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
+                    border: Border.all(color: t.border),
                   ),
-                ] else ...<Widget>[
-                  Row(
+                  child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: <Widget>[
                       Expanded(
@@ -481,15 +722,17 @@ class DashboardScreen extends ConsumerWidget {
                           children: <Widget>[
                             Text(
                               displayAlarm.timeHhmm,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .displaySmall
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                    color: displayAlarm.enabled
-                                        ? scheme.primary
-                                        : scheme.outline,
-                                  ),
+                              style: AwakenTheme.tabular(
+                                Theme.of(context)
+                                    .textTheme
+                                    .displaySmall
+                                    ?.copyWith(
+                                      fontWeight: FontWeight.w900,
+                                      color: displayAlarm.enabled
+                                          ? t.primary
+                                          : t.textMuted,
+                                    ),
+                              ),
                             ),
                             const SizedBox(height: 4),
                             Text(
@@ -497,7 +740,7 @@ class DashboardScreen extends ConsumerWidget {
                               style: Theme.of(context)
                                   .textTheme
                                   .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w600),
+                                  ?.copyWith(fontWeight: FontWeight.w700),
                             ),
                             const SizedBox(height: 2),
                             Text(
@@ -516,8 +759,9 @@ class DashboardScreen extends ConsumerWidget {
                               .read(alarmRepositoryProvider)
                               .toggleAlarm(displayAlarm.id, value);
                           invalidateAllData(ref);
-                          final updated =
-                              await ref.read(alarmRepositoryProvider).getAlarms();
+                          final updated = await ref
+                              .read(alarmRepositoryProvider)
+                              .getAlarms();
                           await ref
                               .read(alarmSchedulerProvider)
                               .syncScheduledAlarms(
@@ -528,40 +772,71 @@ class DashboardScreen extends ConsumerWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: <Widget>[
-                      Chip(
-                        label: Text(displayAlarm.repeatRule.label),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      if (displayAlarm.syncDismiss)
-                        const Chip(
-                          avatar: Icon(Icons.sync_rounded, size: 16),
-                          label: Text('Sync Dismiss'),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: () => context.go('/alarms'),
-                      child: const Text('Kelola Alarm →'),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: <Widget>[
+                    AwakenStatusBadge(
+                      compact: true,
+                      label: displayAlarm.repeatRule.label,
+                      icon: Icons.repeat_rounded,
+                      color: t.primary,
                     ),
+                    if (displayAlarm.syncDismiss)
+                      AwakenStatusBadge(
+                        compact: true,
+                        label: 'Sync Dismiss',
+                        icon: Icons.sync_rounded,
+                        color: t.accent,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => context.go('/alarms'),
+                    child: const Text('Kelola Alarm →'),
                   ),
-                ],
+                ),
               ],
-            );
-          },
-          loading: () => const _LoadingCard(height: 120),
-          error: (e, _) => Text('Gagal memuat alarm: $e'),
-        ),
+            ],
+          );
+        },
+        loading: () => const _LoadingCard(height: 120),
+        error: (e, _) => Text('Gagal memuat alarm: $e'),
       ),
     );
+  }
+
+  static String _formatIndonesianDate(DateTime dt) {
+    const days = <int, String>{
+      1: 'Senin',
+      2: 'Selasa',
+      3: 'Rabu',
+      4: 'Kamis',
+      5: 'Jumat',
+      6: 'Sabtu',
+      7: 'Minggu',
+    };
+    const months = <int, String>{
+      1: 'Jan',
+      2: 'Feb',
+      3: 'Mar',
+      4: 'Apr',
+      5: 'Mei',
+      6: 'Jun',
+      7: 'Jul',
+      8: 'Agu',
+      9: 'Sep',
+      10: 'Okt',
+      11: 'Nov',
+      12: 'Des',
+    };
+    final l = dt.toLocal();
+    return '${days[l.weekday]}, ${l.day} ${months[l.month]} ${l.year}';
   }
 
   static String _formatNextTrigger(DateTime dt) {
@@ -574,6 +849,7 @@ class DashboardScreen extends ConsumerWidget {
   }
 
   static ({String label, IconData icon, Color color}) _resolveLanStatus({
+    required AwakenTokens tokens,
     required bool hostActive,
     required String? wsPeerId,
   }) {
@@ -581,20 +857,20 @@ class DashboardScreen extends ConsumerWidget {
       return (
         label: 'Host Aktif',
         icon: Icons.wifi_tethering_rounded,
-        color: const Color(0xFF10B981),
+        color: tokens.accent,
       );
     }
     if (wsPeerId != null) {
       return (
         label: 'Terhubung',
         icon: Icons.lan_rounded,
-        color: const Color(0xFF4F46E5),
+        color: tokens.primary,
       );
     }
     return (
       label: 'Mode Offline',
       icon: Icons.cloud_off_rounded,
-      color: const Color(0xFF64748B),
+      color: tokens.textMuted,
     );
   }
 }
@@ -616,49 +892,69 @@ class _BalanceSummaryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: <Color>[
-            scheme.primary,
-            Color.lerp(scheme.primary, const Color(0xFF10B981), 0.35)!,
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      padding: const EdgeInsets.all(20),
+    return AwakenHeroCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Text(
-                'Total Saldo ($walletCount dompet aktif)',
-                style: TextStyle(
-                  color: scheme.onPrimary.withValues(alpha: 0.9),
-                  fontWeight: FontWeight.w500,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.22),
+                    ),
+                  ),
+                  child: Text(
+                    '$walletCount dompet aktif',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
-              ),
-              const Spacer(),
-              TextButton(
-                style: TextButton.styleFrom(
-                  foregroundColor: scheme.onPrimary,
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    backgroundColor: Colors.white.withValues(alpha: 0.12),
+                  ),
+                  onPressed: onOpenFinance,
+                  child: const Text('Kelola Keuangan →'),
                 ),
-                onPressed: onOpenFinance,
-                child: const Text('Detail →'),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 12),
+          Text(
+            'Total Saldo',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.8),
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 4),
           Text(
             CurrencyFormatter.formatRupiah(totalBalance),
-            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                  color: scheme.onPrimary,
-                  fontWeight: FontWeight.w800,
-                ),
+            style: AwakenTheme.tabular(
+              Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 30,
+                  ),
+            ),
           ),
           const SizedBox(height: 16),
           Row(
@@ -668,7 +964,6 @@ class _BalanceSummaryCard extends StatelessWidget {
                   icon: Icons.arrow_downward_rounded,
                   label: 'Pemasukan Bulan Ini',
                   value: CurrencyFormatter.formatRupiah(monthlyIncome),
-                  foreground: scheme.onPrimary,
                 ),
               ),
               const SizedBox(width: 12),
@@ -677,7 +972,6 @@ class _BalanceSummaryCard extends StatelessWidget {
                   icon: Icons.arrow_upward_rounded,
                   label: 'Pengeluaran Bulan Ini',
                   value: CurrencyFormatter.formatRupiah(monthlyExpense),
-                  foreground: scheme.onPrimary,
                 ),
               ),
             ],
@@ -692,27 +986,26 @@ class _FlowStatPill extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
-  final Color foreground;
 
   const _FlowStatPill({
     required this.icon,
     required this.label,
     required this.value,
-    required this.foreground,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       decoration: BoxDecoration(
-        color: foreground.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(12),
+        color: Colors.white.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
       ),
       child: Row(
         children: <Widget>[
-          Icon(icon, color: foreground, size: 18),
-          const SizedBox(width: 8),
+          Icon(icon, color: Colors.white, size: 18),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -722,8 +1015,8 @@ class _FlowStatPill extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11,
-                    color: foreground.withValues(alpha: 0.85),
+                    fontSize: 11.5,
+                    color: Colors.white.withValues(alpha: 0.82),
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -731,9 +1024,11 @@ class _FlowStatPill extends StatelessWidget {
                   value,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: foreground,
+                  style: AwakenTheme.tabular(
+                    const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ],
@@ -749,12 +1044,14 @@ class _QuickActionsRow extends StatelessWidget {
   final VoidCallback onAddTransaction;
   final VoidCallback onAddHabit;
   final VoidCallback onAddAlarm;
+  final VoidCallback onImportExcel;
   final VoidCallback onSyncLan;
 
   const _QuickActionsRow({
     required this.onAddTransaction,
     required this.onAddHabit,
     required this.onAddAlarm,
+    required this.onImportExcel,
     required this.onSyncLan,
   });
 
@@ -766,22 +1063,27 @@ class _QuickActionsRow extends StatelessWidget {
       children: <Widget>[
         FilledButton.tonalIcon(
           onPressed: onAddTransaction,
-          icon: const Icon(Icons.add_card_rounded),
+          icon: const Icon(Icons.add_card_rounded, size: 18),
           label: const Text('+ Transaksi'),
         ),
         FilledButton.tonalIcon(
           onPressed: onAddHabit,
-          icon: const Icon(Icons.local_fire_department_rounded),
+          icon: const Icon(Icons.local_fire_department_rounded, size: 18),
           label: const Text('+ Habit'),
         ),
         FilledButton.tonalIcon(
           onPressed: onAddAlarm,
-          icon: const Icon(Icons.add_alarm_rounded),
+          icon: const Icon(Icons.add_alarm_rounded, size: 18),
           label: const Text('+ Alarm'),
+        ),
+        FilledButton.icon(
+          onPressed: onImportExcel,
+          icon: const Icon(Icons.table_view_rounded, size: 18),
+          label: const Text('Import Jadwal Excel'),
         ),
         OutlinedButton.icon(
           onPressed: onSyncLan,
-          icon: const Icon(Icons.sync_rounded),
+          icon: const Icon(Icons.sync_rounded, size: 18),
           label: const Text('Sync LAN'),
         ),
       ],
@@ -810,11 +1112,8 @@ class _ErrorCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text(message),
-      ),
+    return AwakenSurfaceCard(
+      child: Text(message),
     );
   }
 }

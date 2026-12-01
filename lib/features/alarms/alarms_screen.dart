@@ -1,17 +1,35 @@
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/theme/awaken_theme.dart';
 import '../../core/utils/date_time_utils.dart';
+import '../../core/widgets/awaken_ui.dart';
 import '../../data/models/alarm_model.dart';
 import '../../data/models/habit_model.dart';
+import '../../data/models/schedule_item_model.dart';
+import '../../data/repositories/schedule_repository.dart';
 import '../../domain/services/alarm_scheduler.dart';
+import 'excel_import_dialog.dart';
 
-/// Modul Manajemen Alarm, Pengaturan Profil Senyap Kuliah, dan tautan Diagnostik HyperOS.
-class AlarmsScreen extends ConsumerWidget {
+/// Modul Manajemen Alarm, Jadwal Mingguan (Import Excel), Profil Senyap Kuliah, dan Diagnostik HyperOS.
+class AlarmsScreen extends ConsumerStatefulWidget {
   const AlarmsScreen({super.key});
+
+  @override
+  ConsumerState<AlarmsScreen> createState() => _AlarmsScreenState();
+}
+
+class _AlarmsScreenState extends ConsumerState<AlarmsScreen> {
+  int _selectedTab = 0; // 0: Alarm, 1: Jadwal
+  int? _dayFilter; // null = Semua, 1..7 = Senin..Minggu
 
   static const List<({int day, String short})> _weekdays =
       <({int day, String short})>[
@@ -25,9 +43,10 @@ class AlarmsScreen extends ConsumerWidget {
   ];
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final alarmsAsync = ref.watch(alarmsProvider);
     final habitsAsync = ref.watch(habitsProvider);
+    final scheduleAsync = ref.watch(scheduleItemsProvider);
     final quietHoursAsync = ref.watch(quietHoursProvider);
 
     final habits = habitsAsync.valueOrNull ?? const <HabitModel>[];
@@ -41,17 +60,24 @@ class AlarmsScreen extends ConsumerWidget {
           startHhmm: '07:30',
           endHhmm: '16:00',
         );
+    final t = context.tokens;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Alarm'),
+        title: const Text('Alarm & Jadwal'),
         actions: <Widget>[
+          IconButton(
+            tooltip: 'Import Jadwal Excel (.xlsx / .csv)',
+            icon: const Icon(Icons.table_view_rounded),
+            onPressed: () => showExcelScheduleImportDialog(context, ref),
+          ),
           IconButton(
             tooltip: 'Profil Senyap Kuliah',
             icon: Icon(
               quietHours.enabled
                   ? Icons.do_not_disturb_on_rounded
                   : Icons.do_not_disturb_off_outlined,
+              color: quietHours.enabled ? t.warning : null,
             ),
             onPressed: () => _showQuietHoursDialog(context, ref, quietHours),
           ),
@@ -64,26 +90,108 @@ class AlarmsScreen extends ConsumerWidget {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _showAlarmDialog(context, ref, habits: habits),
-        icon: const Icon(Icons.add_alarm_rounded),
-        label: const Text('Tambah Alarm'),
+        onPressed: () {
+          if (_selectedTab == 0) {
+            _showAlarmDialog(context, ref, habits: habits);
+          } else {
+            _showAddScheduleDialog(context, ref);
+          }
+        },
+        icon: Icon(
+          _selectedTab == 0 ? Icons.add_alarm_rounded : Icons.event_note_rounded,
+        ),
+        label: Text(_selectedTab == 0 ? 'Tambah Alarm' : 'Tambah Jadwal'),
       ),
-      body: RefreshIndicator(
-        onRefresh: () async => invalidateAllData(ref),
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-          children: <Widget>[
-            // Banner Diagnostik HyperOS & Profil Senyap Kuliah
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
+      body: Column(
+        children: <Widget>[
+          AwakenPageBody(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<int>(
+                  segments: const <ButtonSegment<int>>[
+                    ButtonSegment<int>(
+                      value: 0,
+                      label: Text('Alarm'),
+                      icon: Icon(Icons.alarm_rounded),
+                    ),
+                    ButtonSegment<int>(
+                      value: 1,
+                      label: Text('Jadwal Mingguan'),
+                      icon: Icon(Icons.calendar_month_rounded),
+                    ),
+                  ],
+                  selected: <int>{_selectedTab},
+                  onSelectionChanged: (selection) {
+                    setState(() => _selectedTab = selection.first);
+                  },
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: () async => invalidateAllData(ref),
+              child: _selectedTab == 0
+                  ? _buildAlarmTab(
+                      context: context,
+                      alarmsAsync: alarmsAsync,
+                      habits: habits,
+                      habitTitleById: habitTitleById,
+                      quietHours: quietHours,
+                    )
+                  : _buildScheduleTab(
+                      context: context,
+                      scheduleAsync: scheduleAsync,
+                      quietHours: quietHours,
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAlarmTab({
+    required BuildContext context,
+    required AsyncValue<List<AlarmModel>> alarmsAsync,
+    required List<HabitModel> habits,
+    required Map<String, String> habitTitleById,
+    required QuietHoursConfig quietHours,
+  }) {
+    final t = context.tokens;
+
+    return ListView(
+      padding: const EdgeInsets.only(top: 4, bottom: 96),
+      children: <Widget>[
+        AwakenPageBody(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              // Kartu Profil Senyap Kuliah & Diagnostik HyperOS
+              AwakenSurfaceCard(
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        const Icon(Icons.school_outlined),
-                        const SizedBox(width: 10),
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: (quietHours.enabled ? t.warning : t.primary)
+                                .withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.school_outlined,
+                            size: 20,
+                            color: quietHours.enabled ? t.warning : t.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -108,17 +216,33 @@ class AlarmsScreen extends ConsumerWidget {
                         ),
                       ],
                     ),
-                    const Divider(height: 18),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Divider(),
+                    ),
                     Row(
                       children: <Widget>[
-                        const Icon(Icons.shield_outlined),
-                        const SizedBox(width: 10),
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: t.accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.shield_outlined,
+                            size: 20,
+                            color: t.accent,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
                         const Expanded(
                           child: Text(
                             'Cek Kesehatan Alarm HyperOS (POCO F6 / Android)',
                             style: TextStyle(fontWeight: FontWeight.w600),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         FilledButton.tonal(
                           onPressed: () => context.go('/alarms/diagnostics'),
                           child: const Text('Cek'),
@@ -128,195 +252,707 @@ class AlarmsScreen extends ConsumerWidget {
                   ],
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
+              const SizedBox(height: AwakenSpace.md),
 
-            alarmsAsync.when(
-              data: (alarms) {
-                if (alarms.isEmpty) {
-                  return Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
+              alarmsAsync.when(
+                data: (alarms) {
+                  if (alarms.isEmpty) {
+                    return AwakenEmptyState(
+                      icon: Icons.alarm_add_rounded,
+                      title: 'Belum Ada Alarm',
+                      description:
+                          'Tambahkan alarm bangun pagi, pengingat habit dengan Sync Dismiss LAN, atau impor jadwal kuliah dari Excel.',
+                      action: Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        alignment: WrapAlignment.center,
                         children: <Widget>[
-                          const Icon(
-                            Icons.alarm_add_rounded,
-                            size: 46,
-                            color: Color(0xFF4F46E5),
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Belum Ada Alarm',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'Tambahkan alarm bangun pagi atau pengingat habit dengan Sync Dismiss antar perangkat LAN.',
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 14),
                           FilledButton.icon(
                             onPressed: () =>
                                 _showAlarmDialog(context, ref, habits: habits),
                             icon: const Icon(Icons.add_alarm_rounded),
                             label: const Text('Tambah Alarm'),
                           ),
+                          OutlinedButton.icon(
+                            onPressed: () =>
+                                showExcelScheduleImportDialog(context, ref),
+                            icon: const Icon(Icons.table_view_rounded),
+                            label: const Text('Import dari Excel'),
+                          ),
                         ],
                       ),
-                    ),
-                  );
-                }
+                    );
+                  }
 
-                return Column(
-                  children: alarms.map((alarm) {
-                    final linkedHabitTitle = alarm.linkedHabitId != null
-                        ? habitTitleById[alarm.linkedHabitId!]
-                        : null;
-                    final nextTrigger = alarm.enabled
-                        ? AlarmScheduler.computeNextTrigger(
-                            alarm,
-                            DateTime.now(),
-                            quietHours: quietHours,
-                          )
-                        : null;
+                  return Column(
+                    children: alarms.map((alarm) {
+                      final linkedHabitTitle = alarm.linkedHabitId != null
+                          ? habitTitleById[alarm.linkedHabitId!]
+                          : null;
+                      final nextTrigger = alarm.enabled
+                          ? AlarmScheduler.computeNextTrigger(
+                              alarm,
+                              DateTime.now(),
+                              quietHours: quietHours,
+                            )
+                          : null;
 
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: <Widget>[
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: <Widget>[
-                                      Text(
-                                        alarm.timeHhmm,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .headlineMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w800,
-                                              color: alarm.enabled
-                                                  ? Theme.of(context)
-                                                      .colorScheme
-                                                      .primary
-                                                  : Theme.of(context)
-                                                      .colorScheme
-                                                      .outline,
-                                            ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        alarm.title,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                      ),
-                                      if (nextTrigger != null)
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: AwakenSpace.md),
+                        child: AwakenSurfaceCard(
+                          borderColor: alarm.enabled
+                              ? t.primary.withValues(alpha: 0.32)
+                              : null,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
                                         Text(
-                                          'Jadwal berikutnya: ${_formatLocalDateTime(nextTrigger)}',
+                                          alarm.timeHhmm,
+                                          style: AwakenTheme.tabular(
+                                            Theme.of(context)
+                                                .textTheme
+                                                .headlineMedium
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w900,
+                                                  color: alarm.enabled
+                                                      ? t.primary
+                                                      : t.textMuted,
+                                                ),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          alarm.title,
                                           style: Theme.of(context)
                                               .textTheme
-                                              .bodySmall,
+                                              .titleMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
                                         ),
-                                    ],
+                                        if (nextTrigger != null)
+                                          Text(
+                                            'Jadwal berikutnya: ${_formatLocalDateTime(nextTrigger)}',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall,
+                                          ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                Switch(
-                                  value: alarm.enabled,
-                                  onChanged: (enabled) async {
-                                    await ref
-                                        .read(alarmRepositoryProvider)
-                                        .toggleAlarm(alarm.id, enabled);
-                                    invalidateAllData(ref);
-                                    await _reschedule(ref, quietHours);
-                                  },
-                                ),
-                                PopupMenuButton<String>(
-                                  onSelected: (action) async {
-                                    if (action == 'edit') {
-                                      await _showAlarmDialog(
-                                        context,
-                                        ref,
-                                        habits: habits,
-                                        existing: alarm,
-                                      );
-                                    } else if (action == 'delete') {
+                                  Switch(
+                                    value: alarm.enabled,
+                                    onChanged: (enabled) async {
                                       await ref
                                           .read(alarmRepositoryProvider)
-                                          .softDeleteAlarm(alarm.id);
+                                          .toggleAlarm(alarm.id, enabled);
                                       invalidateAllData(ref);
                                       await _reschedule(ref, quietHours);
-                                    }
-                                  },
-                                  itemBuilder: (context) =>
-                                      const <PopupMenuEntry<String>>[
-                                    PopupMenuItem<String>(
-                                      value: 'edit',
-                                      child: Text('Edit Alarm'),
-                                    ),
-                                    PopupMenuItem<String>(
-                                      value: 'delete',
-                                      child: Text('Hapus'),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: <Widget>[
-                                Chip(
-                                  label: Text(alarm.repeatRule.label),
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                                Chip(
-                                  label: Text('Snooze ${alarm.snoozeMin} mnt'),
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                                if (alarm.syncDismiss)
-                                  const Chip(
-                                    avatar: Icon(Icons.sync_rounded, size: 16),
-                                    label: Text('Sync Dismiss'),
-                                    visualDensity: VisualDensity.compact,
+                                    },
                                   ),
-                                if (linkedHabitTitle != null)
-                                  Chip(
-                                    avatar: const Icon(
-                                      Icons.local_fire_department_rounded,
-                                      size: 16,
-                                    ),
-                                    label: Text('Habit: $linkedHabitTitle'),
-                                    visualDensity: VisualDensity.compact,
+                                  PopupMenuButton<String>(
+                                    onSelected: (action) async {
+                                      if (action == 'edit') {
+                                        await _showAlarmDialog(
+                                          context,
+                                          ref,
+                                          habits: habits,
+                                          existing: alarm,
+                                        );
+                                      } else if (action == 'delete') {
+                                        await ref
+                                            .read(alarmRepositoryProvider)
+                                            .softDeleteAlarm(alarm.id);
+                                        invalidateAllData(ref);
+                                        await _reschedule(ref, quietHours);
+                                      }
+                                    },
+                                    itemBuilder: (context) =>
+                                        const <PopupMenuEntry<String>>[
+                                      PopupMenuItem<String>(
+                                        value: 'edit',
+                                        child: Text('Edit Alarm'),
+                                      ),
+                                      PopupMenuItem<String>(
+                                        value: 'delete',
+                                        child: Text('Hapus'),
+                                      ),
+                                    ],
                                   ),
-                              ],
-                            ),
-                          ],
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: <Widget>[
+                                  AwakenStatusBadge(
+                                    compact: true,
+                                    label: alarm.repeatRule.label,
+                                    icon: Icons.repeat_rounded,
+                                    color: t.primary,
+                                  ),
+                                  AwakenStatusBadge(
+                                    compact: true,
+                                    label: 'Snooze ${alarm.snoozeMin} mnt',
+                                    icon: Icons.snooze_rounded,
+                                    color: t.textMuted,
+                                  ),
+                                  if (alarm.syncDismiss)
+                                    AwakenStatusBadge(
+                                      compact: true,
+                                      label: 'Sync Dismiss',
+                                      icon: Icons.sync_rounded,
+                                      color: t.accent,
+                                    ),
+                                  if (linkedHabitTitle != null)
+                                    AwakenStatusBadge(
+                                      compact: true,
+                                      label: 'Habit: $linkedHabitTitle',
+                                      icon: Icons.local_fire_department_rounded,
+                                      color: t.warning,
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  );
+                },
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => Center(child: Text('Gagal memuat alarm: $e')),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildScheduleTab({
+    required BuildContext context,
+    required AsyncValue<List<ScheduleItemModel>> scheduleAsync,
+    required QuietHoursConfig quietHours,
+  }) {
+    final t = context.tokens;
+
+    return ListView(
+      padding: const EdgeInsets.only(top: 4, bottom: 96),
+      children: <Widget>[
+        AwakenPageBody(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              // Banner Import Excel & Template
+              AwakenSurfaceCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    AwakenSectionHeader(
+                      icon: Icons.table_view_rounded,
+                      iconColor: t.accent,
+                      title: 'Import Jadwal dari Excel (.xlsx / .csv)',
+                      subtitle:
+                          'Unggah jadwal kuliah/kerja Anda dan sinkronkan ke perangkat lain lewat LAN.',
+                    ),
+                    const SizedBox(height: AwakenSpace.md),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: <Widget>[
+                        FilledButton.icon(
+                          onPressed: () =>
+                              showExcelScheduleImportDialog(context, ref),
+                          icon: const Icon(Icons.upload_file_rounded, size: 18),
+                          label: const Text('Import File Excel'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _downloadTemplateDirect(context),
+                          icon: const Icon(Icons.download_rounded, size: 18),
+                          label: const Text('Unduh Template .xlsx'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AwakenSpace.md),
+
+              // Filter Hari
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: const Text('Semua'),
+                        selected: _dayFilter == null,
+                        onSelected: (_) => setState(() => _dayFilter = null),
+                      ),
+                    ),
+                    ..._weekdays.map(
+                      (w) => Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(w.short),
+                          selected: _dayFilter == w.day,
+                          onSelected: (_) => setState(() => _dayFilter = w.day),
                         ),
                       ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AwakenSpace.md),
+
+              scheduleAsync.when(
+                data: (items) {
+                  final filtered = _dayFilter == null
+                      ? items
+                      : items.where((i) => i.dayOfWeek == _dayFilter).toList();
+
+                  if (filtered.isEmpty) {
+                    return AwakenEmptyState(
+                      icon: Icons.calendar_today_rounded,
+                      iconColor: t.accent,
+                      title: items.isEmpty
+                          ? 'Belum Ada Jadwal Tersimpan'
+                          : 'Tidak Ada Jadwal di Hari Ini',
+                      description: items.isEmpty
+                          ? 'Gunakan tombol Import File Excel (.xlsx/.csv) atau Tambah Jadwal manual untuk mengisi agenda mingguan Anda.'
+                          : 'Pilih filter "Semua" atau tambahkan jadwal baru untuk hari ini.',
+                      action: FilledButton.icon(
+                        onPressed: () =>
+                            showExcelScheduleImportDialog(context, ref),
+                        icon: const Icon(Icons.table_view_rounded),
+                        label: const Text('Import dari Excel (.xlsx)'),
+                      ),
                     );
-                  }).toList(),
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Center(child: Text('Gagal memuat alarm: $e')),
-            ),
-          ],
+                  }
+
+                  // Kelompokkan per hari
+                  final byDay = <int, List<ScheduleItemModel>>{};
+                  for (final item in filtered) {
+                    byDay
+                        .putIfAbsent(item.dayOfWeek, () => <ScheduleItemModel>[])
+                        .add(item);
+                  }
+                  final days = byDay.keys.toList()..sort();
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: days.map((day) {
+                      final dayItems = byDay[day]!;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: AwakenSpace.lg),
+                        child: AwakenSurfaceCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Row(
+                                children: <Widget>[
+                                  AwakenStatusBadge(
+                                    label: ScheduleItemModel.dayLabelFor(day),
+                                    icon: Icons.today_rounded,
+                                    color: t.primary,
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    '${dayItems.length} agenda',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(color: t.textMuted),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: AwakenSpace.md),
+                              ...dayItems.map((item) {
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: t.surfaceSubtle,
+                                    borderRadius: BorderRadius.circular(
+                                      AwakenSpace.radiusMd,
+                                    ),
+                                    border: Border.all(color: t.border),
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: t.primarySoft,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          item.timeRangeLabel,
+                                          style: AwakenTheme.tabular(
+                                            TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: t.isDark
+                                                  ? t.textPrimary
+                                                  : t.primary,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Text(
+                                              item.title,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 15,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Wrap(
+                                              spacing: 6,
+                                              runSpacing: 4,
+                                              children: <Widget>[
+                                                AwakenStatusBadge(
+                                                  compact: true,
+                                                  label: item.category,
+                                                  color: t.accent,
+                                                ),
+                                                if (item.location.isNotEmpty)
+                                                  AwakenStatusBadge(
+                                                    compact: true,
+                                                    label: item.location,
+                                                    icon: Icons.place_outlined,
+                                                    color: t.textMuted,
+                                                  ),
+                                                if (item.linkedAlarmId != null)
+                                                  AwakenStatusBadge(
+                                                    compact: true,
+                                                    label: 'Alarm Aktif',
+                                                    icon: Icons.alarm_on_rounded,
+                                                    color: t.primary,
+                                                  ),
+                                              ],
+                                            ),
+                                            if (item.note.isNotEmpty) ...<Widget>[
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                item.note,
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .bodySmall,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                      Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          if (item.linkedAlarmId == null)
+                                            IconButton(
+                                              tooltip:
+                                                  'Buat Alarm untuk Jadwal Ini',
+                                              icon: Icon(
+                                                Icons.alarm_add_rounded,
+                                                color: t.primary,
+                                              ),
+                                              onPressed: () =>
+                                                  _createAlarmFromSchedule(
+                                                context,
+                                                item,
+                                                quietHours,
+                                              ),
+                                            ),
+                                          IconButton(
+                                            tooltip: 'Hapus Jadwal',
+                                            icon: const Icon(
+                                              Icons.delete_outline_rounded,
+                                              size: 20,
+                                            ),
+                                            onPressed: () async {
+                                              await ref
+                                                  .read(
+                                                    scheduleRepositoryProvider,
+                                                  )
+                                                  .softDeleteScheduleItem(
+                                                    item.id,
+                                                  );
+                                              invalidateAllData(ref);
+                                            },
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  );
+                },
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => Center(child: Text('Gagal memuat jadwal: $e')),
+              ),
+            ],
+          ),
         ),
-      ),
+      ],
+    );
+  }
+
+  Future<void> _downloadTemplateDirect(BuildContext context) async {
+    try {
+      final bytes = ref.read(excelScheduleImporterProvider).buildTemplateXlsx();
+      String? targetPath;
+      try {
+        final location = await getSaveLocation(
+          suggestedName: 'template_jadwal_awaken.xlsx',
+          acceptedTypeGroups: const <XTypeGroup>[
+            XTypeGroup(label: 'Excel Workbook', extensions: <String>['xlsx']),
+          ],
+        );
+        targetPath = location?.path;
+      } catch (_) {
+        targetPath = null;
+      }
+      if (targetPath == null || targetPath.isEmpty) {
+        final docs = await getApplicationDocumentsDirectory();
+        targetPath = p.join(docs.path, 'template_jadwal_awaken.xlsx');
+      } else if (!targetPath.toLowerCase().endsWith('.xlsx')) {
+        targetPath = '$targetPath.xlsx';
+      }
+      await File(targetPath).writeAsBytes(bytes, flush: true);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Template Excel tersimpan di:\n$targetPath'),
+          duration: const Duration(seconds: 5),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan template: $e')),
+      );
+    }
+  }
+
+  Future<void> _createAlarmFromSchedule(
+    BuildContext context,
+    ScheduleItemModel item,
+    QuietHoursConfig quietHours,
+  ) async {
+    try {
+      final alarm = await ref.read(alarmRepositoryProvider).createAlarm(
+            title: item.title,
+            timeHhmm: item.startTime,
+            repeatRule: AlarmRepeatRule.specificDays,
+            repeatConfig: <String, dynamic>{
+              'weekdays': <int>[item.dayOfWeek],
+            },
+            snoozeMin: 5,
+            syncDismiss: true,
+          );
+      await ref
+          .read(scheduleRepositoryProvider)
+          .linkAlarm(item.id, alarm.id);
+      invalidateAllData(ref);
+      await _reschedule(ref, quietHours);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Alarm "${item.title}" dibuat untuk ${item.dayLabel} pukul ${item.startTime}.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal membuat alarm: $e')),
+      );
+    }
+  }
+
+  Future<void> _showAddScheduleDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final titleCtrl = TextEditingController();
+    final startCtrl = TextEditingController(text: '07:30');
+    final endCtrl = TextEditingController(text: '09:10');
+    final categoryCtrl = TextEditingController(text: 'Kuliah');
+    final locationCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+    var dayOfWeek = 1;
+    String? errorText;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setLocalState) {
+            return AlertDialog(
+              title: const Text('Tambah Jadwal'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    TextField(
+                      controller: titleCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Judul Kegiatan',
+                        hintText: 'Contoh: Pemrograman Mobile',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      initialValue: dayOfWeek,
+                      decoration: const InputDecoration(labelText: 'Hari'),
+                      items: _weekdays
+                          .map(
+                            (w) => DropdownMenuItem<int>(
+                              value: w.day,
+                              child: Text(ScheduleItemModel.dayLabelFor(w.day)),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setLocalState(() => dayOfWeek = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: TextField(
+                            controller: startCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Mulai (HH:MM)',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: endCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Selesai (HH:MM)',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: categoryCtrl,
+                      decoration: const InputDecoration(labelText: 'Kategori'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: locationCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Ruang / Lokasi (opsional)',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: noteCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Catatan (opsional)',
+                      ),
+                    ),
+                    if (errorText != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Text(
+                        errorText!,
+                        style: TextStyle(color: context.tokens.danger),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Batal'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    final title = titleCtrl.text.trim();
+                    final start = startCtrl.text.trim();
+                    final end = endCtrl.text.trim();
+                    if (title.isEmpty) {
+                      setLocalState(
+                        () => errorText = 'Judul kegiatan wajib diisi.',
+                      );
+                      return;
+                    }
+                    if (!DateTimeUtils.isValidTimeHhmm(start)) {
+                      setLocalState(
+                        () => errorText = 'Format jam mulai harus HH:MM.',
+                      );
+                      return;
+                    }
+                    if (end.isNotEmpty && !DateTimeUtils.isValidTimeHhmm(end)) {
+                      setLocalState(
+                        () => errorText = 'Format jam selesai harus HH:MM.',
+                      );
+                      return;
+                    }
+                    await ref
+                        .read(scheduleRepositoryProvider)
+                        .createScheduleItem(
+                          ScheduleItemInput(
+                            title: title,
+                            dayOfWeek: dayOfWeek,
+                            startTime: start,
+                            endTime: end,
+                            category: categoryCtrl.text.trim().isEmpty
+                                ? 'Umum'
+                                : categoryCtrl.text.trim(),
+                            location: locationCtrl.text.trim(),
+                            note: noteCtrl.text.trim(),
+                            source: 'manual',
+                          ),
+                        );
+                    invalidateAllData(ref);
+                    if (dialogContext.mounted) {
+                      Navigator.of(dialogContext).pop();
+                    }
+                  },
+                  child: const Text('Simpan'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
@@ -474,9 +1110,7 @@ class AlarmsScreen extends ConsumerWidget {
                       const SizedBox(height: 8),
                       Text(
                         errorText!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                        style: TextStyle(color: context.tokens.danger),
                       ),
                     ],
                   ],
@@ -650,9 +1284,7 @@ class AlarmsScreen extends ConsumerWidget {
                       const SizedBox(height: 8),
                       Text(
                         errorText!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                        style: TextStyle(color: context.tokens.danger),
                       ),
                     ],
                   ],

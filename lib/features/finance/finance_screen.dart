@@ -6,8 +6,10 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/providers/app_providers.dart';
+import '../../core/theme/awaken_theme.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/date_time_utils.dart';
+import '../../core/widgets/awaken_ui.dart';
 import '../../data/models/budget_model.dart';
 import '../../data/models/transaction_model.dart';
 import '../../data/models/wallet_model.dart';
@@ -94,32 +96,34 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
       ),
       body: Column(
         children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-            child: SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<int>(
-                segments: const <ButtonSegment<int>>[
-                  ButtonSegment<int>(
-                    value: 0,
-                    label: Text('Dompet & Ringkasan'),
-                    icon: Icon(Icons.account_balance_wallet_outlined),
-                  ),
-                  ButtonSegment<int>(
-                    value: 1,
-                    label: Text('Transaksi'),
-                    icon: Icon(Icons.swap_vert_rounded),
-                  ),
-                  ButtonSegment<int>(
-                    value: 2,
-                    label: Text('Anggaran'),
-                    icon: Icon(Icons.pie_chart_outline_rounded),
-                  ),
-                ],
-                selected: <int>{_selectedSection},
-                onSelectionChanged: (selection) {
-                  setState(() => _selectedSection = selection.first);
-                },
+          AwakenPageBody(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<int>(
+                  segments: const <ButtonSegment<int>>[
+                    ButtonSegment<int>(
+                      value: 0,
+                      label: Text('Dompet & Ringkasan'),
+                      icon: Icon(Icons.account_balance_wallet_outlined),
+                    ),
+                    ButtonSegment<int>(
+                      value: 1,
+                      label: Text('Transaksi'),
+                      icon: Icon(Icons.swap_vert_rounded),
+                    ),
+                    ButtonSegment<int>(
+                      value: 2,
+                      label: Text('Anggaran'),
+                      icon: Icon(Icons.pie_chart_outline_rounded),
+                    ),
+                  ],
+                  selected: <int>{_selectedSection},
+                  onSelectionChanged: (selection) {
+                    setState(() => _selectedSection = selection.first);
+                  },
+                ),
               ),
             ),
           ),
@@ -162,231 +166,307 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     required List<WalletModel> allWallets,
     required List<TransactionModel> transactions,
   }) {
-    final scheme = Theme.of(context).colorScheme;
+    final t = context.tokens;
     final sortedCategories = cashFlow.expenseByCategory.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     final maxCategoryAmount =
         sortedCategories.isEmpty ? 1 : sortedCategories.first.value;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+      padding: const EdgeInsets.only(top: 4, bottom: 96),
       children: <Widget>[
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
+        AwakenPageBody(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              AwakenHeroCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            'Total Saldo Aktif',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.85),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            onPressed: () => _exportCsv(allWallets, transactions),
+                            icon: const Icon(
+                              Icons.file_download_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('Ekspor CSV'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
                     Text(
-                      'Total Saldo Aktif',
-                      style: Theme.of(context).textTheme.labelLarge,
-                    ),
-                    const Spacer(),
-                    OutlinedButton.icon(
-                      onPressed: () => _exportCsv(allWallets, transactions),
-                      icon: const Icon(Icons.file_download_outlined, size: 18),
-                      label: const Text('Ekspor CSV'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  CurrencyFormatter.formatRupiah(cashFlow.totalBalance),
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: scheme.primary,
-                      ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: _MiniMetricTile(
-                        title: 'Pemasukan',
-                        value: CurrencyFormatter.formatRupiah(
-                          cashFlow.monthlyIncome,
-                        ),
-                        color: const Color(0xFF10B981),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _MiniMetricTile(
-                        title: 'Pengeluaran',
-                        value: CurrencyFormatter.formatRupiah(
-                          cashFlow.monthlyExpense,
-                        ),
-                        color: const Color(0xFFEF4444),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _MiniMetricTile(
-                        title: 'Arus Bersih',
-                        value: CurrencyFormatter.formatRupiah(
-                          cashFlow.netCashFlow,
-                          showSign: true,
-                        ),
-                        color: scheme.primary,
+                      CurrencyFormatter.formatRupiah(cashFlow.totalBalance),
+                      style: AwakenTheme.tabular(
+                        Theme.of(context).textTheme.headlineMedium?.copyWith(
+                              fontWeight: FontWeight.w900,
+                              color: Colors.white,
+                              fontSize: 30,
+                            ),
                       ),
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text(
-          'Daftar Dompet',
-          style: Theme.of(context)
-              .textTheme
-              .titleMedium
-              ?.copyWith(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 8),
-        if (wallets.isEmpty)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                children: <Widget>[
-                  const Text('Belum ada dompet. Tambahkan dompet pertama Anda.'),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
+              ),
+              const SizedBox(height: AwakenSpace.md),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final metrics = <Widget>[
+                    AwakenMetricTile(
+                      label: 'Pemasukan',
+                      icon: Icons.arrow_downward_rounded,
+                      value: CurrencyFormatter.formatRupiah(
+                        cashFlow.monthlyIncome,
+                      ),
+                      valueColor: t.accent,
+                    ),
+                    AwakenMetricTile(
+                      label: 'Pengeluaran',
+                      icon: Icons.arrow_upward_rounded,
+                      value: CurrencyFormatter.formatRupiah(
+                        cashFlow.monthlyExpense,
+                      ),
+                      valueColor: t.danger,
+                    ),
+                    AwakenMetricTile(
+                      label: 'Arus Bersih',
+                      icon: Icons.trending_up_rounded,
+                      value: CurrencyFormatter.formatRupiah(
+                        cashFlow.netCashFlow,
+                        showSign: true,
+                      ),
+                      valueColor: t.primary,
+                    ),
+                  ];
+                  if (constraints.maxWidth >= 560) {
+                    return Row(
+                      children: <Widget>[
+                        Expanded(child: metrics[0]),
+                        const SizedBox(width: AwakenSpace.md),
+                        Expanded(child: metrics[1]),
+                        const SizedBox(width: AwakenSpace.md),
+                        Expanded(child: metrics[2]),
+                      ],
+                    );
+                  }
+                  return Column(
+                    children: <Widget>[
+                      metrics[0],
+                      const SizedBox(height: AwakenSpace.sm),
+                      metrics[1],
+                      const SizedBox(height: AwakenSpace.sm),
+                      metrics[2],
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: AwakenSpace.xl),
+
+              AwakenSectionHeader(
+                icon: Icons.account_balance_wallet_rounded,
+                iconColor: t.primary,
+                title: 'Daftar Dompet',
+                subtitle: '${wallets.length} dompet aktif',
+              ),
+              const SizedBox(height: AwakenSpace.md),
+
+              if (wallets.isEmpty)
+                AwakenEmptyState(
+                  icon: Icons.account_balance_wallet_outlined,
+                  title: 'Belum Ada Dompet',
+                  description:
+                      'Tambahkan dompet tunai, rekening bank, e-wallet, atau tabungan pertama Anda.',
+                  action: FilledButton.icon(
                     onPressed: () => _showWalletDialog(context),
                     icon: const Icon(Icons.add_rounded),
                     label: const Text('Tambah Dompet'),
                   ),
-                ],
-              ),
-            ),
-          )
-        else
-          ...wallets.map((wallet) {
-            final balance = balances[wallet.id] ?? wallet.initialBalance;
-            return Card(
-              margin: const EdgeInsets.only(bottom: 10),
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: scheme.primaryContainer,
-                  child: Icon(
-                    _walletIcon(wallet.type),
-                    color: scheme.onPrimaryContainer,
-                  ),
-                ),
-                title: Text(
-                  wallet.name,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                subtitle: Text(
-                  '${wallet.type.label} · Awal ${CurrencyFormatter.formatRupiah(wallet.initialBalance)}',
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      CurrencyFormatter.formatRupiah(balance),
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            color: balance < 0
-                                ? scheme.error
-                                : scheme.onSurface,
+                )
+              else
+                ...wallets.map((wallet) {
+                  final balance = balances[wallet.id] ?? wallet.initialBalance;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: AwakenSpace.sm),
+                    child: AwakenSurfaceCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: t.primarySoft,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              _walletIcon(wallet.type),
+                              color: t.isDark ? t.textPrimary : t.primary,
+                            ),
                           ),
-                    ),
-                    PopupMenuButton<String>(
-                      onSelected: (action) async {
-                        if (action == 'edit') {
-                          await _showWalletDialog(context, existing: wallet);
-                        } else if (action == 'archive') {
-                          await ref.read(financeRepositoryProvider).updateWallet(
-                                wallet.copyWith(isArchived: true),
-                              );
-                          invalidateAllData(ref);
-                        } else if (action == 'delete') {
-                          await ref
-                              .read(financeRepositoryProvider)
-                              .softDeleteWallet(wallet.id);
-                          invalidateAllData(ref);
-                        }
-                      },
-                      itemBuilder: (context) => const <PopupMenuEntry<String>>[
-                        PopupMenuItem<String>(
-                          value: 'edit',
-                          child: Text('Edit Dompet'),
-                        ),
-                        PopupMenuItem<String>(
-                          value: 'archive',
-                          child: Text('Arsipkan'),
-                        ),
-                        PopupMenuItem<String>(
-                          value: 'delete',
-                          child: Text('Hapus'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
-        const SizedBox(height: 16),
-        Text(
-          'Pengeluaran per Kategori (Bulan Ini)',
-          style: Theme.of(context)
-              .textTheme
-              .titleMedium
-              ?.copyWith(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: sortedCategories.isEmpty
-                ? const Text('Belum ada pengeluaran bulan ini.')
-                : Column(
-                    children: sortedCategories.map((entry) {
-                      final ratio = maxCategoryAmount == 0
-                          ? 0.0
-                          : (entry.value / maxCategoryAmount).clamp(0.0, 1.0);
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Row(
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Expanded(
-                                  child: Text(
-                                    entry.key,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
                                 Text(
-                                  CurrencyFormatter.formatRupiah(entry.value),
+                                  wallet.name,
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w700,
+                                    fontSize: 15,
                                   ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${wallet.type.label} · Awal ${CurrencyFormatter.formatRupiah(wallet.initialBalance)}',
+                                  style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 6),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: LinearProgressIndicator(
-                                value: ratio,
-                                minHeight: 8,
-                              ),
+                          ),
+                          Text(
+                            CurrencyFormatter.formatRupiah(balance),
+                            style: AwakenTheme.tabular(
+                              Theme.of(context).textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    color: balance < 0 ? t.danger : t.textPrimary,
+                                  ),
                             ),
-                          ],
-                        ),
-                      );
-                    }).toList(),
-                  ),
+                          ),
+                          PopupMenuButton<String>(
+                            onSelected: (action) async {
+                              if (action == 'edit') {
+                                await _showWalletDialog(
+                                  context,
+                                  existing: wallet,
+                                );
+                              } else if (action == 'archive') {
+                                await ref
+                                    .read(financeRepositoryProvider)
+                                    .updateWallet(
+                                      wallet.copyWith(isArchived: true),
+                                    );
+                                invalidateAllData(ref);
+                              } else if (action == 'delete') {
+                                await ref
+                                    .read(financeRepositoryProvider)
+                                    .softDeleteWallet(wallet.id);
+                                invalidateAllData(ref);
+                              }
+                            },
+                            itemBuilder: (context) =>
+                                const <PopupMenuEntry<String>>[
+                              PopupMenuItem<String>(
+                                value: 'edit',
+                                child: Text('Edit Dompet'),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'archive',
+                                child: Text('Arsipkan'),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'delete',
+                                child: Text('Hapus'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+
+              const SizedBox(height: AwakenSpace.xl),
+
+              AwakenSurfaceCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    AwakenSectionHeader(
+                      icon: Icons.bar_chart_rounded,
+                      iconColor: t.accent,
+                      title: 'Pengeluaran per Kategori (Bulan Ini)',
+                      subtitle: sortedCategories.isEmpty
+                          ? 'Belum ada catatan pengeluaran bulan ini'
+                          : '${sortedCategories.length} kategori tercatat',
+                    ),
+                    const SizedBox(height: AwakenSpace.md),
+                    if (sortedCategories.isEmpty)
+                      Text(
+                        'Belum ada pengeluaran bulan ini.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      )
+                    else
+                      ...sortedCategories.map((entry) {
+                        final ratio = maxCategoryAmount == 0
+                            ? 0.0
+                            : (entry.value / maxCategoryAmount).clamp(0.0, 1.0);
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Text(
+                                      entry.key,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    CurrencyFormatter.formatRupiah(entry.value),
+                                    style: AwakenTheme.tabular(
+                                      const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(999),
+                                child: LinearProgressIndicator(
+                                  value: ratio,
+                                  minHeight: 8,
+                                  backgroundColor: t.surfaceSubtle,
+                                  color: t.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ],
@@ -398,18 +478,21 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     required List<WalletModel> wallets,
     required List<TransactionModel> transactions,
   }) {
+    final t = context.tokens;
     final walletNameById = <String, String>{
       for (final w in wallets) w.id: w.name,
     };
 
     if (transactions.isEmpty) {
       return ListView(
-        padding: const EdgeInsets.all(24),
-        children: const <Widget>[
-          Center(
-            child: Text(
-              'Belum ada transaksi. Tekan tombol "+ Transaksi" untuk mencatat pemasukan, pengeluaran, atau transfer.',
-              textAlign: TextAlign.center,
+        padding: const EdgeInsets.only(top: 12, bottom: 96),
+        children: <Widget>[
+          AwakenPageBody(
+            child: AwakenEmptyState(
+              icon: Icons.receipt_long_rounded,
+              title: 'Belum Ada Transaksi',
+              description:
+                  'Tekan tombol "+ Tambah Transaksi" untuk mencatat pemasukan, pengeluaran, atau transfer antardompet.',
             ),
           ),
         ],
@@ -417,11 +500,11 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+      padding: const EdgeInsets.only(top: 4, bottom: 96),
       itemCount: transactions.length,
       itemBuilder: (context, index) {
         final tx = transactions[index];
-        final color = _txColor(tx.txType);
+        final color = _txColor(t, tx.txType);
         final icon = _txIcon(tx.txType);
         final fromName = walletNameById[tx.walletId] ?? 'Dompet';
         final toName = tx.transferToWalletId != null
@@ -434,53 +517,72 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
           TransactionType.transfer => '',
         };
 
-        return Card(
-          margin: const EdgeInsets.only(bottom: 10),
-          child: ListTile(
-            leading: CircleAvatar(
-              backgroundColor: color.withValues(alpha: 0.14),
-              child: Icon(icon, color: color),
-            ),
-            title: Text(
-              tx.category,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            subtitle: Text(
-              toName != null
-                  ? '$fromName → $toName · ${tx.txDate}${tx.note.isNotEmpty ? ' · ${tx.note}' : ''}'
-                  : '$fromName · ${tx.txDate}${tx.note.isNotEmpty ? ' · ${tx.note}' : ''}',
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    Text(
-                      '$amountPrefix${CurrencyFormatter.formatRupiah(tx.amount)}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        color: color,
+        return AwakenPageBody(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: AwakenSpace.sm),
+            child: AwakenSurfaceCard(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(icon, color: color, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          tx.category,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          toName != null
+                              ? '$fromName → $toName · ${tx.txDate}${tx.note.isNotEmpty ? ' · ${tx.note}' : ''}'
+                              : '$fromName · ${tx.txDate}${tx.note.isNotEmpty ? ' · ${tx.note}' : ''}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Text(
+                        '$amountPrefix${CurrencyFormatter.formatRupiah(tx.amount)}',
+                        style: AwakenTheme.tabular(
+                          TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: color,
+                          ),
+                        ),
                       ),
-                    ),
-                    Text(
-                      tx.txType.label,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-                IconButton(
-                  tooltip: 'Hapus Transaksi',
-                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                  onPressed: () async {
-                    await ref
-                        .read(financeRepositoryProvider)
-                        .softDeleteTransaction(tx.id);
-                    invalidateAllData(ref);
-                  },
-                ),
-              ],
+                      Text(
+                        tx.txType.label,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                  IconButton(
+                    tooltip: 'Hapus Transaksi',
+                    icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                    onPressed: () async {
+                      await ref
+                          .read(financeRepositoryProvider)
+                          .softDeleteTransaction(tx.id);
+                      invalidateAllData(ref);
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -494,14 +596,17 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     required List<TransactionModel> transactions,
     required FinanceCalculator calculator,
   }) {
+    final t = context.tokens;
     if (budgets.isEmpty) {
       return ListView(
-        padding: const EdgeInsets.all(24),
-        children: const <Widget>[
-          Center(
-            child: Text(
-              'Belum ada batas anggaran. Tambahkan anggaran mingguan atau bulanan per kategori.',
-              textAlign: TextAlign.center,
+        padding: const EdgeInsets.only(top: 12, bottom: 96),
+        children: <Widget>[
+          AwakenPageBody(
+            child: AwakenEmptyState(
+              icon: Icons.pie_chart_outline_rounded,
+              title: 'Belum Ada Anggaran',
+              description:
+                  'Tambahkan batas anggaran mingguan atau bulanan per kategori untuk memantau pengeluaran.',
             ),
           ),
         ],
@@ -510,7 +615,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
 
     final todayYmd = DateTimeUtils.todayLocalYmd();
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+      padding: const EdgeInsets.only(top: 4, bottom: 96),
       itemCount: budgets.length,
       itemBuilder: (context, index) {
         final budget = budgets[index];
@@ -519,87 +624,90 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
           transactions,
           referenceDateYmd: todayYmd,
         );
-        final (label, color) = switch (progress.health) {
-          BudgetHealth.safe => ('Aman', const Color(0xFF10B981)),
-          BudgetHealth.warning => ('Waspada', const Color(0xFFF59E0B)),
-          BudgetHealth.exceeded => ('Melebihi', const Color(0xFFEF4444)),
+        final (label, color, icon) = switch (progress.health) {
+          BudgetHealth.safe => ('Aman', t.accent, Icons.check_circle_rounded),
+          BudgetHealth.warning =>
+            ('Waspada', t.warning, Icons.warning_amber_rounded),
+          BudgetHealth.exceeded =>
+            ('Melebihi', t.danger, Icons.error_outline_rounded),
         };
         final pct = (progress.ratio * 100).round();
 
-        return Card(
-          margin: const EdgeInsets.only(bottom: 12),
+        return AwakenPageBody(
           child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            budget.category,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          Text(
-                            '${budget.periodType.label} · ${progress.periodStart} s/d ${progress.periodEnd}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    Chip(
-                      label: Text(
-                        '$label ($pct%)',
-                        style: TextStyle(
-                          color: color,
-                          fontWeight: FontWeight.w700,
+            padding: const EdgeInsets.only(bottom: AwakenSpace.md),
+            child: AwakenSurfaceCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              budget.category,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              '${budget.periodType.label} · ${progress.periodStart} s/d ${progress.periodEnd}',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
                         ),
                       ),
-                      backgroundColor: color.withValues(alpha: 0.14),
-                      side: BorderSide(color: color.withValues(alpha: 0.4)),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    IconButton(
-                      tooltip: 'Hapus Anggaran',
-                      icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                      onPressed: () async {
-                        await ref
-                            .read(financeRepositoryProvider)
-                            .softDeleteBudget(budget.id);
-                        invalidateAllData(ref);
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: LinearProgressIndicator(
-                    value: progress.ratio.clamp(0.0, 1.0),
-                    minHeight: 10,
-                    color: color,
+                      AwakenStatusBadge(
+                        compact: true,
+                        label: '$label ($pct%)',
+                        icon: icon,
+                        color: color,
+                      ),
+                      IconButton(
+                        tooltip: 'Hapus Anggaran',
+                        icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                        onPressed: () async {
+                          await ref
+                              .read(financeRepositoryProvider)
+                              .softDeleteBudget(budget.id);
+                          invalidateAllData(ref);
+                        },
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: <Widget>[
-                    Text(
-                      'Terpakai: ${CurrencyFormatter.formatRupiah(progress.spent)}',
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      value: progress.ratio.clamp(0.0, 1.0),
+                      minHeight: 10,
+                      backgroundColor: t.surfaceSubtle,
+                      color: color,
                     ),
-                    Text(
-                      'Batas: ${CurrencyFormatter.formatRupiah(progress.limit)}',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Text(
+                        'Terpakai: ${CurrencyFormatter.formatRupiah(progress.spent)}',
+                        style: AwakenTheme.tabular(
+                          Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      Text(
+                        'Batas: ${CurrencyFormatter.formatRupiah(progress.limit)}',
+                        style: AwakenTheme.tabular(
+                          const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -664,9 +772,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                       const SizedBox(height: 8),
                       Text(
                         errorText!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                        style: TextStyle(color: context.tokens.danger),
                       ),
                     ],
                   ],
@@ -729,7 +835,9 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     if (wallets.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Buat minimal 1 dompet terlebih dahulu sebelum mencatat transaksi.'),
+          content: Text(
+            'Buat minimal 1 dompet terlebih dahulu sebelum mencatat transaksi.',
+          ),
         ),
       );
       return;
@@ -853,9 +961,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                       const SizedBox(height: 8),
                       Text(
                         errorText!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                        style: TextStyle(color: context.tokens.danger),
                       ),
                     ],
                   ],
@@ -899,7 +1005,9 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                     }
 
                     try {
-                      await ref.read(financeRepositoryProvider).createTransaction(
+                      await ref
+                          .read(financeRepositoryProvider)
+                          .createTransaction(
                             walletId: walletId,
                             transferToWalletId:
                                 txType == TransactionType.transfer
@@ -978,9 +1086,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                       const SizedBox(height: 8),
                       Text(
                         errorText!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                        style: TextStyle(color: context.tokens.danger),
                       ),
                     ],
                   ],
@@ -1066,11 +1172,11 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     };
   }
 
-  static Color _txColor(TransactionType type) {
+  static Color _txColor(AwakenTokens t, TransactionType type) {
     return switch (type) {
-      TransactionType.income => const Color(0xFF10B981),
-      TransactionType.expense => const Color(0xFFEF4444),
-      TransactionType.transfer => const Color(0xFF4F46E5),
+      TransactionType.income => t.accent,
+      TransactionType.expense => t.danger,
+      TransactionType.transfer => t.primary,
     };
   }
 
@@ -1080,50 +1186,5 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
       TransactionType.expense => Icons.arrow_upward_rounded,
       TransactionType.transfer => Icons.swap_horiz_rounded,
     };
-  }
-}
-
-class _MiniMetricTile extends StatelessWidget {
-  final String title;
-  final String value;
-  final Color color;
-
-  const _MiniMetricTile({
-    required this.title,
-    required this.value,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            title,
-            style: Theme.of(context).textTheme.bodySmall,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontWeight: FontWeight.w800,
-              color: color,
-              fontSize: 13,
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }

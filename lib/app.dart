@@ -6,7 +6,9 @@ import 'package:go_router/go_router.dart';
 
 import 'core/constants/app_constants.dart';
 import 'core/providers/app_providers.dart';
+import 'core/theme/awaken_theme.dart';
 import 'core/utils/date_time_utils.dart';
+import 'core/widgets/awaken_ui.dart';
 import 'data/models/habit_log_model.dart';
 import 'domain/services/alarm_scheduler.dart';
 import 'features/alarms/alarms_screen.dart';
@@ -19,7 +21,7 @@ import 'sync/sync_transport.dart';
 
 final _rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root');
 
-/// Aplikasi utama AWAKEN dengan Material 3, navigasi 5-tab responsif, dan listener alarm/sync.
+/// Aplikasi utama AWAKEN dengan desain Material 3, navigasi 5-tab responsif, dan listener alarm/sync.
 class AwakenApp extends ConsumerStatefulWidget {
   const AwakenApp({super.key});
 
@@ -224,31 +226,48 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
         context: navContext,
         barrierDismissible: false,
         builder: (dialogContext) {
-          final scheme = Theme.of(dialogContext).colorScheme;
+          final t = dialogContext.tokens;
           return AlertDialog(
-            icon: Icon(
-              Icons.alarm_on_rounded,
-              size: 40,
-              color: scheme.primary,
+            icon: Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: t.primary.withValues(alpha: 0.14),
+                shape: BoxShape.circle,
+                border: Border.all(color: t.primary.withValues(alpha: 0.35)),
+              ),
+              child: Icon(
+                Icons.alarm_on_rounded,
+                size: 30,
+                color: t.primary,
+              ),
             ),
-            title: Text(alarm.title),
+            title: Text(
+              alarm.title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 Text(
                   alarm.timeHhmm,
-                  style: Theme.of(dialogContext).textTheme.displaySmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: scheme.primary,
-                      ),
+                  style: AwakenTheme.tabular(
+                    Theme.of(dialogContext).textTheme.displayMedium?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          color: t.primary,
+                        ),
+                  ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  alarm.syncDismiss
-                      ? 'Sync Dismiss aktif — mematikan alarm akan mengirim sinyal ke perangkat LAN.'
-                      : 'Alarm aktif pada perangkat ini.',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(dialogContext).textTheme.bodyMedium,
+                const SizedBox(height: 10),
+                AwakenStatusBadge(
+                  label: alarm.syncDismiss
+                      ? 'Sync Dismiss LAN Aktif'
+                      : 'Alarm Perangkat Lokal',
+                  icon: alarm.syncDismiss
+                      ? Icons.sync_rounded
+                      : Icons.notifications_active_rounded,
+                  color: alarm.syncDismiss ? t.accent : t.primary,
                 ),
               ],
             ),
@@ -321,47 +340,6 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
     super.dispose();
   }
 
-  ThemeData _buildTheme(Brightness brightness) {
-    final isDark = brightness == Brightness.dark;
-    final colorScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF4F46E5), // Indigo
-      secondary: const Color(0xFF10B981), // Emerald
-      brightness: brightness,
-    );
-
-    return ThemeData(
-      useMaterial3: true,
-      colorScheme: colorScheme,
-      scaffoldBackgroundColor:
-          isDark ? const Color(0xFF0F111A) : const Color(0xFFF6F7FB),
-      cardTheme: CardThemeData(
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.55),
-          ),
-        ),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
-      ),
-      appBarTheme: AppBarTheme(
-        centerTitle: false,
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.w700,
-          color: colorScheme.onSurface,
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final themeMode = ref.watch(themeModeProvider);
@@ -369,8 +347,8 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
       title: AppConstants.appName,
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
-      theme: _buildTheme(Brightness.light),
-      darkTheme: _buildTheme(Brightness.dark),
+      theme: AwakenTheme.build(Brightness.light),
+      darkTheme: AwakenTheme.build(Brightness.dark),
       routerConfig: _router,
     );
   }
@@ -416,7 +394,7 @@ const List<_NavDestination> _destinations = <_NavDestination>[
   ),
 ];
 
-class _ResponsiveNavigationShell extends StatelessWidget {
+class _ResponsiveNavigationShell extends ConsumerWidget {
   final StatefulNavigationShell navigationShell;
 
   const _ResponsiveNavigationShell({required this.navigationShell});
@@ -429,85 +407,327 @@ class _ResponsiveNavigationShell extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final width = MediaQuery.sizeOf(context).width;
-    final useRail = width >= 720;
-    final scheme = Theme.of(context).colorScheme;
+    final useSidebar = width >= 720;
+    final extended = width >= 1080;
+    final t = context.tokens;
 
-    if (!useRail) {
+    if (!useSidebar) {
       return Scaffold(
         body: navigationShell,
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: navigationShell.currentIndex,
-          onDestinationSelected: _onSelectTab,
-          destinations: _destinations
-              .map(
-                (d) => NavigationDestination(
-                  icon: Icon(d.icon),
-                  selectedIcon: Icon(d.selectedIcon),
-                  label: d.label,
-                ),
-              )
-              .toList(),
-        ),
-      );
-    }
-
-    final extended = width >= 1080;
-    return Scaffold(
-      body: Row(
-        children: <Widget>[
-          NavigationRail(
-            extended: extended,
+        bottomNavigationBar: Container(
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: t.border)),
+          ),
+          child: NavigationBar(
             selectedIndex: navigationShell.currentIndex,
             onDestinationSelected: _onSelectTab,
-            leading: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: scheme.primary,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(
-                      Icons.bolt_rounded,
-                      color: scheme.onPrimary,
-                    ),
-                  ),
-                  if (extended) ...<Widget>[
-                    const SizedBox(width: 10),
-                    Text(
-                      AppConstants.appName,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.2,
-                          ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
             destinations: _destinations
                 .map(
-                  (d) => NavigationRailDestination(
+                  (d) => NavigationDestination(
                     icon: Icon(d.icon),
                     selectedIcon: Icon(d.selectedIcon),
-                    label: Text(d.label),
+                    label: d.label,
                   ),
                 )
                 .toList(),
           ),
-          VerticalDivider(
-            width: 1,
-            thickness: 1,
-            color: scheme.outlineVariant.withValues(alpha: 0.4),
+        ),
+      );
+    }
+
+    final hostActive = ref.watch(syncHostActiveProvider);
+    final wsPeerId = ref.watch(connectedWsPeerIdProvider);
+    final themeMode = ref.watch(themeModeProvider);
+    final isDark = themeMode == ThemeMode.dark ||
+        (themeMode == ThemeMode.system &&
+            MediaQuery.platformBrightnessOf(context) == Brightness.dark);
+
+    final statusColor = hostActive
+        ? t.accent
+        : wsPeerId != null
+            ? t.primary
+            : t.textMuted;
+    final statusLabel = hostActive
+        ? 'Host LAN Aktif'
+        : wsPeerId != null
+            ? 'LAN Terhubung'
+            : 'Mode Offline';
+
+    return Scaffold(
+      body: Row(
+        children: <Widget>[
+          AnimatedContainer(
+            duration: AwakenSpace.normal,
+            curve: Curves.easeOutCubic,
+            width: extended ? 236 : 80,
+            decoration: BoxDecoration(
+              color: t.surface,
+              border: Border(right: BorderSide(color: t.border)),
+            ),
+            child: SafeArea(
+              child: Column(
+                children: <Widget>[
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      extended ? 18 : 12,
+                      18,
+                      extended ? 18 : 12,
+                      16,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: extended
+                          ? MainAxisAlignment.start
+                          : MainAxisAlignment.center,
+                      children: <Widget>[
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: <Color>[t.heroStart, t.primary],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.bolt_rounded,
+                            color: Colors.white,
+                            size: 22,
+                          ),
+                        ),
+                        if (extended) ...<Widget>[
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  AppConstants.appName,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 1.1,
+                                      ),
+                                ),
+                                Text(
+                                  'Offline Productivity',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: t.textMuted,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const Divider(),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: ListView.separated(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      itemCount: _destinations.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 4),
+                      itemBuilder: (context, index) {
+                        final dest = _destinations[index];
+                        final selected = navigationShell.currentIndex == index;
+                        return _SidebarNavItem(
+                          label: dest.label,
+                          icon: selected ? dest.selectedIcon : dest.icon,
+                          selected: selected,
+                          extended: extended,
+                          onTap: () => _onSelectTab(index),
+                        );
+                      },
+                    ),
+                  ),
+                  const Divider(),
+                  Padding(
+                    padding: EdgeInsets.all(extended ? 14 : 10),
+                    child: Column(
+                      children: <Widget>[
+                        if (extended)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            decoration: BoxDecoration(
+                              color: statusColor.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(
+                                AwakenSpace.radiusSm,
+                              ),
+                              border: Border.all(
+                                color: statusColor.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Icon(
+                                  hostActive
+                                      ? Icons.wifi_tethering_rounded
+                                      : wsPeerId != null
+                                          ? Icons.lan_rounded
+                                          : Icons.cloud_off_rounded,
+                                  size: 16,
+                                  color: statusColor,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    statusLabel,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: t.isDark
+                                          ? t.textPrimary
+                                          : statusColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              ref.read(themeModeProvider.notifier).state =
+                                  isDark ? ThemeMode.light : ThemeMode.dark;
+                            },
+                            icon: Icon(
+                              isDark
+                                  ? Icons.light_mode_rounded
+                                  : Icons.dark_mode_rounded,
+                              size: 18,
+                            ),
+                            label: extended
+                                ? Text(isDark ? 'Mode Terang' : 'Mode Gelap')
+                                : const SizedBox.shrink(),
+                            style: OutlinedButton.styleFrom(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: extended ? 12 : 0,
+                                vertical: 10,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
           Expanded(child: navigationShell),
         ],
+      ),
+    );
+  }
+}
+
+class _SidebarNavItem extends StatefulWidget {
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final bool extended;
+  final VoidCallback onTap;
+
+  const _SidebarNavItem({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.extended,
+    required this.onTap,
+  });
+
+  @override
+  State<_SidebarNavItem> createState() => _SidebarNavItemState();
+}
+
+class _SidebarNavItemState extends State<_SidebarNavItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final bg = widget.selected
+        ? t.primarySoft
+        : _hovered
+            ? t.surfaceElevated
+            : Colors.transparent;
+    final fg = widget.selected
+        ? (t.isDark ? t.textPrimary : t.primary)
+        : t.textSecondary;
+
+    return Tooltip(
+      message: widget.extended ? '' : widget.label,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: AnimatedContainer(
+          duration: AwakenSpace.fast,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
+            border: Border.all(
+              color: widget.selected
+                  ? t.primary.withValues(alpha: 0.4)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: widget.onTap,
+              borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: widget.extended ? 14 : 0,
+                  vertical: 11,
+                ),
+                child: Row(
+                  mainAxisAlignment: widget.extended
+                      ? MainAxisAlignment.start
+                      : MainAxisAlignment.center,
+                  children: <Widget>[
+                    Icon(widget.icon, size: 20, color: fg),
+                    if (widget.extended) ...<Widget>[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          widget.label,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: fg,
+                            fontWeight: widget.selected
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

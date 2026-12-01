@@ -106,6 +106,22 @@ class LwwMerger {
       'deleted_at',
       'updated_by_device',
     },
+    'schedule_items': <String>{
+      'id',
+      'title',
+      'day_of_week',
+      'start_time',
+      'end_time',
+      'category',
+      'location',
+      'note',
+      'source',
+      'linked_alarm_id',
+      'created_at',
+      'updated_at',
+      'deleted_at',
+      'updated_by_device',
+    },
   };
 
   final AppDatabase _database;

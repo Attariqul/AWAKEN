@@ -12,14 +12,17 @@ import '../../data/models/budget_model.dart';
 import '../../data/models/habit_log_model.dart';
 import '../../data/models/habit_model.dart';
 import '../../data/models/paired_device_model.dart';
+import '../../data/models/schedule_item_model.dart';
 import '../../data/models/sync_log_model.dart';
 import '../../data/models/transaction_model.dart';
 import '../../data/models/wallet_model.dart';
 import '../../data/repositories/alarm_repository.dart';
 import '../../data/repositories/finance_repository.dart';
 import '../../data/repositories/habit_repository.dart';
+import '../../data/repositories/schedule_repository.dart';
 import '../../data/repositories/sync_repository.dart';
 import '../../domain/services/alarm_scheduler.dart';
+import '../../domain/services/excel_schedule_importer.dart';
 import '../../domain/services/finance_calculator.dart';
 import '../../domain/services/streak_engine.dart';
 import '../../sync/lan_discovery.dart';
@@ -58,6 +61,10 @@ final alarmRepositoryProvider = Provider<AlarmRepository>(
   (ref) => AlarmRepository(ref.watch(appDatabaseProvider)),
 );
 
+final scheduleRepositoryProvider = Provider<ScheduleRepository>(
+  (ref) => ScheduleRepository(ref.watch(appDatabaseProvider)),
+);
+
 final syncRepositoryProvider = Provider<SyncRepository>(
   (ref) => SyncRepository(ref.watch(appDatabaseProvider)),
 );
@@ -84,6 +91,10 @@ final alarmSchedulerProvider = Provider<AlarmScheduler>((ref) {
 
 final hyperOsDiagnosticsServiceProvider = Provider<HyperOsDiagnosticsService>(
   (ref) => HyperOsDiagnosticsService(),
+);
+
+final excelScheduleImporterProvider = Provider<ExcelScheduleImporter>(
+  (ref) => const ExcelScheduleImporter(),
 );
 
 // ---------------------------------------------------------------------------
@@ -171,6 +182,10 @@ final alarmsProvider = FutureProvider<List<AlarmModel>>((ref) async {
   return ref.watch(alarmRepositoryProvider).getAlarms();
 });
 
+final scheduleItemsProvider = FutureProvider<List<ScheduleItemModel>>((ref) async {
+  return ref.watch(scheduleRepositoryProvider).getScheduleItems();
+});
+
 final pairedDevicesProvider = FutureProvider<List<PairedDeviceModel>>((ref) async {
   return ref.watch(syncRepositoryProvider).getPairedDevices();
 });
@@ -237,6 +252,7 @@ void invalidateAllData(WidgetRef ref) {
   ref.invalidate(habitsProvider);
   ref.invalidate(habitLogsProvider);
   ref.invalidate(alarmsProvider);
+  ref.invalidate(scheduleItemsProvider);
   ref.invalidate(pairedDevicesProvider);
   ref.invalidate(syncLogsProvider);
   ref.invalidate(quietHoursProvider);
@@ -251,6 +267,7 @@ void invalidateAllDataContainer(Ref ref) {
   ref.invalidate(habitsProvider);
   ref.invalidate(habitLogsProvider);
   ref.invalidate(alarmsProvider);
+  ref.invalidate(scheduleItemsProvider);
   ref.invalidate(pairedDevicesProvider);
   ref.invalidate(syncLogsProvider);
   ref.invalidate(quietHoursProvider);

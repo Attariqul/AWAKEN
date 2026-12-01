@@ -10,7 +10,7 @@ import 'package:uuid/uuid.dart';
 
 /// Pengelola basis data SQLite lokal AWAKEN (Android & Desktop Windows/Linux/macOS).
 class AppDatabase {
-  static const int _schemaVersion = 1;
+  static const int _schemaVersion = 2;
   static const String _dbFileName = 'awaken.db';
   static const String _metaDeviceIdKey = 'local_device_id';
   static const String _metaDeviceNameKey = 'local_device_name';
@@ -24,6 +24,7 @@ class AppDatabase {
     'habits',
     'habit_logs',
     'alarms',
+    'schedule_items',
   ];
 
   static bool _ffiInitialized = false;
@@ -88,6 +89,7 @@ class AppDatabase {
       version: _schemaVersion,
       onConfigure: _onConfigure,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
       onOpen: _onOpen,
     );
     return _bootstrapIdentity(db);
@@ -106,6 +108,7 @@ class AppDatabase {
       singleInstance: false,
       onConfigure: _onConfigure,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
       onOpen: _onOpen,
     );
     return _bootstrapIdentity(
@@ -264,7 +267,27 @@ class AppDatabase {
       )
     ''');
 
-    // 9 Indexes
+    // 10. schedule_items
+    batch.execute('''
+      CREATE TABLE schedule_items (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        day_of_week INTEGER NOT NULL CHECK (day_of_week >= 1 AND day_of_week <= 7),
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'Umum',
+        location TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'manual',
+        linked_alarm_id TEXT REFERENCES alarms(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        updated_by_device TEXT NOT NULL
+      )
+    ''');
+
+    // Indexes
     batch.execute(
       'CREATE INDEX IF NOT EXISTS idx_wallets_updated_at ON wallets(updated_at)',
     );
@@ -292,8 +315,41 @@ class AppDatabase {
     batch.execute(
       'CREATE INDEX IF NOT EXISTS idx_sync_logs_synced_at ON sync_logs(synced_at DESC)',
     );
+    batch.execute(
+      'CREATE INDEX IF NOT EXISTS idx_schedule_items_updated_at ON schedule_items(updated_at)',
+    );
 
     await batch.commit(noResult: true);
+  }
+
+  static Future<void> _onUpgrade(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
+    if (oldVersion < 2) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS schedule_items (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          day_of_week INTEGER NOT NULL CHECK (day_of_week >= 1 AND day_of_week <= 7),
+          start_time TEXT NOT NULL,
+          end_time TEXT NOT NULL DEFAULT '',
+          category TEXT NOT NULL DEFAULT 'Umum',
+          location TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'manual',
+          linked_alarm_id TEXT REFERENCES alarms(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          deleted_at TEXT,
+          updated_by_device TEXT NOT NULL
+        )
+      ''');
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_schedule_items_updated_at ON schedule_items(updated_at)',
+      );
+    }
   }
 
   static Future<AppDatabase> _bootstrapIdentity(

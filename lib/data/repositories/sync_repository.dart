@@ -18,6 +18,7 @@ import '../models/sync_log_model.dart';
 class SyncRepository {
   static const String _backupFormat = 'awaken-encrypted-backup-v1';
   static const int _backupPbkdf2Iterations = 50000;
+  static const int _maxBackupPbkdf2Iterations = 500000;
 
   final AppDatabase _database;
   final Uuid _uuid;
@@ -203,19 +204,30 @@ class SyncRepository {
     if (saltB64 is! String ||
         iterations is! int ||
         iterations < 1000 ||
+        iterations > _maxBackupPbkdf2Iterations ||
         envelopeJson is! Map<String, dynamic>) {
       throw const CryptoVerificationException(
-        'Metadata enkripsi backup tidak lengkap.',
+        'Metadata enkripsi backup tidak lengkap atau tidak valid.',
       );
     }
 
-    final salt = Uint8List.fromList(base64Decode(saltB64));
+    final Uint8List salt;
+    final EncryptedEnvelope envelope;
+    try {
+      salt = Uint8List.fromList(base64Decode(saltB64));
+      envelope = EncryptedEnvelope.fromJson(envelopeJson);
+    } on CryptoVerificationException {
+      rethrow;
+    } catch (_) {
+      throw const CryptoVerificationException(
+        'Metadata enkripsi backup tidak valid.',
+      );
+    }
     final derivedKey = await _deriveBackupKey(
       passphrase: passphrase,
       salt: salt,
       iterations: iterations,
     );
-    final envelope = EncryptedEnvelope.fromJson(envelopeJson);
 
     final plaintext = await crypto.verifyAndDecrypt(
       sharedSecret: derivedKey,

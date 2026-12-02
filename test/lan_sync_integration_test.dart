@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:awaken/core/crypto/aes_hmac_crypto.dart';
+import 'package:awaken/core/crypto/crypto_provider.dart';
 import 'package:awaken/core/crypto/secret_store.dart';
 import 'package:awaken/core/database/app_database.dart';
 import 'package:awaken/data/models/alarm_model.dart';
@@ -385,6 +386,107 @@ void main() {
 
       final clientAlarms = await clientAlarmRepo.getAlarms();
       expect(clientAlarms.single.lastDismissedAt, dismiss2);
+    });
+
+    test('rejects backup with excessive PBKDF2 iterations or malformed salt base64', () async {
+      final validJson = await hostSyncRepo.exportEncryptedBackupJson(
+        crypto: crypto,
+        passphrase: 'rahasia-awaken',
+      );
+
+      final tooManyIter = jsonDecode(validJson) as Map<String, dynamic>;
+      tooManyIter['iterations'] = 999999999;
+      await expectLater(
+        clientSyncRepo.importEncryptedBackupJson(
+          crypto: crypto,
+          passphrase: 'rahasia-awaken',
+          backupJson: jsonEncode(tooManyIter),
+        ),
+        throwsA(isA<CryptoVerificationException>()),
+      );
+
+      final badSalt = jsonDecode(validJson) as Map<String, dynamic>;
+      badSalt['salt'] = '!!!not-valid-base64!!!';
+      await expectLater(
+        clientSyncRepo.importEncryptedBackupJson(
+          crypto: crypto,
+          passphrase: 'rahasia-awaken',
+          backupJson: jsonEncode(badSalt),
+        ),
+        throwsA(isA<CryptoVerificationException>()),
+      );
+    });
+
+    test('WebSocket ignores stale (>60s) and replayed encrypted frames', () async {
+      final session = await server.openPairingWindow(
+        hostIps: const <String>['127.0.0.1'],
+      );
+      final pairedHost = await client.pairWithHost(
+        host: '127.0.0.1',
+        port: port,
+        pin: session.pin,
+      );
+
+      final hostAlarmRepo = AlarmRepository(hostDb);
+      final alarm = await hostAlarmRepo.createAlarm(
+        title: 'Alarm Replay Guard',
+        timeHhmm: '05:45',
+        repeatRule: AlarmRepeatRule.daily,
+        syncDismiss: true,
+      );
+      await client.syncWithPeer(pairedHost);
+
+      final receivedEvents = <RemoteSyncEvent>[];
+      final sub = server.remoteEvents.listen(receivedEvents.add);
+      addTearDown(sub.cancel);
+
+      // 1. Stale frame (> 60s old) sent via client must be dropped.
+      await client.connectWebSocket(pairedHost);
+      clientNow = serverNow.subtract(const Duration(seconds: 90));
+      await client.sendAlarmDismissed(
+        alarmId: alarm.id,
+        dismissedAtUtc: '2026-04-08T05:45:00.000Z',
+      );
+      clientNow = serverNow;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(receivedEvents, isEmpty);
+      await client.disconnectWebSocket();
+
+      // 2. Exact replay of a valid encrypted frame must be processed once and ignored on replay.
+      final secret = await clientSecrets.readSecret(pairedHost.deviceId);
+      expect(secret, isNotNull);
+      final ts = serverNow.millisecondsSinceEpoch ~/ 1000;
+      const wsNonce = 'ws-auth-nonce-1';
+      final wsToken = await crypto.computeWsToken(
+        sharedSecret: secret!,
+        deviceId: clientDb.localDeviceId,
+        ts: ts,
+        nonce: wsNonce,
+      );
+      final wsUrl =
+          'ws://127.0.0.1:$port/api/v1/ws?device_id=${Uri.encodeQueryComponent(clientDb.localDeviceId)}&ts=$ts&nonce=$wsNonce&token=${Uri.encodeQueryComponent(wsToken)}';
+      final rawWs = await WebSocket.connect(wsUrl);
+      addTearDown(rawWs.close);
+
+      final envelope = await crypto.encryptAndSign(
+        sharedSecret: secret,
+        method: 'WS',
+        path: '/api/v1/ws',
+        plaintextUtf8: jsonEncode(<String, dynamic>{
+          'type': 'alarm_dismissed',
+          'from_device_id': clientDb.localDeviceId,
+          'alarm_id': alarm.id,
+          'dismissed_at_utc': '2026-04-08T05:46:00.000Z',
+        }),
+        timestampSec: ts,
+        nonce: 'frame-replay-nonce',
+      );
+      final frameText = jsonEncode(envelope.toJson());
+      rawWs.add(frameText);
+      rawWs.add(frameText);
+
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(receivedEvents.length, 1);
     });
   });
 }

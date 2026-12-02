@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../core/constants/app_constants.dart';
 import '../core/crypto/crypto_provider.dart';
 import '../core/crypto/secret_store.dart';
 import '../core/database/app_database.dart';
@@ -31,6 +32,7 @@ class LanSyncClient implements SyncTransport {
 
   final StreamController<RemoteSyncEvent> _remoteEventsController =
       StreamController<RemoteSyncEvent>.broadcast();
+  final Map<String, DateTime> _usedWsNonces = <String, DateTime>{};
 
   WebSocketChannel? _wsChannel;
   StreamSubscription<dynamic>? _wsSubscription;
@@ -391,6 +393,18 @@ class LanSyncClient implements SyncTransport {
         path: '/api/v1/ws',
         envelope: envelope,
       );
+
+      final nowUtc = _nowUtc();
+      final nowSec = nowUtc.millisecondsSinceEpoch ~/ 1000;
+      if ((nowSec - envelope.ts).abs() > AppConstants.replayWindowSeconds) {
+        return;
+      }
+      _usedWsNonces.removeWhere((_, expiresAt) => nowUtc.isAfter(expiresAt));
+      final nonceKey = '$peerDeviceId:${envelope.nonce}';
+      if (_usedWsNonces.containsKey(nonceKey)) return;
+      _usedWsNonces[nonceKey] =
+          nowUtc.add(const Duration(seconds: AppConstants.nonceTtlSeconds));
+
       final payload = jsonDecode(plaintext);
       if (payload is! Map<String, dynamic>) return;
 
@@ -454,6 +468,7 @@ class LanSyncClient implements SyncTransport {
     _wsConnected = false;
     _wsPeerDeviceId = null;
     _wsPeerSecret = null;
+    _usedWsNonces.clear();
 
     await _wsSubscription?.cancel();
     _wsSubscription = null;

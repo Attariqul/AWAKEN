@@ -748,6 +748,17 @@ class LanSyncServer {
         envelope: envelope,
       );
 
+      final nowUtc = _nowUtc();
+      final nowSec = nowUtc.millisecondsSinceEpoch ~/ 1000;
+      if ((nowSec - envelope.ts).abs() > AppConstants.replayWindowSeconds) {
+        return;
+      }
+      _pruneExpiredNonces();
+      final wsMsgKey = 'wsmsg:$peerDeviceId:${envelope.nonce}';
+      if (_usedNonces.containsKey(wsMsgKey)) return;
+      _usedNonces[wsMsgKey] =
+          nowUtc.add(const Duration(seconds: AppConstants.nonceTtlSeconds));
+
       final decodedPayload = jsonDecode(plaintext);
       if (decodedPayload is! Map<String, dynamic>) return;
 

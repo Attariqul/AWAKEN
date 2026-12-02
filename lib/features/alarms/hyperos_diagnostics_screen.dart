@@ -142,12 +142,36 @@ class _HyperOsDiagnosticsScreenState
                                 'Mencegah sistem mematikan layanan alarm di latar belakang.',
                           ),
                           const SizedBox(height: AwakenSpace.lg),
-                          FilledButton.icon(
-                            onPressed: () async {
-                              await service.openAppSettings();
-                            },
-                            icon: const Icon(Icons.settings_applications_rounded),
-                            label: const Text('Buka Pengaturan Aplikasi Android'),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            children: <Widget>[
+                              FilledButton.tonalIcon(
+                                onPressed: () async {
+                                  await ref
+                                      .read(alarmSchedulerProvider)
+                                      .requestAndroidAlarmPermissions();
+                                  _refresh();
+                                },
+                                icon: const Icon(
+                                  Icons.notifications_active_outlined,
+                                ),
+                                label: const Text(
+                                  'Minta Izin Alarm & Notifikasi',
+                                ),
+                              ),
+                              FilledButton.icon(
+                                onPressed: () async {
+                                  await service.openAppSettings();
+                                },
+                                icon: const Icon(
+                                  Icons.settings_applications_rounded,
+                                ),
+                                label: const Text(
+                                  'Buka Pengaturan Aplikasi Android',
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),

@@ -351,11 +351,22 @@ class _AlarmsScreenState extends ConsumerState<AlarmsScreen> {
                                   Switch(
                                     value: alarm.enabled,
                                     onChanged: (enabled) async {
+                                      if (enabled) {
+                                        await ref
+                                            .read(alarmSchedulerProvider)
+                                            .requestAndroidAlarmPermissions();
+                                      }
                                       await ref
                                           .read(alarmRepositoryProvider)
                                           .toggleAlarm(alarm.id, enabled);
                                       invalidateAllData(ref);
-                                      await _reschedule(ref, quietHours);
+                                      if (context.mounted) {
+                                        await _reschedule(
+                                          context,
+                                          ref,
+                                          quietHours,
+                                        );
+                                      }
                                     },
                                   ),
                                   PopupMenuButton<String>(
@@ -372,7 +383,13 @@ class _AlarmsScreenState extends ConsumerState<AlarmsScreen> {
                                             .read(alarmRepositoryProvider)
                                             .softDeleteAlarm(alarm.id);
                                         invalidateAllData(ref);
-                                        await _reschedule(ref, quietHours);
+                                        if (context.mounted) {
+                                          await _reschedule(
+                                            context,
+                                            ref,
+                                            quietHours,
+                                          );
+                                        }
                                       }
                                     },
                                     itemBuilder: (context) =>
@@ -782,7 +799,10 @@ class _AlarmsScreenState extends ConsumerState<AlarmsScreen> {
           .read(scheduleRepositoryProvider)
           .linkAlarm(item.id, alarm.id);
       invalidateAllData(ref);
-      await _reschedule(ref, quietHours);
+      await ref.read(alarmSchedulerProvider).requestAndroidAlarmPermissions();
+      if (context.mounted) {
+        await _reschedule(context, ref, quietHours);
+      }
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -956,14 +976,31 @@ class _AlarmsScreenState extends ConsumerState<AlarmsScreen> {
     );
   }
 
-  Future<void> _reschedule(WidgetRef ref, QuietHoursConfig quietHours) async {
+  Future<void> _reschedule(
+    BuildContext context,
+    WidgetRef ref,
+    QuietHoursConfig quietHours,
+  ) async {
     try {
+      final scheduler = ref.read(alarmSchedulerProvider);
       final alarms = await ref.read(alarmRepositoryProvider).getAlarms();
-      await ref.read(alarmSchedulerProvider).syncScheduledAlarms(
-            alarms,
-            quietHours: quietHours,
-          );
-    } catch (_) {}
+      await scheduler.syncScheduledAlarms(
+        alarms,
+        quietHours: quietHours,
+      );
+      final warning = scheduler.lastScheduleWarning;
+      if (warning != null && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(warning)),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal menjadwalkan alarm: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _showAlarmDialog(
@@ -1190,8 +1227,13 @@ class _AlarmsScreenState extends ConsumerState<AlarmsScreen> {
                         );
                       }
                       invalidateAllData(ref);
+                      await ref
+                          .read(alarmSchedulerProvider)
+                          .requestAndroidAlarmPermissions();
                       final quiet = await ref.read(quietHoursProvider.future);
-                      await _reschedule(ref, quiet);
+                      if (context.mounted) {
+                        await _reschedule(context, ref, quiet);
+                      }
                       if (dialogContext.mounted) {
                         Navigator.of(dialogContext).pop();
                       }

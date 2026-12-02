@@ -228,6 +228,7 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
     try {
       final result = await ref.read(lanSyncClientProvider).syncWithPeer(peer);
       invalidateAllData(ref);
+      await _rescheduleAlarms();
       _showMessage(
         'Sync selesai dengan ${peer.deviceName}: ↑${result.pushedCount} ↓${result.pulledCount} '
         '(+${result.mergedInserted} / ~${result.mergedUpdated}).',
@@ -378,6 +379,7 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                           backupJson: raw,
                         );
                         invalidateAllData(ref);
+                        await _rescheduleAlarms();
                         setLocalState(
                           () => statusMsg =
                               'Backup berhasil dipulihkan ke database lokal!',
@@ -395,6 +397,17 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
         );
       },
     );
+  }
+
+  Future<void> _rescheduleAlarms() async {
+    try {
+      final alarms = await ref.read(alarmRepositoryProvider).getAlarms();
+      final quiet = await ref.read(quietHoursProvider.future);
+      await ref.read(alarmSchedulerProvider).syncScheduledAlarms(
+            alarms,
+            quietHours: quiet,
+          );
+    } catch (_) {}
   }
 
   void _showMessage(String message) {

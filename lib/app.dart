@@ -136,6 +136,8 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
     _serverWsSub = server.remoteEvents.listen((event) {
       unawaited(_handleRemoteSyncEvent(event));
     });
+
+    unawaited(_rescheduleAlarms());
   }
 
   Future<void> _handleLocalDismissSync(

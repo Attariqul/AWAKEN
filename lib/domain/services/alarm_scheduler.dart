@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart' as perm;
 import 'package:timezone/data/latest.dart' as tz_data;
@@ -200,7 +202,7 @@ class HyperOsDiagnosticsService {
 /// Penjadwal alarm lintas-platform (in-app Timer untuk Desktop/foreground +
 /// Local Notifications & Exact Alarm pada Android).
 class AlarmScheduler {
-  static const String _androidChannelId = 'awaken_alarm_channel';
+  static const String _androidChannelId = 'awaken_alarm_channel_v2';
   static const String _androidChannelName = 'Alarm AWAKEN';
 
   final StreamController<AlarmRingEvent> _ringController =
@@ -210,6 +212,11 @@ class AlarmScheduler {
 
   FlutterLocalNotificationsPlugin? _notifications;
   AudioPlayer? _audioPlayer;
+  Uint8List? _cachedAlarmWav;
+  List<AlarmModel> _lastAlarms = const <AlarmModel>[];
+  QuietHoursConfig? _lastQuietHours;
+  String? _pendingNotificationAlarmId;
+  String? lastScheduleWarning;
   bool _initialized = false;
   bool _disposed = false;
 
@@ -310,7 +317,18 @@ class AlarmScheduler {
         const androidInit =
             AndroidInitializationSettings('@mipmap/ic_launcher');
         const initSettings = InitializationSettings(android: androidInit);
-        await _notifications!.initialize(initSettings);
+        await _notifications!.initialize(
+          initSettings,
+          onDidReceiveNotificationResponse: _onNotificationResponse,
+        );
+        final launchDetails =
+            await _notifications!.getNotificationAppLaunchDetails();
+        final launchPayload = launchDetails?.notificationResponse?.payload;
+        if (launchDetails?.didNotificationLaunchApp == true &&
+            launchPayload != null &&
+            launchPayload.isNotEmpty) {
+          _pendingNotificationAlarmId = launchPayload;
+        }
       } catch (_) {
         _notifications = null;
       }
@@ -323,12 +341,140 @@ class AlarmScheduler {
     }
   }
 
+  /// Meminta izin notifikasi, exact alarm, dan full-screen intent pada Android 13+/14+.
+  Future<void> requestAndroidAlarmPermissions() async {
+    if (kIsWeb || !Platform.isAndroid || _notifications == null) return;
+    final androidPlugin =
+        _notifications!.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin == null) return;
+
+    try {
+      await androidPlugin.requestNotificationsPermission();
+    } catch (_) {}
+    try {
+      await androidPlugin.requestExactAlarmsPermission();
+    } catch (_) {}
+    try {
+      await androidPlugin.requestFullScreenIntentPermission();
+    } catch (_) {}
+  }
+
+  void _onNotificationResponse(NotificationResponse response) {
+    final alarmId = response.payload;
+    if (alarmId == null || alarmId.isEmpty) return;
+    final match =
+        _lastAlarms.where((a) => a.id == alarmId && !a.isDeleted).firstOrNull;
+    if (match != null) {
+      _fireAlarm(match);
+    } else {
+      _pendingNotificationAlarmId = alarmId;
+    }
+  }
+
+  AndroidNotificationDetails _androidAlarmDetails() {
+    return AndroidNotificationDetails(
+      _androidChannelId,
+      _androidChannelName,
+      channelDescription: 'Notifikasi alarm prioritas tinggi AWAKEN',
+      importance: Importance.max,
+      priority: Priority.max,
+      fullScreenIntent: true,
+      ongoing: true,
+      autoCancel: true,
+      visibility: NotificationVisibility.public,
+      category: AndroidNotificationCategory.alarm,
+      audioAttributesUsage: AudioAttributesUsage.alarm,
+      sound: const UriAndroidNotificationSound(
+        'content://settings/system/alarm_alert',
+      ),
+      // FLAG_INSISTENT (4) membuat nada alarm Android berdering terus hingga dimatikan.
+      additionalFlags: Int32List.fromList(<int>[4]),
+    );
+  }
+
+  Future<void> _scheduleAndroidNotification({
+    required int id,
+    required AlarmModel alarm,
+    required DateTime triggerAt,
+    String? bodyOverride,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid || _notifications == null) return;
+
+    final tzTime = tz.TZDateTime.from(triggerAt.toUtc(), tz.UTC);
+    final details = NotificationDetails(android: _androidAlarmDetails());
+    final body = bodyOverride ?? 'Alarm AWAKEN • ${alarm.timeHhmm}';
+
+    try {
+      await _notifications!.zonedSchedule(
+        id,
+        alarm.title,
+        body,
+        tzTime,
+        details,
+        androidScheduleMode: AndroidScheduleMode.alarmClock,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+        payload: alarm.id,
+      );
+    } catch (_) {
+      lastScheduleWarning =
+          'Izin "Alarms & reminders" belum aktif; Android memakai jadwal perkiraan.';
+      try {
+        await _notifications!.zonedSchedule(
+          id,
+          alarm.title,
+          body,
+          tzTime,
+          details,
+          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          uiLocalNotificationDateInterpretation:
+              UILocalNotificationDateInterpretation.absoluteTime,
+          payload: alarm.id,
+        );
+      } catch (fallbackErr) {
+        lastScheduleWarning =
+            'Gagal menjadwalkan notifikasi alarm Android: $fallbackErr';
+      }
+    }
+  }
+
+  Future<void> _scheduleSingleAlarm(
+    AlarmModel alarm,
+    DateTime referenceNow, {
+    QuietHoursConfig? quietHours,
+  }) async {
+    _scheduledTimers.remove(alarm.id)?.cancel();
+    if (_disposed || !alarm.enabled || alarm.isDeleted) return;
+
+    final next = computeNextTrigger(alarm, referenceNow, quietHours: quietHours);
+    if (next == null) return;
+
+    final delay = next.difference(DateTime.now());
+    if (delay <= const Duration(hours: 24)) {
+      _scheduledTimers[alarm.id] = Timer(
+        delay.isNegative ? Duration.zero : delay,
+        () => _fireAlarm(alarm),
+      );
+    }
+
+    await _scheduleAndroidNotification(
+      id: _notificationIdFor(alarm.id),
+      alarm: alarm,
+      triggerAt: next,
+    );
+  }
+
   /// Menyelaraskan seluruh jadwal alarm aktif terhadap daftar [alarms] dan [quietHours].
   Future<void> syncScheduledAlarms(
     List<AlarmModel> alarms, {
     QuietHoursConfig? quietHours,
   }) async {
     if (_disposed) return;
+
+    _lastAlarms = List<AlarmModel>.unmodifiable(alarms);
+    _lastQuietHours = quietHours;
+    lastScheduleWarning = null;
 
     for (final timer in _scheduledTimers.values) {
       timer.cancel();
@@ -346,44 +492,92 @@ class AlarmScheduler {
     }
 
     for (final alarm in alarms) {
-      if (!alarm.enabled || alarm.isDeleted) continue;
-      final next = computeNextTrigger(alarm, now, quietHours: quietHours);
-      if (next == null) continue;
+      await _scheduleSingleAlarm(alarm, now, quietHours: quietHours);
+    }
 
-      final delay = next.difference(now);
-      // Jadwalkan in-app timer jika masih dalam 24 jam agar tidak melebihi batas timer Dart.
-      if (delay <= const Duration(hours: 24)) {
-        _scheduledTimers[alarm.id] = Timer(delay, () {
-          _fireAlarm(alarm);
-        });
+    final pendingId = _pendingNotificationAlarmId;
+    if (pendingId != null) {
+      _pendingNotificationAlarmId = null;
+      final match = _lastAlarms
+          .where((a) => a.id == pendingId && !a.isDeleted)
+          .firstOrNull;
+      if (match != null) {
+        _fireAlarm(match);
       }
+    }
+  }
 
-      if (!kIsWeb && Platform.isAndroid && _notifications != null) {
-        try {
-          final tzTime = tz.TZDateTime.from(next.toUtc(), tz.UTC);
-          const androidDetails = AndroidNotificationDetails(
-            _androidChannelId,
-            _androidChannelName,
-            channelDescription: 'Notifikasi alarm prioritas tinggi AWAKEN',
-            importance: Importance.max,
-            priority: Priority.max,
-            fullScreenIntent: true,
-            category: AndroidNotificationCategory.alarm,
-          );
-          await _notifications!.zonedSchedule(
-            _notificationIdFor(alarm.id),
-            alarm.title,
-            'Alarm AWAKEN • ${alarm.timeHhmm}',
-            tzTime,
-            const NotificationDetails(android: androidDetails),
-            androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-            uiLocalNotificationDateInterpretation:
-                UILocalNotificationDateInterpretation.absoluteTime,
-          );
-        } catch (_) {
-          // Guard aman jika izin exact alarm belum diberikan atau headless test.
-        }
+  /// Menghasilkan nada dering WAV 16kHz 16-bit mono berdenyut untuk pemutar alarm in-app.
+  @visibleForTesting
+  static Uint8List buildAlarmToneWav() {
+    const sampleRate = 16000;
+    const durationSec = 2;
+    const numSamples = sampleRate * durationSec;
+    const dataSize = numSamples * 2;
+    final bytes = Uint8List(44 + dataSize);
+    final header = ByteData.sublistView(bytes);
+
+    void writeAscii(int offset, String text) {
+      for (var i = 0; i < text.length; i++) {
+        bytes[offset + i] = text.codeUnitAt(i);
       }
+    }
+
+    writeAscii(0, 'RIFF');
+    header.setUint32(4, 36 + dataSize, Endian.little);
+    writeAscii(8, 'WAVEfmt ');
+    header.setUint32(16, 16, Endian.little);
+    header.setUint16(20, 1, Endian.little);
+    header.setUint16(22, 1, Endian.little);
+    header.setUint32(24, sampleRate, Endian.little);
+    header.setUint32(28, sampleRate * 2, Endian.little);
+    header.setUint16(32, 2, Endian.little);
+    header.setUint16(34, 16, Endian.little);
+    writeAscii(36, 'data');
+    header.setUint32(40, dataSize, Endian.little);
+
+    for (var i = 0; i < numSamples; i++) {
+      final t = i / sampleRate;
+      final cyclePos = t % 0.5;
+      var env = 0.0;
+      if (cyclePos < 0.35) {
+        env = 1.0;
+        if (cyclePos < 0.015) env = cyclePos / 0.015;
+        if (cyclePos > 0.32) env = (0.35 - cyclePos) / 0.03;
+      }
+      final tone = math.sin(2 * math.pi * 880 * t) +
+          0.6 * math.sin(2 * math.pi * 1318.5 * t);
+      final sample = (tone * env * 0.42 * 32767).round().clamp(-32767, 32767);
+      header.setInt16(44 + i * 2, sample, Endian.little);
+    }
+
+    return bytes;
+  }
+
+  Future<void> _startRingtone() async {
+    if (_disposed) return;
+    try {
+      ServicesBinding.instance;
+    } catch (_) {
+      return;
+    }
+    try {
+      final player = _audioPlayer ??= AudioPlayer();
+      final wav = _cachedAlarmWav ??= buildAlarmToneWav();
+      await player.setReleaseMode(ReleaseMode.loop);
+      await player.setAudioContext(
+        AudioContext(
+          android: const AudioContextAndroid(
+            stayAwake: true,
+            contentType: AndroidContentType.sonification,
+            usageType: AndroidUsageType.alarm,
+            audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+          ),
+        ),
+      );
+      await player.play(BytesSource(wav, mimeType: 'audio/wav'));
+    } catch (_) {
+      // Aman di lingkungan uji headless atau bila plugin audio tidak tersedia.
     }
   }
 
@@ -394,9 +588,19 @@ class AlarmScheduler {
 
   void _fireAlarm(AlarmModel alarm) {
     if (_disposed || _ringController.isClosed) return;
+    unawaited(_startRingtone());
     _ringController.add(
       AlarmRingEvent(alarm: alarm, triggeredAt: DateTime.now()),
     );
+    if (alarm.repeatRule != AlarmRepeatRule.once) {
+      unawaited(
+        _scheduleSingleAlarm(
+          alarm,
+          DateTime.now().add(const Duration(minutes: 1)),
+          quietHours: _lastQuietHours,
+        ),
+      );
+    }
   }
 
   /// Mematikan alarm yang sedang berdering atau tertunda snooze.
@@ -417,9 +621,27 @@ class AlarmScheduler {
     if (!kIsWeb && Platform.isAndroid && _notifications != null) {
       try {
         await _notifications!.cancel(_notificationIdFor(alarmId));
+        await _notifications!.cancel(_snoozeNotificationIdFor(alarmId));
       } catch (_) {
         // Guard aman untuk lingkungan uji.
       }
+    }
+
+    final repeating = _lastAlarms
+        .where(
+          (a) =>
+              a.id == alarmId &&
+              a.enabled &&
+              !a.isDeleted &&
+              a.repeatRule != AlarmRepeatRule.once,
+        )
+        .firstOrNull;
+    if (repeating != null) {
+      await _scheduleSingleAlarm(
+        repeating,
+        DateTime.now(),
+        quietHours: _lastQuietHours,
+      );
     }
 
     if (!fromRemote) {
@@ -439,10 +661,23 @@ class AlarmScheduler {
       }
     }
 
+    if (!kIsWeb && Platform.isAndroid && _notifications != null) {
+      try {
+        await _notifications!.cancel(_notificationIdFor(alarm.id));
+      } catch (_) {}
+    }
+
+    final delay = Duration(minutes: alarm.snoozeMin);
+    final triggerAt = DateTime.now().add(delay);
+
     _snoozeTimers.remove(alarm.id)?.cancel();
-    _snoozeTimers[alarm.id] = Timer(
-      Duration(minutes: alarm.snoozeMin),
-      () => _fireAlarm(alarm),
+    _snoozeTimers[alarm.id] = Timer(delay, () => _fireAlarm(alarm));
+
+    await _scheduleAndroidNotification(
+      id: _snoozeNotificationIdFor(alarm.id),
+      alarm: alarm,
+      triggerAt: triggerAt,
+      bodyOverride: 'Snooze • ${alarm.title}',
     );
   }
 
@@ -468,4 +703,7 @@ class AlarmScheduler {
   }
 
   int _notificationIdFor(String alarmId) => alarmId.hashCode & 0x7fffffff;
+
+  int _snoozeNotificationIdFor(String alarmId) =>
+      (alarmId.hashCode ^ 0x5a5a5a5a) & 0x7fffffff;
 }

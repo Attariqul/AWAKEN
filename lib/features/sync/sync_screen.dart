@@ -493,12 +493,25 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                               ),
                             ),
                             const SizedBox(height: 12),
-                            AwakenStatusBadge(
-                              label: _localIps.isEmpty
-                                  ? 'IP LAN: Tidak terdeteksi (cek Wi-Fi)'
-                                  : 'IP LAN: ${_localIps.join(', ')}',
-                              icon: Icons.lan_outlined,
-                              color: _localIps.isEmpty ? t.textMuted : t.accent,
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: <Widget>[
+                                AwakenStatusBadge(
+                                  label: _localIps.isEmpty
+                                      ? 'IP LAN: Tidak terdeteksi (cek Wi-Fi)'
+                                      : 'IP LAN: ${_localIps.join(', ')}',
+                                  icon: Icons.lan_outlined,
+                                  color: _localIps.isEmpty
+                                      ? t.textMuted
+                                      : t.accent,
+                                ),
+                                AwakenStatusBadge(
+                                  label: 'v${AppConstants.appVersion}',
+                                  icon: Icons.verified_outlined,
+                                  color: t.primary,
+                                ),
+                              ],
                             ),
                           ],
                         ),

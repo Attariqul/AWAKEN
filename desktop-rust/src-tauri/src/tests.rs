@@ -180,4 +180,18 @@ mod tests {
         assert_eq!(status.mic_active, !status.mic_apps.is_empty());
         assert_eq!(status.camera_active, !status.camera_apps.is_empty());
     }
+
+    #[test]
+    fn cargo_pkg_version_is_valid_semver() {
+        let ver = env!("CARGO_PKG_VERSION");
+        assert!(!ver.is_empty(), "CARGO_PKG_VERSION tidak boleh kosong");
+        let parts: Vec<&str> = ver.split('.').collect();
+        assert_eq!(parts.len(), 3, "Versi harus berformat SemVer MAJOR.MINOR.PATCH: {ver}");
+        for part in parts {
+            assert!(
+                part.parse::<u32>().is_ok(),
+                "Komponen versi harus numerik: {part} (dalam {ver})"
+            );
+        }
+    }
 }

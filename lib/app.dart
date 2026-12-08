@@ -574,7 +574,7 @@ class _ResponsiveNavigationShell extends ConsumerWidget {
                                       ),
                                 ),
                                 Text(
-                                  'Offline Productivity',
+                                  'Offline Productivity · v${AppConstants.appVersion}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(

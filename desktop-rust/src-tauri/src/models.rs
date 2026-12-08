@@ -293,6 +293,7 @@ pub struct AppSnapshot {
     pub device_id: String,
     pub device_name: String,
     pub platform: String,
+    pub app_version: String,
     pub local_ips: Vec<String>,
     pub wallets: Vec<Wallet>,
     pub wallet_balances: HashMap<String, i64>,

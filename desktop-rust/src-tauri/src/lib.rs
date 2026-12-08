@@ -67,6 +67,7 @@ fn get_app_snapshot(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
         device_id: state.db.local_device_id.clone(),
         device_name: state.db.local_device_name.clone(),
         platform: state.db.local_platform.clone(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         local_ips: state.sync.get_local_lan_ips(),
         wallets,
         wallet_balances,

@@ -10,12 +10,13 @@
 
 <br />
 
+[![Version](https://img.shields.io/badge/Version-v2.2.0-2563EB?style=for-the-badge)](./CHANGELOG.md)
 [![Desktop](https://img.shields.io/badge/Windows%20Desktop-Rust%20%2B%20Tauri%20v2-EA580C?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust)
 [![UI](https://img.shields.io/badge/Notch%20UI-React%2019%20%2B%20Framer%20Motion-0EA5E9?style=for-the-badge&logo=react&logoColor=white)](./desktop-rust/src)
 [![Mobile](https://img.shields.io/badge/Android-Flutter%203.47%2B-02569B?style=for-the-badge&logo=flutter&logoColor=white)](./lib)
 [![Database](https://img.shields.io/badge/SQLite-WAL%20Schema%20v2-0F172A?style=for-the-badge&logo=sqlite&logoColor=white)](./desktop-rust/src-tauri/src/db.rs)
 [![Security](https://img.shields.io/badge/LAN%20Sync-X25519%20%2B%20AES--256--GCM%20%2B%20HMAC-16A34A?style=for-the-badge)](#enkripsi--keamanan-jaringan-threat-model)
-[![Tests](https://img.shields.io/badge/Verified%20Tests-48%20Flutter%20%2B%206%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
+[![Tests](https://img.shields.io/badge/Verified%20Tests-48%20Flutter%20%2B%207%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
 
 <br />
 
@@ -162,7 +163,7 @@ AWAKEN/
 │           ├── alarm.rs              # Mesin alarm, sintesis audio rodio & pengingat jadwal 15 mnt
 │           ├── schedule_import.rs    # Impor Excel (.xlsx/.xls) & CSV via calamine
 │           ├── crypto.rs & sync.rs   # Server LAN Axum (54321), UDP (54322), WS & enkripsi
-│           └── tests.rs              # Suite pengujian unit Rust (6 test)
+│           └── tests.rs              # Suite pengujian unit Rust (7 test)
 ├── lib/                              # 📱 Aplikasi Mobile (Flutter / Dart)
 │   ├── core/                         # Konstanta protokol, AES+HMAC crypto, SecretStore, SQLite & tema
 │   ├── data/                         # Model & repository offline-first
@@ -171,6 +172,8 @@ AWAKEN/
 │   └── sync/                         # Server & klien LAN sync, LWW merger & discovery
 ├── android/                          # Konfigurasi Gradle, ProGuard R8 & AndroidManifest
 ├── design-system/awaken/MASTER.md    # Token & panduan desain sistem AWAKEN
+├── scripts/bump_version.ps1          # Otomasi pembaruan versi SemVer lintas manifest
+├── CHANGELOG.md                      # Riwayat perubahan versi (Keep a Changelog)
 └── test/                             # Suite pengujian unit, integrasi split-brain & widget Flutter
 ```
 
@@ -234,7 +237,7 @@ Buka menu **Alarm → Cek Kesehatan Alarm** di dalam aplikasi Android dan pastik
 
 | Ekosistem | Perintah Uji | Hasil Terverifikasi | Cakupan |
 | :--- | :--- | :--- | :--- |
-| **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **6 / 6 Lulus** | Skema SQLite v2 & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret & padding token WS, serta parser nama aplikasi mic/kamera & sensor Windows. |
+| **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **7 / 7 Lulus** | Skema SQLite v2 & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret & padding token WS, parser nama aplikasi mic/kamera & sensor Windows, serta validasi SemVer manifest. |
 | **Frontend UI** | `npm run build` *(`tsc --noEmit && vite build`)* | **Lulus (Exit 0)** | Verifikasi ketat TypeScript & bundling React + Framer Motion + Recharts. |
 | **Flutter Mobile** | `flutter test --no-pub` | **Lulus** | Kriptografi X25519/AES-GCM, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, widget smoke test, & *Smart Notch controller/widget tests*. |
 

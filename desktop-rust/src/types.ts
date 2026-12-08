@@ -259,6 +259,7 @@ export interface AppSnapshot {
   device_id: string;
   device_name: string;
   platform: string;
+  app_version: string;
   local_ips: string[];
   wallets: Wallet[];
   wallet_balances: Record<string, number>;

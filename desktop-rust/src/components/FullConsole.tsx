@@ -222,9 +222,14 @@ export const FullConsole: React.FC<FullConsoleProps> = ({
 
           <div className="space-y-2 border-t border-[var(--border)] pt-3">
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 backdrop-blur-md">
-              <p className="truncate text-[11px] font-semibold">
-                {snapshot?.device_name ?? 'Desktop AWAKEN'}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="truncate text-[11px] font-semibold">
+                  {snapshot?.device_name ?? 'Desktop AWAKEN'}
+                </p>
+                <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--text-secondary)]">
+                  v{snapshot?.app_version ?? '2.2.0'}
+                </span>
+              </div>
               <p className="text-[10px] text-[var(--text-muted)]">
                 Ctrl + + mematikan alarm
               </p>

@@ -14,6 +14,7 @@ import '../../data/models/budget_model.dart';
 import '../../data/models/transaction_model.dart';
 import '../../data/models/wallet_model.dart';
 import '../../domain/services/finance_calculator.dart';
+import 'finance_charts_section.dart';
 
 /// Modul Manajemen Keuangan Pribadi (Dompet, Transaksi, Anggaran, Rincian Kategori & Ekspor CSV).
 class FinanceScreen extends ConsumerStatefulWidget {
@@ -138,6 +139,8 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                       cashFlow: cashFlow,
                       allWallets: allWallets,
                       transactions: transactions,
+                      calculator: calculator,
+                      todayYmd: todayYmd,
                     )
                   : _selectedSection == 1
                       ? _buildTransactionsTab(
@@ -165,12 +168,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     required CashFlowSummary cashFlow,
     required List<WalletModel> allWallets,
     required List<TransactionModel> transactions,
+    required FinanceCalculator calculator,
+    required String todayYmd,
   }) {
     final t = context.tokens;
-    final sortedCategories = cashFlow.expenseByCategory.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    final maxCategoryAmount =
-        sortedCategories.isEmpty ? 1 : sortedCategories.first.value;
 
     return ListView(
       padding: const EdgeInsets.only(top: 4, bottom: 96),
@@ -401,70 +402,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
 
               const SizedBox(height: AwakenSpace.xl),
 
-              AwakenSurfaceCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    AwakenSectionHeader(
-                      icon: Icons.bar_chart_rounded,
-                      iconColor: t.accent,
-                      title: 'Pengeluaran per Kategori (Bulan Ini)',
-                      subtitle: sortedCategories.isEmpty
-                          ? 'Belum ada catatan pengeluaran bulan ini'
-                          : '${sortedCategories.length} kategori tercatat',
-                    ),
-                    const SizedBox(height: AwakenSpace.md),
-                    if (sortedCategories.isEmpty)
-                      Text(
-                        'Belum ada pengeluaran bulan ini.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      )
-                    else
-                      ...sortedCategories.map((entry) {
-                        final ratio = maxCategoryAmount == 0
-                            ? 0.0
-                            : (entry.value / maxCategoryAmount).clamp(0.0, 1.0);
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: Text(
-                                      entry.key,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    CurrencyFormatter.formatRupiah(entry.value),
-                                    style: AwakenTheme.tabular(
-                                      const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(999),
-                                child: LinearProgressIndicator(
-                                  value: ratio,
-                                  minHeight: 8,
-                                  backgroundColor: t.surfaceSubtle,
-                                  color: t.primary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      }),
-                  ],
-                ),
+              FinanceChartsSection(
+                transactions: transactions,
+                calculator: calculator,
+                referenceDateYmd: todayYmd,
               ),
             ],
           ),

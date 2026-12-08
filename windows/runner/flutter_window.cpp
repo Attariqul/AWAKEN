@@ -27,8 +27,16 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  island_host_ = std::make_unique<DesktopIslandHost>(
+      GetHandle(), flutter_controller_->engine()->messenger());
+  island_host_->Initialize();
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (island_host_ && island_host_->is_in_island_mode()) {
+      ::ShowWindow(this->GetHandle(), SW_SHOWNOACTIVATE);
+    } else {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -40,6 +48,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (island_host_) {
+    island_host_->Shutdown();
+    island_host_.reset();
+  }
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -51,6 +64,14 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (island_host_) {
+    std::optional<LRESULT> island_result =
+        island_host_->HandleMessage(hwnd, message, wparam, lparam);
+    if (island_result) {
+      return *island_result;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

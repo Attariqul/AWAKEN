@@ -17,6 +17,8 @@
 
     <!-- Kamera untuk Scan QR Pairing LAN -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <!--
       usesCleartextTraffic="true" diaktifkan khusus untuk HTTP/WebSocket LAN lokal (port 54321).

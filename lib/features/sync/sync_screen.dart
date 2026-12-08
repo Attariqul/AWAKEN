@@ -5,10 +5,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+
+import 'qr_scanner_page.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/providers/app_providers.dart';
@@ -164,14 +165,14 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
   }
 
   Future<void> _openQrScanner() async {
-    if (kIsWeb || !Platform.isAndroid) {
-      _showMessage('Pemindaian QR kamera hanya tersedia pada Android.');
+    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) {
+      _showMessage('Pemindaian QR kamera hanya tersedia pada Android/iOS.');
       return;
     }
 
     final scanned = await Navigator.of(context).push<String>(
       MaterialPageRoute<String>(
-        builder: (_) => const _QrScannerPage(),
+        builder: (_) => const QrScannerPage(),
       ),
     );
     if (scanned == null || scanned.isEmpty || !mounted) return;
@@ -851,7 +852,7 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
             spacing: 8,
             runSpacing: 8,
             children: <Widget>[
-              if (!kIsWeb && Platform.isAndroid)
+              if (!kIsWeb && (Platform.isAndroid || Platform.isIOS))
                 FilledButton.tonalIcon(
                   onPressed: _openQrScanner,
                   icon: const Icon(Icons.qr_code_scanner_rounded),
@@ -945,37 +946,6 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
             label: const Text('Pair Sekarang'),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _QrScannerPage extends StatefulWidget {
-  const _QrScannerPage();
-
-  @override
-  State<_QrScannerPage> createState() => _QrScannerPageState();
-}
-
-class _QrScannerPageState extends State<_QrScannerPage> {
-  bool _handled = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Scan QR Pairing AWAKEN')),
-      body: MobileScanner(
-        onDetect: (capture) {
-          if (_handled) return;
-          for (final barcode in capture.barcodes) {
-            final value = barcode.rawValue;
-            if (value != null && value.isNotEmpty) {
-              _handled = true;
-              Navigator.of(context).pop(value);
-              return;
-            }
-          }
-        },
       ),
     );
   }

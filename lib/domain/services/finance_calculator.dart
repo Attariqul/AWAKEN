@@ -52,6 +52,81 @@ class CashFlowSummary {
   });
 }
 
+/// Pilihan rentang waktu untuk diagram visual keuangan.
+enum FinanceTimeline {
+  daily('Harian'),
+  weekly('Mingguan'),
+  monthly('Bulanan'),
+  yearly('Tahunan');
+
+  final String label;
+
+  const FinanceTimeline(this.label);
+}
+
+/// Satu titik/kolom data arus kas pada diagram timeline keuangan.
+class FinanceChartBucket {
+  final String key;
+  final String label;
+  final String? subLabel;
+  final String fullLabel;
+  final String startDateYmd;
+  final String endDateYmd;
+  final int income;
+  final int expense;
+  final int transactionCount;
+
+  const FinanceChartBucket({
+    required this.key,
+    required this.label,
+    this.subLabel,
+    required this.fullLabel,
+    required this.startDateYmd,
+    required this.endDateYmd,
+    required this.income,
+    required this.expense,
+    required this.transactionCount,
+  });
+
+  int get net => income - expense;
+}
+
+/// Seri data teragregasi untuk diagram batang, tren bersih, dan komposisi kategori keuangan.
+class FinanceTimelineSeries {
+  final FinanceTimeline timeline;
+  final String periodTitle;
+  final String rangeStartYmd;
+  final String rangeEndYmd;
+  final List<FinanceChartBucket> buckets;
+  final int totalIncome;
+  final int totalExpense;
+  final Map<String, int> expenseByCategory;
+  final int? activeBucketIndex;
+
+  const FinanceTimelineSeries({
+    required this.timeline,
+    required this.periodTitle,
+    required this.rangeStartYmd,
+    required this.rangeEndYmd,
+    required this.buckets,
+    required this.totalIncome,
+    required this.totalExpense,
+    required this.expenseByCategory,
+    this.activeBucketIndex,
+  });
+
+  int get totalNet => totalIncome - totalExpense;
+
+  int get maxBarValue {
+    var maxVal = 0;
+    for (final bucket in buckets) {
+      if (bucket.income > maxVal) maxVal = bucket.income;
+      if (bucket.expense > maxVal) maxVal = bucket.expense;
+    }
+    return maxVal;
+  }
+}
+
 /// Kalkulator keuangan deterministik berbasis integer murni (Rupiah).
 class FinanceCalculator {
   const FinanceCalculator();
@@ -226,6 +301,241 @@ class FinanceCalculator {
     );
   }
 
+  static const List<String> _shortWeekdays = <String>[
+    'Sen',
+    'Sel',
+    'Rab',
+    'Kam',
+    'Jum',
+    'Sab',
+    'Min',
+  ];
+
+  static const List<String> _shortMonths = <String>[
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agu',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+
+  static const List<String> _fullMonths = <String>[
+    'Januari',
+    'Februari',
+    'Maret',
+    'April',
+    'Mei',
+    'Juni',
+    'Juli',
+    'Agustus',
+    'September',
+    'Oktober',
+    'November',
+    'Desember',
+  ];
+
+  /// Mengagregasi transaksi (kecuali transfer & soft-deleted) menjadi seri diagram harian, mingguan, bulanan, atau tahunan.
+  FinanceTimelineSeries calculateTimelineSeries(
+    List<TransactionModel> transactions, {
+    required FinanceTimeline timeline,
+    String? referenceDateYmd,
+    int periodOffset = 0,
+  }) {
+    final refYmd = referenceDateYmd ?? DateTimeUtils.todayLocalYmd();
+    final refDate = DateTimeUtils.parseLocalDate(refYmd);
+
+    final specs = <_BucketSpec>[];
+    final String periodTitle;
+
+    switch (timeline) {
+      case FinanceTimeline.daily:
+        final anchorYmd = DateTimeUtils.addDaysYmd(refYmd, periodOffset * 7);
+        final anchorDate = DateTimeUtils.parseLocalDate(anchorYmd);
+        final mondayYmd =
+            DateTimeUtils.addDaysYmd(anchorYmd, -(anchorDate.weekday - 1));
+        for (var i = 0; i < 7; i++) {
+          final dayYmd = DateTimeUtils.addDaysYmd(mondayYmd, i);
+          final dt = DateTimeUtils.parseLocalDate(dayYmd);
+          final dayShort = _shortWeekdays[dt.weekday - 1];
+          final monthShort = _shortMonths[dt.month - 1];
+          specs.add(
+            _BucketSpec(
+              key: dayYmd,
+              label: dayShort,
+              subLabel: '${dt.day}/${dt.month}',
+              fullLabel: '$dayShort, ${dt.day} $monthShort ${dt.year}',
+              startDateYmd: dayYmd,
+              endDateYmd: dayYmd,
+            ),
+          );
+        }
+        final firstDt = DateTimeUtils.parseLocalDate(specs.first.startDateYmd);
+        final lastDt = DateTimeUtils.parseLocalDate(specs.last.endDateYmd);
+        periodTitle = _formatCompactDateRange(firstDt, lastDt);
+
+      case FinanceTimeline.weekly:
+        final currentMondayYmd =
+            DateTimeUtils.addDaysYmd(refYmd, -(refDate.weekday - 1));
+        final anchorMondayYmd =
+            DateTimeUtils.addDaysYmd(currentMondayYmd, periodOffset * 42);
+        for (var i = -5; i <= 0; i++) {
+          final startYmd = DateTimeUtils.addDaysYmd(anchorMondayYmd, i * 7);
+          final endYmd = DateTimeUtils.addDaysYmd(startYmd, 6);
+          final startDt = DateTimeUtils.parseLocalDate(startYmd);
+          final endDt = DateTimeUtils.parseLocalDate(endYmd);
+          final idx = i + 6;
+          specs.add(
+            _BucketSpec(
+              key: startYmd,
+              label: '${startDt.day} ${_shortMonths[startDt.month - 1]}',
+              subLabel: 'M$idx',
+              fullLabel: _formatCompactDateRange(startDt, endDt),
+              startDateYmd: startYmd,
+              endDateYmd: endYmd,
+            ),
+          );
+        }
+        final firstDt = DateTimeUtils.parseLocalDate(specs.first.startDateYmd);
+        final lastDt = DateTimeUtils.parseLocalDate(specs.last.endDateYmd);
+        periodTitle = _formatCompactDateRange(firstDt, lastDt);
+
+      case FinanceTimeline.monthly:
+        final targetYear = refDate.year + periodOffset;
+        for (var m = 1; m <= 12; m++) {
+          final startDt = DateTime(targetYear, m, 1);
+          final endDt = DateTime(targetYear, m + 1, 0);
+          final startYmd = DateTimeUtils.toLocalDateString(startDt);
+          final endYmd = DateTimeUtils.toLocalDateString(endDt);
+          final mm = m.toString().padLeft(2, '0');
+          specs.add(
+            _BucketSpec(
+              key: '$targetYear-$mm',
+              label: _shortMonths[m - 1],
+              fullLabel: '${_fullMonths[m - 1]} $targetYear',
+              startDateYmd: startYmd,
+              endDateYmd: endYmd,
+            ),
+          );
+        }
+        periodTitle = 'Tahun $targetYear';
+
+      case FinanceTimeline.yearly:
+        final endYear = refDate.year + (periodOffset * 5);
+        final startYear = endYear - 4;
+        for (var y = startYear; y <= endYear; y++) {
+          specs.add(
+            _BucketSpec(
+              key: '$y',
+              label: '$y',
+              fullLabel: 'Tahun $y',
+              startDateYmd: '$y-01-01',
+              endDateYmd: '$y-12-31',
+            ),
+          );
+        }
+        periodTitle = '$startYear – $endYear';
+    }
+
+    final rangeStartYmd = specs.first.startDateYmd;
+    final rangeEndYmd = specs.last.endDateYmd;
+
+    final incomes = List<int>.filled(specs.length, 0);
+    final expenses = List<int>.filled(specs.length, 0);
+    final counts = List<int>.filled(specs.length, 0);
+    var totalIncome = 0;
+    var totalExpense = 0;
+    final expenseByCategory = <String, int>{};
+
+    for (final tx in transactions) {
+      if (tx.isDeleted) continue;
+      if (tx.txType == TransactionType.transfer) continue;
+      if (tx.txDate.compareTo(rangeStartYmd) < 0 ||
+          tx.txDate.compareTo(rangeEndYmd) > 0) {
+        continue;
+      }
+
+      var bucketIndex = -1;
+      for (var i = 0; i < specs.length; i++) {
+        final spec = specs[i];
+        if (tx.txDate.compareTo(spec.startDateYmd) >= 0 &&
+            tx.txDate.compareTo(spec.endDateYmd) <= 0) {
+          bucketIndex = i;
+          break;
+        }
+      }
+      if (bucketIndex < 0) continue;
+
+      counts[bucketIndex] += 1;
+      switch (tx.txType) {
+        case TransactionType.income:
+          incomes[bucketIndex] += tx.amount;
+          totalIncome += tx.amount;
+        case TransactionType.expense:
+          expenses[bucketIndex] += tx.amount;
+          totalExpense += tx.amount;
+          expenseByCategory[tx.category] =
+              (expenseByCategory[tx.category] ?? 0) + tx.amount;
+        case TransactionType.transfer:
+          break;
+      }
+    }
+
+    int? activeBucketIndex;
+    final buckets = <FinanceChartBucket>[];
+    for (var i = 0; i < specs.length; i++) {
+      final spec = specs[i];
+      if (activeBucketIndex == null &&
+          refYmd.compareTo(spec.startDateYmd) >= 0 &&
+          refYmd.compareTo(spec.endDateYmd) <= 0) {
+        activeBucketIndex = i;
+      }
+      buckets.add(
+        FinanceChartBucket(
+          key: spec.key,
+          label: spec.label,
+          subLabel: spec.subLabel,
+          fullLabel: spec.fullLabel,
+          startDateYmd: spec.startDateYmd,
+          endDateYmd: spec.endDateYmd,
+          income: incomes[i],
+          expense: expenses[i],
+          transactionCount: counts[i],
+        ),
+      );
+    }
+
+    return FinanceTimelineSeries(
+      timeline: timeline,
+      periodTitle: periodTitle,
+      rangeStartYmd: rangeStartYmd,
+      rangeEndYmd: rangeEndYmd,
+      buckets: buckets,
+      totalIncome: totalIncome,
+      totalExpense: totalExpense,
+      expenseByCategory: expenseByCategory,
+      activeBucketIndex: activeBucketIndex,
+    );
+  }
+
+  String _formatCompactDateRange(DateTime start, DateTime end) {
+    final sMonth = _shortMonths[start.month - 1];
+    final eMonth = _shortMonths[end.month - 1];
+    if (start.year != end.year) {
+      return '${start.day} $sMonth ${start.year} – ${end.day} $eMonth ${end.year}';
+    }
+    if (start.month != end.month) {
+      return '${start.day} $sMonth – ${end.day} $eMonth ${end.year}';
+    }
+    return '${start.day}–${end.day} $eMonth ${end.year}';
+  }
+
   DateTime _clampedMonthDate(int year, int month, int desiredDay) {
     final normalized = DateTime(year, month, 1);
     final lastDayOfMonth =
@@ -233,4 +543,22 @@ class FinanceCalculator {
     final day = desiredDay.clamp(1, lastDayOfMonth);
     return DateTime(normalized.year, normalized.month, day);
   }
+}
+
+class _BucketSpec {
+  final String key;
+  final String label;
+  final String? subLabel;
+  final String fullLabel;
+  final String startDateYmd;
+  final String endDateYmd;
+
+  const _BucketSpec({
+    required this.key,
+    required this.label,
+    this.subLabel,
+    required this.fullLabel,
+    required this.startDateYmd,
+    required this.endDateYmd,
+  });
 }

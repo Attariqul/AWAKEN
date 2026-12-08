@@ -52,3 +52,10 @@ app.*.map.json
 *.db-wal
 *.db-shm
 windows/flutter/ephemeral/
+
+# Rust / Tauri Desktop build artifacts & local secrets
+desktop-rust/node_modules/
+desktop-rust/dist/
+desktop-rust/src-tauri/target/
+desktop-rust/src-tauri/gen/
+secrets_fallback.json

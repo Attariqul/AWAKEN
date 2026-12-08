@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -16,6 +18,8 @@ import 'features/alarms/hyperos_diagnostics_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
 import 'features/finance/finance_screen.dart';
 import 'features/habits/habits_screen.dart';
+import 'features/island/desktop_island_models.dart';
+import 'features/island/dynamic_island_surface.dart';
 import 'features/sync/sync_screen.dart';
 import 'sync/sync_transport.dart';
 
@@ -116,14 +120,28 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
     final scheduler = ref.read(alarmSchedulerProvider);
     final client = ref.read(lanSyncClientProvider);
     final server = ref.read(lanSyncServerProvider);
+    final islandCtrl = ref.read(desktopIslandControllerProvider.notifier);
+
+    islandCtrl.onNavigateFullWindowRoute = (String route) {
+      if (mounted) {
+        _router.go(route);
+      }
+    };
 
     scheduler.onLocalDismiss = (String alarmId, String dismissedAtUtc) {
+      islandCtrl.clearAlarmRinging(alarmId);
       unawaited(_handleLocalDismissSync(alarmId, dismissedAtUtc));
     };
 
     _ringSub?.cancel();
     _ringSub = scheduler.ringEvents.listen((event) {
-      if (!mounted || _ringDialogVisible) return;
+      if (!mounted) return;
+      islandCtrl.triggerAlarmRinging(event);
+      final currentMode = ref.read(desktopIslandControllerProvider).windowMode;
+      if (currentMode == DesktopWindowMode.dynamicIsland) {
+        return;
+      }
+      if (_ringDialogVisible) return;
       _showAlarmRingingDialog(event);
     });
 
@@ -191,6 +209,14 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
               alarmId,
               dismissedAt,
             );
+        final islandCtrl = ref.read(desktopIslandControllerProvider.notifier);
+        islandCtrl.clearAlarmRinging(alarmId);
+        islandCtrl.pushNotification(
+          kind: IslandAlertKind.syncActivity,
+          title: 'Alarm Dimatikan via LAN',
+          subtitle: 'Status dismiss diterima dari perangkat terpasang.',
+          autoCollapseAfter: const Duration(seconds: 4),
+        );
         if (_ringDialogVisible && _rootNavigatorKey.currentState != null) {
           _rootNavigatorKey.currentState!.maybePop();
         }
@@ -201,6 +227,12 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
     } else if (event.type == 'data_updated') {
       invalidateAllData(ref);
       await _rescheduleAlarms();
+      ref.read(desktopIslandControllerProvider.notifier).pushNotification(
+            kind: IslandAlertKind.syncActivity,
+            title: 'Data Diperbarui via LAN',
+            subtitle: 'Perubahan terbaru telah disinkronkan.',
+            autoCollapseAfter: const Duration(seconds: 4),
+          );
     }
   }
 
@@ -279,6 +311,9 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
               OutlinedButton.icon(
                 onPressed: () async {
                   await ref.read(alarmSchedulerProvider).snoozeAlarm(alarm);
+                  ref
+                      .read(desktopIslandControllerProvider.notifier)
+                      .clearAlarmRinging(alarm.id);
                   if (dialogContext.mounted) {
                     Navigator.of(dialogContext).pop();
                   }
@@ -345,13 +380,35 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
   @override
   Widget build(BuildContext context) {
     final themeMode = ref.watch(themeModeProvider);
+    final windowMode = ref.watch(
+      desktopIslandControllerProvider.select((s) => s.windowMode),
+    );
+    final isIslandMode = windowMode == DesktopWindowMode.dynamicIsland;
+
     return MaterialApp.router(
       title: AppConstants.appName,
       debugShowCheckedModeBanner: false,
+      color: isIslandMode ? Colors.transparent : null,
       themeMode: themeMode,
       theme: AwakenTheme.build(Brightness.light),
       darkTheme: AwakenTheme.build(Brightness.dark),
       routerConfig: _router,
+      builder: (context, child) {
+        if (!isIslandMode) {
+          return child ?? const SizedBox.shrink();
+        }
+        return Stack(
+          children: <Widget>[
+            Offstage(
+              offstage: true,
+              child: child ?? const SizedBox.shrink(),
+            ),
+            const Positioned.fill(
+              child: DynamicIslandSurface(),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -603,6 +660,33 @@ class _ResponsiveNavigationShell extends ConsumerWidget {
                               ],
                             ),
                           ),
+                        if (!kIsWeb && Platform.isWindows) ...<Widget>[
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.tonalIcon(
+                              onPressed: () {
+                                ref
+                                    .read(desktopIslandControllerProvider
+                                        .notifier)
+                                    .enterIslandMode();
+                              },
+                              icon: const Icon(
+                                Icons.picture_in_picture_alt_rounded,
+                                size: 18,
+                              ),
+                              label: extended
+                                  ? const Text('Dynamic Island')
+                                  : const SizedBox.shrink(),
+                              style: FilledButton.styleFrom(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: extended ? 12 : 0,
+                                  vertical: 10,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
                         SizedBox(
                           width: double.infinity,
                           child: OutlinedButton.icon(

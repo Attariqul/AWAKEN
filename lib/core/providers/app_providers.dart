@@ -7,6 +7,9 @@ import '../crypto/aes_hmac_crypto.dart';
 import '../crypto/crypto_provider.dart';
 import '../crypto/secret_store.dart';
 import '../database/app_database.dart';
+import '../desktop/desktop_island_channel.dart';
+import '../../features/island/desktop_island_controller.dart';
+import '../../features/island/desktop_island_models.dart';
 import '../../data/models/alarm_model.dart';
 import '../../data/models/budget_model.dart';
 import '../../data/models/habit_log_model.dart';
@@ -149,6 +152,23 @@ final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.system);
 final syncHostActiveProvider = StateProvider<bool>((ref) => false);
 
 final connectedWsPeerIdProvider = StateProvider<String?>((ref) => null);
+
+final desktopIslandBridgeProvider = Provider<DesktopIslandBridge>(
+  (ref) => MethodChannelDesktopIslandBridge(),
+);
+
+final desktopIslandInitialModeProvider = Provider<DesktopWindowMode>(
+  (ref) => DesktopWindowMode.fullWindow,
+);
+
+final desktopIslandControllerProvider =
+    StateNotifierProvider<DesktopIslandController, DesktopIslandState>((ref) {
+  return DesktopIslandController(
+    ref,
+    ref.watch(desktopIslandBridgeProvider),
+    initialMode: ref.watch(desktopIslandInitialModeProvider),
+  );
+});
 
 // ---------------------------------------------------------------------------
 // Reactive Data Providers

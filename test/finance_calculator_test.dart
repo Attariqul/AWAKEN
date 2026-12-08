@@ -1,4 +1,5 @@
 import 'package:awaken/core/database/app_database.dart';
+import 'package:awaken/core/utils/currency_formatter.dart';
 import 'package:awaken/data/models/budget_model.dart';
 import 'package:awaken/data/models/transaction_model.dart';
 import 'package:awaken/data/models/wallet_model.dart';
@@ -302,6 +303,203 @@ void main() {
       );
       expect(csv, contains('id,tanggal,tipe,dompet,dompet_tujuan,kategori,nominal,catatan'));
       expect(csv, contains('Tunai,GoPay,Top Up,50000,"Top up, ""cepat"""'));
+    });
+  });
+
+  group('CurrencyFormatter.formatCompactRupiah', () {
+    test('formats zero, hundreds, thousands, millions, billions, and negatives accurately', () {
+      expect(CurrencyFormatter.formatCompactRupiah(0), '0');
+      expect(
+        CurrencyFormatter.formatCompactRupiah(0, includePrefix: true),
+        'Rp 0',
+      );
+      expect(CurrencyFormatter.formatCompactRupiah(750), '750');
+      expect(CurrencyFormatter.formatCompactRupiah(1500), '1,5rb');
+      expect(CurrencyFormatter.formatCompactRupiah(50000), '50rb');
+      expect(CurrencyFormatter.formatCompactRupiah(1250000), '1,2jt');
+      expect(
+        CurrencyFormatter.formatCompactRupiah(2000000000, includePrefix: true),
+        'Rp 2M',
+      );
+      expect(
+        CurrencyFormatter.formatCompactRupiah(-250000, includePrefix: true),
+        '-Rp 250rb',
+      );
+    });
+  });
+
+  group('FinanceCalculator - timeline diagram series', () {
+    final timelineTxs = <TransactionModel>[
+      // Minggu berjalan (Sen 2026-12-07 .. Min 2026-12-13), ref = 2026-12-09 (Rab)
+      _tx(
+        'd1',
+        walletId: 'w1',
+        txType: TransactionType.income,
+        category: 'Gaji / Proyek',
+        amount: 500000,
+        txDate: '2026-12-07',
+      ),
+      _tx(
+        'd2',
+        walletId: 'w1',
+        txType: TransactionType.expense,
+        category: 'Makan & Minum',
+        amount: 60000,
+        txDate: '2026-12-07',
+      ),
+      _tx(
+        'd3',
+        walletId: 'w1',
+        txType: TransactionType.expense,
+        category: 'Transportasi',
+        amount: 40000,
+        txDate: '2026-12-09',
+      ),
+      // Transfer & soft-delete harus diabaikan
+      _tx(
+        'd-tr',
+        walletId: 'w1',
+        transferToWalletId: 'w2',
+        txType: TransactionType.transfer,
+        category: 'Transfer',
+        amount: 900000,
+        txDate: '2026-12-09',
+      ),
+      _tx(
+        'd-del',
+        walletId: 'w1',
+        txType: TransactionType.expense,
+        category: 'Hiburan',
+        amount: 777777,
+        txDate: '2026-12-08',
+        deletedAt: '2026-12-08T10:00:00.000Z',
+      ),
+      // Minggu sebelumnya (Sen 2026-11-30 .. Min 2026-12-06)
+      _tx(
+        'w-prev',
+        walletId: 'w1',
+        txType: TransactionType.expense,
+        category: 'Kost & Utilitas',
+        amount: 800000,
+        txDate: '2026-12-01',
+      ),
+      // Bulan lain di tahun 2026
+      _tx(
+        'm-jan',
+        walletId: 'w1',
+        txType: TransactionType.income,
+        category: 'Uang Saku',
+        amount: 1200000,
+        txDate: '2026-01-15',
+      ),
+      // Tahun-tahun sebelumnya
+      _tx(
+        'y-2025',
+        walletId: 'w1',
+        txType: TransactionType.expense,
+        category: 'Kuliah & Buku',
+        amount: 350000,
+        txDate: '2025-08-20',
+      ),
+      _tx(
+        'y-2022',
+        walletId: 'w1',
+        txType: TransactionType.income,
+        category: 'Gaji / Proyek',
+        amount: 2000000,
+        txDate: '2022-05-10',
+      ),
+    ];
+
+    test('aggregates daily (Mon-Sun) series and supports periodOffset', () {
+      final current = calc.calculateTimelineSeries(
+        timelineTxs,
+        timeline: FinanceTimeline.daily,
+        referenceDateYmd: '2026-12-09',
+      );
+      expect(current.buckets.length, 7);
+      expect(current.rangeStartYmd, '2026-12-07');
+      expect(current.rangeEndYmd, '2026-12-13');
+      expect(current.activeBucketIndex, 2); // Rabu 2026-12-09
+      expect(current.totalIncome, 500000);
+      expect(current.totalExpense, 100000);
+      expect(current.totalNet, 400000);
+      expect(current.buckets[0].income, 500000);
+      expect(current.buckets[0].expense, 60000);
+      expect(current.buckets[2].expense, 40000);
+      expect(current.expenseByCategory, <String, int>{
+        'Makan & Minum': 60000,
+        'Transportasi': 40000,
+      });
+
+      final prevWeek = calc.calculateTimelineSeries(
+        timelineTxs,
+        timeline: FinanceTimeline.daily,
+        referenceDateYmd: '2026-12-09',
+        periodOffset: -1,
+      );
+      expect(prevWeek.rangeStartYmd, '2026-11-30');
+      expect(prevWeek.rangeEndYmd, '2026-12-06');
+      expect(prevWeek.activeBucketIndex, isNull);
+      expect(prevWeek.totalExpense, 800000);
+      expect(prevWeek.buckets[1].expense, 800000); // Sel 2026-12-01
+    });
+
+    test('aggregates weekly (6-week window) series', () {
+      final weekly = calc.calculateTimelineSeries(
+        timelineTxs,
+        timeline: FinanceTimeline.weekly,
+        referenceDateYmd: '2026-12-09',
+      );
+      expect(weekly.buckets.length, 6);
+      expect(weekly.rangeStartYmd, '2026-11-02');
+      expect(weekly.rangeEndYmd, '2026-12-13');
+      expect(weekly.activeBucketIndex, 5);
+      expect(weekly.totalIncome, 500000);
+      expect(weekly.totalExpense, 900000);
+      expect(weekly.buckets[4].expense, 800000); // 30 Nov - 6 Des
+      expect(weekly.buckets[5].income, 500000); // 7 - 13 Des
+    });
+
+    test('aggregates monthly (Jan-Dec) series and previous year offset', () {
+      final monthly = calc.calculateTimelineSeries(
+        timelineTxs,
+        timeline: FinanceTimeline.monthly,
+        referenceDateYmd: '2026-12-09',
+      );
+      expect(monthly.buckets.length, 12);
+      expect(monthly.periodTitle, 'Tahun 2026');
+      expect(monthly.activeBucketIndex, 11); // Des
+      expect(monthly.buckets[0].income, 1200000); // Jan
+      expect(monthly.buckets[11].income, 500000); // Des
+      expect(monthly.buckets[11].expense, 900000);
+      expect(monthly.totalIncome, 1700000);
+      expect(monthly.totalExpense, 900000);
+
+      final prevYear = calc.calculateTimelineSeries(
+        timelineTxs,
+        timeline: FinanceTimeline.monthly,
+        referenceDateYmd: '2026-12-09',
+        periodOffset: -1,
+      );
+      expect(prevYear.periodTitle, 'Tahun 2025');
+      expect(prevYear.totalExpense, 350000);
+      expect(prevYear.buckets[7].expense, 350000); // Agu 2025
+    });
+
+    test('aggregates yearly (5-year window) series', () {
+      final yearly = calc.calculateTimelineSeries(
+        timelineTxs,
+        timeline: FinanceTimeline.yearly,
+        referenceDateYmd: '2026-12-09',
+      );
+      expect(yearly.buckets.length, 5);
+      expect(yearly.periodTitle, '2022 – 2026');
+      expect(yearly.activeBucketIndex, 4); // 2026
+      expect(yearly.buckets[0].income, 2000000); // 2022
+      expect(yearly.buckets[3].expense, 350000); // 2025
+      expect(yearly.buckets[4].income, 1700000); // 2026
+      expect(yearly.buckets[4].expense, 900000); // 2026
     });
   });
 }

@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  --canvas: rgba(236, 243, 254, 0.84);
+  --surface: rgba(255, 255, 255, 0.62);
+  --surface-elevated: rgba(255, 255, 255, 0.76);
+  --surface-subtle: rgba(226, 236, 250, 0.56);
+  --border: rgba(255, 255, 255, 0.78);
+  --border-strong: rgba(148, 163, 184, 0.48);
+  --glass-specular: rgba(255, 255, 255, 0.92);
+  --glass-shadow: rgba(15, 23, 42, 0.14);
+  --orb-1: rgba(59, 130, 246, 0.24);
+  --orb-2: rgba(16, 185, 129, 0.18);
+  --orb-3: rgba(139, 92, 246, 0.18);
+  --primary: #1d4ed8;
+  --primary-soft: rgba(37, 99, 235, 0.14);
+  --on-primary: #ffffff;
+  --accent: #059669;
+  --accent-soft: rgba(16, 185, 129, 0.15);
+  --warning: #d97706;
+  --warning-soft: rgba(245, 158, 11, 0.16);
+  --danger: #dc2626;
+  --danger-soft: rgba(239, 68, 68, 0.15);
+  --text-primary: #0f172a;
+  --text-secondary: #1e293b;
+  --text-muted: #475569;
+  --hero-start: rgba(30, 64, 175, 0.88);
+  --hero-end: rgba(29, 78, 216, 0.78);
+  --notch-shadow: rgba(15, 23, 42, 0.24);
+}
+
+[data-theme="dark"] {
+  --canvas: rgba(8, 13, 26, 0.80);
+  --surface: rgba(17, 27, 49, 0.56);
+  --surface-elevated: rgba(27, 41, 74, 0.48);
+  --surface-subtle: rgba(12, 20, 38, 0.54);
+  --border: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --glass-specular: rgba(255, 255, 255, 0.16);
+  --glass-shadow: rgba(0, 0, 0, 0.48);
+  --orb-1: rgba(59, 130, 246, 0.28);
+  --orb-2: rgba(16, 185, 129, 0.20);
+  --orb-3: rgba(124, 58, 237, 0.24);
+  --primary: #3b82f6;
+  --primary-soft: rgba(59, 130, 246, 0.20);
+  --on-primary: #ffffff;
+  --accent: #10b981;
+  --accent-soft: rgba(16, 185, 129, 0.20);
+  --warning: #f59e0b;
+  --warning-soft: rgba(245, 158, 11, 0.20);
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.20);
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --hero-start: rgba(30, 58, 138, 0.78);
+  --hero-end: rgba(15, 23, 42, 0.72);
+  --notch-shadow: rgba(0, 0, 0, 0.58);
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  color: var(--text-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.gpu-smooth {
+  will-change: transform, opacity;
+  transform: translateZ(0);
+}
+
+/* Glassmorphism Surfaces (optimized blur untuk GPU WebView2) */
+.glass-shell {
+  background: var(--canvas);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 24px 60px var(--glass-shadow);
+}
+
+.glass-panel {
+  background: var(--surface);
+  backdrop-filter: blur(16px) saturate(155%);
+  -webkit-backdrop-filter: blur(16px) saturate(155%);
+  border: 1px solid var(--border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 8px 28px var(--glass-shadow);
+}
+
+.glass-card {
+  background: var(--surface-elevated);
+  backdrop-filter: blur(10px) saturate(145%);
+  -webkit-backdrop-filter: blur(10px) saturate(145%);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+}
+
+.glass-input {
+  background: var(--surface-subtle);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.glass-input:focus {
+  border-color: var(--primary);
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+@keyframes luminous-sweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.notch-luminous-ring {
+  animation: luminous-sweep 2.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notch-luminous-ring {
+    animation: none;
+  }
+}

@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "desktop_island_host.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -28,6 +29,9 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Dynamic Island, System Tray, and smart global shortcut host.
+  std::unique_ptr<DesktopIslandHost> island_host_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

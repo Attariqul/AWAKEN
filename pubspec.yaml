@@ -54,7 +54,7 @@ dependencies:
   cryptography: ^2.7.0
   flutter_secure_storage: ^9.2.4
   qr_flutter: ^4.1.0
-  mobile_scanner: ^6.0.6
+  mobile_scanner: ^7.0.0
   uuid: ^4.5.1
   intl: ^0.20.2
   archive: ^4.0.4

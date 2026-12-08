@@ -1,254 +1,247 @@
 <div align="center">
 
-# AWAKEN
+<br />
 
-**Aplikasi Produktivitas, Alarm Lintas Perangkat, Pencatatan Keuangan, & *Habit Tracker* Berbasis *Offline-First* dengan *Encrypted LAN Sync***
+# ✦ A W A K E N ✦
 
-[![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?logo=flutter&logoColor=white)](https://flutter.dev)
-[![Dart](https://img.shields.io/badge/Dart-3.13%2B-0175C2?logo=dart&logoColor=white)](https://dart.dev)
-[![Database](https://img.shields.io/badge/SQLite-WAL%20Mode-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/wal.html)
-[![Security](https://img.shields.io/badge/LAN%20Sync-AES--256--GCM%20%2B%20HMAC--SHA256-16A34A)](https://en.wikipedia.org/wiki/Authenticated_encryption)
-[![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows-6366F1)](#target-perangkat)
-[![Tests](https://img.shields.io/badge/Tests-27%2F27%20Passing-22C55E)](#pengujian-otomatis)
+### *Offline-First Personal Operations Ecosystem* — Mobile & Glassmorphism Dynamic Notch
 
-*100% lokal tanpa server cloud • State deterministik berbasis event log • Terenkripsi end-to-end di jaringan Wi-Fi bersama*
+**Sinkronisasi P2P Terenkripsi • MacBook Concave Dynamic Notch (Rust) • Keuangan 4 Timeline • Habit & Streak • Alarm Cerdas**
+
+<br />
+
+[![Desktop](https://img.shields.io/badge/Windows%20Desktop-Rust%20%2B%20Tauri%20v2-EA580C?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust)
+[![UI](https://img.shields.io/badge/Notch%20UI-React%2019%20%2B%20Framer%20Motion-0EA5E9?style=for-the-badge&logo=react&logoColor=white)](./desktop-rust/src)
+[![Mobile](https://img.shields.io/badge/Android-Flutter%203.47%2B-02569B?style=for-the-badge&logo=flutter&logoColor=white)](./lib)
+[![Database](https://img.shields.io/badge/SQLite-WAL%20Schema%20v2-0F172A?style=for-the-badge&logo=sqlite&logoColor=white)](./desktop-rust/src-tauri/src/db.rs)
+[![Security](https://img.shields.io/badge/LAN%20Sync-X25519%20%2B%20AES--256--GCM%20%2B%20HMAC-16A34A?style=for-the-badge)](#enkripsi--keamanan-jaringan-threat-model)
+[![Tests](https://img.shields.io/badge/Verified%20Tests-48%20Flutter%20%2B%206%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
+
+<br />
+
+*100% lokal tanpa server cloud • Zero Telemetry • State deterministik • Sync kilat antarperangkat via Wi-Fi lokal*
+
+<br />
 
 </div>
 
 ---
 
-## Ringkasan Sistem
+## ✨ Mengapa AWAKEN?
 
-**AWAKEN** adalah aplikasi produktivitas pribadi (*single-actor*) yang dibangun dengan satu *codebase* **Flutter (Dart)** untuk **Android** dan **Windows Desktop**. Setiap perangkat beroperasi mandiri secara **100% offline** menggunakan basis data **SQLite (WAL mode)**, lalu menyinkronkan data secara *peer-to-peer* ketika kedua perangkat berada di jaringan Wi-Fi/LAN yang sama—tanpa cloud, akun daring, atau ketergantungan internet.
+Sebagian besar aplikasi produktivitas memaksa data pribadi Anda melewati server cloud, lambat saat offline, dan terpisah-pisah antar-aplikasi. **AWAKEN** menyatukan **Keuangan**, **Habit Streak**, **Alarm Cerdas**, dan **Jadwal Mingguan** ke dalam satu ekosistem lokal yang sinkron langsung antara **Smartphone Android** dan **Laptop/PC Windows**:
 
-### Target Perangkat
-- **Node Mobile:** Android / HyperOS (dioptimalkan untuk POCO F6 termasuk diagnostik izin *Exact Alarm*, *Autostart*, & *Battery Saver*).
-- **Node Desktop:** Windows Desktop (responsif dengan `NavigationRail`, *toast* & *audio chime* lokal ringan untuk laptop seperti ASUS TUF Gaming F15).
-
-### 4 Prinsip Desain Inti
-1. ***Local-First & Zero Cloud Dependency*:** Seluruh fitur (keuangan, *habit streak*, alarm, notifikasi, ekspor CSV, *backup* terenkripsi) berjalan penuh di SQLite lokal.
-2. ***Deterministic State*:** Saldo dompet (`initial_balance + mutasi`) dan nilai *streak* dihitung ulang langsung dari catatan peristiwa (`transactions` & `habit_logs`), sehingga aman dari selisih atau duplikasi pasca sinkronisasi.
-3. ***Secure over Untrusted LAN*:** Seluruh pertukaran data di Wi-Fi bersama dilindungi **X25519 ECDH + HKDF-SHA256**, **AES-256-GCM**, **HMAC-SHA256 (*Encrypt-then-MAC*)**, *replay protection*, *nonce cache*, dan *clock skew guard*.
-4. ***HyperOS & Low-Power Friendly*:** Mendukung `SCHEDULE_EXACT_ALARM` + *boot receiver* di Android serta penjadwalan timer tunggal ringan di Windows Desktop.
+| Node Perangkat | Teknologi Inti | Fokus Pengalaman |
+| :--- | :--- | :--- |
+| **Desktop (`desktop-rust/`)** | **Rust + Tauri v2 + React 19 + Tailwind CSS v4 + Framer Motion + Win32 Native** | **MacBook Concave Dynamic Notch** menempel rata di tepi atas layar (`y = 0`), tema **Glassmorphism Terang/Gelap**, navigasi *hover-to-switch*, gelembung sensor **Mic & Kamera**, serta Console penuh. |
+| **Mobile (`lib/`)** | **Flutter (Dart) + Riverpod + SQLite WAL + MobileScanner v7** | Antarmuka *Bento Grid*, diagram keuangan interaktif, pemindai QR kamera Android, dan manajemen izin alarm *HyperOS-ready* (*Exact Alarm*, *Autostart*, *Battery Saver*). |
 
 ---
 
-## Fitur Utama per Modul
+## 🚀 Fitur Unggulan
 
-### 1. Dashboard Terpadu (*Bento UI* & *Design System*)
-- Antarmuka *Bento Grid* responsif berbasis token semantik (`AwakenTokens` / `AwakenTheme`) dengan kontras WCAG AA (`>= 4.5:1`) di mode Gelap & Terang, angka tabular untuk saldo dan jam, serta komponen reusable (`AwakenHeroCard`, `AwakenSurfaceCard`, `AwakenStatusBadge`, `AwakenMetricTile`) terdokumentasi di `design-system/awaken/MASTER.md`.
-- Ringkasan **Total Saldo**, pemasukan, dan pengeluaran bulan berjalan secara deterministik.
-- Kartu **Jadwal Hari Ini** yang menampilkan agenda dari modul Jadwal Mingguan beserta tombol cepat **Import Jadwal Excel**.
-- Daftar **Habit Hari Ini** dengan tombol *check-in* 1-ketuk, bilah progres harian, dan indikator *streak* tertinggi (ikon vektor penuh).
-- Kartu **Alarm Terdekat** dengan sakelar aktif/nonaktif cepat.
-- Indikator status jaringan LAN (*Host Aktif*, *Terhubung*, atau *Mode Offline*) serta tombol *Quick Actions*.
+### 1. MacBook Concave Dynamic Notch & Glassmorphism (`desktop-rust/`)
 
-### 2. Pencatatan Keuangan (*Offline Personal Finance*)
-- **Multi-Dompet:** Dukungan dompet `Tunai` (`cash`), `E-Wallet` (`ewallet`), `Bank` (`bank`), dan `Tabungan` (`savings`) beserta fitur arsip dan *soft-delete*.
-- **Transaksi 3 Tipe (`income`, `expense`, `transfer`):** Seluruh nominal disimpan sebagai **INTEGER Rupiah** untuk mencegah galat pembulatan *floating-point*, lengkap dengan validasi `amount > 0` dan larangan transfer ke dompet yang sama.
-- **Anggaran (*Budgeting*):** Batas pengeluaran mingguan (`weekly`) dan bulanan (`monthly`) per kategori dengan status visual:
-  - **Aman** (`< 75%`)
-  - **Waspada** (`75% – 99%`)
-  - **Melebihi** (`≥ 100%`)
-- **Rincian Kategori & Ekspor CSV:** Ringkasan pengeluaran per kategori dan ekspor transaksi berformat RFC 4180 ke berkas `.csv`.
+Dirancang ulang dari awal di atas **Rust + Tauri v2 + WebView2 Transparan** dengan fisika pegas (*spring physics*) GPU 60+ FPS:
 
-### 3. *Habit & Streak Engine*
-- **3 Pola Jadwal Fleksibel:**
-  - `daily` — kebiasaan harian.
-  - `alternate_day` — pola selang 1 hari (hari jeda dicatat/diperlakukan otomatis sebagai `rest` sehingga **tidak memutus *streak***).
-  - `specific_days` — hari tertentu dalam seminggu (Senin–Minggu).
-- **Kalkulasi *Streak* Deterministik:** Menghitung `current_streak`, `best_streak`, dan total hari selesai langsung dari `habit_logs` (hari ini yang belum dicentang berstatus `pending` tanpa memutus *streak* kemarin).
-- ***Streak Freeze*:** Perlindungan *streak* berstatus `frozen` dengan kuota bergulir per 7 hari (`freeze_quota`).
-- **Lencana & *Heatmap* Konsistensi:** Lencana pencapaian (`3`, `7`, `14`, `30`, `60`, `100` hari) dan kalender *heatmap* **28 hari & 90 hari**.
+- **Menempel Sempurna (`y = 0`, Tanpa Gap):** Posisi jendela presisi di tepi atas monitor dilengkapi **concave SVG shoulder ears** di sisi kiri & kanan sehingga menyatu langsung dengan bezel atas layar.
+- **Tembus Klik Cerdas (Win32 Hit-Testing 16ms):** Area transparan di luar Notch otomatis `click-through` ke jendela kerja Anda di belakangnya; mengarahkan kursor tepat ke kapsul memicu animasi *Peek* tanpa mencuri fokus secara paksa.
+- **4 Status Dinamis Cair:**
+  1. **Compact** — Jam *rolling digits* (`tabular-nums`), titik status live, lencana notifikasi belum dibaca, dan jam jadwal/alarm terdekat.
+  2. **Peek (Hover)** — Tanggal lengkap, jam berdetik, pratinjau agenda terdekat, serta tombol buka Console penuh.
+  3. **Alert Alarm (Auto-Expand)** — Aura garis bercahaya (*luminous border sweep*), visualizer *audio waveform*, aksi **Matikan**, **Tunda**, atau **+ Tandai Habit Selesai**.
+  4. **Expanded Hub (3 Tab Ringkas):**
+     - **Ikhtisar** — Kartu sensor **Mikrofon & Kamera** (+ kontrol 1-klik Mute), saldo dompet, habit hari ini, dan jadwal hari ini.
+     - **Notifikasi** — Umpan aktivitas & pengingat jadwal otomatis **15 menit sebelum mulai** dengan scroll area terikat (*bounded*).
+     - **Mendatang** — Timeline kronologis jadwal berlangsung/berikutnya, hitung mundur alarm aktif beserta habit terkait, serta daftar habit harian yang belum dicentang.
+- **Gelembung Sensor Terpisah (*Detached Privacy Satellites*):**
+  - Saat **Mikrofon** aktif (dipantau via *Windows CapabilityAccessManager* & *WASAPI Active Capture Session*) atau **Kamera** aktif—**termasuk mode preview-only** (dipantau hingga level perangkat keras `DEVPKEY_Device_PowerData == D0`)—pil indikator terpisah otomatis muncul dengan animasi *spring* di **sebelah kanan Notch**.
+  - Klik langsung gelembung **Mic** untuk **Mute / Unmute mikrofon sistem** (`WASAPI IAudioEndpointVolume::SetMute`).
+  - Saat tidak digunakan, gelembung otomatis menghilang menyisakan Notch utama saja.
+- **Glassmorphism Terang/Gelap + Navigasi *Hover-to-Switch*:**
+  - Seluruh Notch & jendela Console *frameless* mengikuti mode Terang, Gelap, atau Sistem.
+  - Mengarahkan kursor ke menu sidebar (*Dasbor*, *Keuangan*, *Habit*, *Alarm & Jadwal*, *Sync LAN*), tab Notch, maupun filter timeline keuangan langsung berpindah secara fluid tanpa perlu klik.
 
-### 4. Alarm Lintas Perangkat, Jadwal Mingguan & Import Excel (`.xlsx` / `.csv`)
-- **CRUD Alarm Lengkap:** Judul, format 24-jam `HH:MM`, aturan pengulangan (`once`, `daily`, `alternate_day`, `specific_days`), durasi *snooze* (`1..60` menit), opsi `sync_dismiss`, dan penautan ke *Habit* (`linked_habit_id`).
-- **Import Jadwal dari Excel (`.xlsx` / `.csv`):**
-  - Parser murni-Dart (`ExcelScheduleImporter`) yang mendukung workbook `.xlsx` multi-sheet maupun `.csv` (pemisah `,` dan `;`).
-  - Deteksi kolom otomatis (Indonesia & Inggris: `Hari`, `Jam Mulai`, `Jam Selesai`, `Judul`/`Mata Kuliah`, `Kategori`, `Ruang/Lokasi`, `Catatan`), pemecahan rentang waktu (`07:30 - 09:10`), konversi angka serial waktu Excel, serta ekspansi multi-hari (`Senin, Rabu`, `Sen-Kam`, `Setiap Hari`).
-  - Pembuatan template `.xlsx` siap pakai (`Simpan Template .xlsx` / `Unduh Template .xlsx`), pratinjau dengan *checkbox*, opsi lewati duplikat, dan pembuatan **alarm otomatis** per jadwal (`Tepat jam`, `-10 mnt`, `-15 mnt`, `-30 mnt`).
-- **Tab Jadwal Mingguan:** Filter harian (`Semua`, `Sen`–`Min`), tambah jadwal manual, pembuatan alarm 1-klik per item jadwal, serta sinkronisasi antarperangkat via LAN (`schedule_items`).
-- **Tautan Alarm → Habit:** Notifikasi/dialog alarm berbunyi menyediakan aksi langsung **Matikan**, **Snooze**, dan **Tandai Habit Selesai**.
-- ***Profil Senyap Kuliah* (*Quiet Hours*):** Opsi penundaan pemicuan terjadwal di hari & jam kuliah aktif (default Senin–Kamis).
-- **Cek Kesehatan Alarm HyperOS (`/alarms/diagnostics`):** Memeriksa izin *Exact Alarm*, *Notifikasi*, dan *Battery Optimization* di Android serta menampilkan panduan konfigurasi *Autostart*, *No Restrictions*, dan *Lock in Recents* untuk POCO F6.
-- ***Cross-Device Sync Dismiss*:** Mematikan alarm di satu perangkat otomatis mengirim sinyal `alarm_dismissed` terenkripsi melalui WebSocket LAN ke perangkat pasangan.
+#### Pintasan Keyboard Cerdas (*Smart Global Hotkey Guard*)
 
-### 5. *Encrypted LAN Sync Engine* & *Backup*
-- **Pairing QR Code & PIN 6 Digit:** Jendela *pairing* hanya terbuka **60 detik**, membentuk *shared secret* 256-bit via **X25519 ECDH + HKDF-SHA256** (PIN tidak pernah dikirim dalam *plaintext*), dan otomatis terkunci setelah **3× percobaan gagal**.
-- **Discovery Otomatis + Fallback Manual:** Penemuan perangkat via UDP Broadcast (port `54322`) & mDNS (`_awaken._tcp`), dilengkapi input **IP Manual + PIN 6 Digit** sebagai antisipasi Wi-Fi dengan *AP/Client Isolation*.
-- **Delta Sync Dua Arah (LWW):** Hanya mengirim dan menarik baris yang berubah (`updated_at > last_sync_at`) dalam 1 transaksi SQLite atomik, mendukung *tombstone deletion* (`deleted_at`), *tie-breaker* leksikografis `updated_by_device`, serta resolusi tabrakan unik `habit_logs(habit_id, log_date)` saat *split-brain*.
-- **Real-Time WebSocket & Audit Log:** Kanal `/api/v1/ws` untuk pembaruan data seketika dan *sync dismiss* alarm, plus pencatatan riwayat ke `sync_logs`.
-- **Ekspor/Impor *Backup* Terenkripsi:** Pencadangan JSON terenkripsi kata sandi (PBKDF2-HMAC-SHA256 + AES-256-GCM + HMAC-SHA256).
+> [!NOTE]
+> Seluruh pintasan global AWAKEN **dinonaktifkan otomatis** ketika Anda menjalankan aplikasi/game **Fullscreen** (`SHQueryUserNotificationState` / ukuran jendela penuh) maupun ketika sedang bekerja di **Microsoft Office / LibreOffice / WPS** (`winword.exe`, `excel.exe`, `powerpnt.exe`, dll.), sehingga tidak pernah mengganggu pekerjaan atau permainan Anda.
+
+| Pintasan | Aksi |
+| :--- | :--- |
+| `Ctrl` + `+` *(utama / Numpad)* | Mematikan alarm yang sedang berbunyi seketika |
+| `Ctrl` + `Alt` + `I` | Buka / tutup panel Dynamic Notch |
+| `Ctrl` + `Alt` + `W` | Beralih Mode **Dynamic Notch ↔ Jendela Penuh** |
+| `Ctrl` + `Alt` + `N` | Buka tab **Notifikasi** pada Dynamic Notch |
+| `Ctrl` + `Alt` + `S` | Jalankan **Sync LAN Sekarang** di latar belakang |
+| `Ctrl` + `Alt` + `Z` | Tunda (*Snooze*) alarm yang sedang berbunyi |
 
 ---
 
-## Arsitektur & Protokol Sinkronisasi LAN
+### 2. Visualisasi Keuangan 4 Timeline & Manajemen Anggaran
 
-### Alur Sinkronisasi Terenkripsi
+Tersedia konsisten baik di **Android** maupun **Windows Desktop (Recharts)**:
+- **4 Timeline Interaktif:** **Harian** • **Mingguan** • **Bulanan** • **Tahunan**, lengkap dengan navigasi geser periode (`<` / `Kini` / `>`).
+- **Diagram Arus Kas & Kategori:** Grafik batang **Pemasukan vs Pengeluaran** + **Donut Distribusi Pengeluaran** per kategori.
+- **Akuntansi Integer Rupiah:** Seluruh transaksi (`income`, `expense`, `transfer`) dan saldo multi-dompet (`Tunai`, `Bank`, `E-Wallet`, `Tabungan`) dihitung menggunakan integer penuh bebas *floating-point drift*.
+- **Budgeting & Ekspor CSV:** Pemantauan batas mingguan/bulanan dengan status kesehatan (**Aman** `<75%`, **Waspada** `75–99%`, **Melebihi** `≥100%`) dan ekspor transaksi berformat RFC 4180 ke `.csv`.
+
+---
+
+### 3. Habit & Streak Engine Deterministik
+
+- Mendukung **3 pola jadwal fleksibel**: `daily` (harian), `alternate_day` (selang-seling; hari jeda diperlakukan `rest` tanpa memutus *streak*), dan `specific_days` (hari tertentu).
+- **Streak Freeze** (`frozen`) dengan kuota bulanan/mingguan agar konsistensi tetap terjaga saat kondisi darurat.
+- **Heatmap Konsistensi & Lencana:** Rekap tingkat keberhasilan 30 hari, *best streak*, serta integrasi langsung ke pengingat alarm (`linked_habit_id`).
+
+---
+
+### 4. Alarm Lintas Perangkat, Pengingat 15 Menit, & Import Excel
+
+- **Alarm Desktop (`rodio` Synth) & Mobile (`Exact Alarm`):** Aturan pengulangan (`daily`, `weekdays`, `weekends`, `custom`, `once`), durasi snooze terkonfigurasi, dan **Cross-Device Sync Dismiss** via WebSocket terenkripsi.
+- **Impor Jadwal `.xlsx` / `.xls` / `.csv`:** Didukung oleh `calamine` di Rust Desktop dan parser murni-Dart di Android (mendukung KRS multi-sheet maupun matriks jadwal mingguan), otomatis mengaktifkan pengingat **15 menit sebelum jadwal dimulai**.
+- **Jam Hening (*Quiet Hours*):** Membisukan pemicuan alarm secara otomatis di rentang jam dan hari kuliah/kerja tertentu.
+
+---
+
+### 5. Encrypted LAN Sync & Offline Split-Brain Convergence
 
 ```mermaid
 sequenceDiagram
-    participant C as "Sync Client (Android / POCO F6)"
-    participant H as "Sync Host (Windows / TUF F15)"
+    autonumber
+    participant M as Mobile Node (Android)
+    participant D as Desktop Node (Windows · Rust/Axum)
 
-    C->>H: "1. Discovery (UDP 54322 / mDNS / IP Manual)"
-    C->>H: "2. GET /api/v1/health"
-    H-->>C: "200 OK {device_id, server_utc}"
-    Note over C,H: "Clock Skew Guard: tolak jika selisih jam > 30 detik"
-    C->>C: "Ambil delta lokal + Enkripsi AES-256-GCM + HMAC-SHA256"
-    C->>H: "3. POST /api/v1/sync {nonce, ts, iv, ciphertext, tag, hmac}"
-    H->>H: "Verifikasi HMAC, Nonce (120 dtk), & Timestamp (±60 dtk)"
-    H->>H: "Dekripsi & Merge LWW atomik dalam 1 transaksi SQLite"
-    H-->>C: "4. 200 OK {server_changes, new_sync_watermark} (terenkripsi)"
-    C->>C: "Dekripsi, Merge LWW, hitung ulang saldo & streak"
-    C-->>H: "5. WebSocket /api/v1/ws (Live data_updated & alarm_dismissed)"
+    D-->>M: 1. UDP Broadcast Discovery (54322) + QR Payload (Wi-Fi Priority IP)
+    M->>D: 2. GET /api/v1/pair/challenge (Ephem X25519 Public Key Host)
+    M->>M: Derive 256-bit Secret via X25519 + HKDF-SHA256("awaken-pair-v1:PIN")
+    M->>D: 3. POST /api/v1/pair {client_pub, HMAC_pair_proof}
+    D->>D: Verifikasi PIN (lockout 3x gagal) & Simpan Secret (Credential Manager + Fallback D:)
+    D-->>M: 200 OK {host_proof} (Mutual Authentication)
+    M->>D: 4. POST /api/v1/sync (Encrypted Envelope AES-256-GCM + HMAC-SHA256)
+    D->>D: Validasi Replay (±60s, Nonce 120s), Clock Skew (≤30s), & Merge LWW Atomik
+    D-->>M: 200 OK {delta_server, watermark} (terenkripsi)
+    M<<-->>D: 5. WebSocket /api/v1/ws (Live data_updated & alarm_dismissed)
 ```
 
-### Spesifikasi Endpoint Lokal (Default Port `54321`)
+#### Enkripsi & Keamanan Jaringan (*Threat Model*)
 
-| Endpoint | Metode | Autentikasi | Fungsi |
-| :--- | :--- | :--- | :--- |
-| `/api/v1/health` | `GET` | Publik (LAN) | Mengembalikan `app`, `protocol_version`, `device_id`, `device_name`, `platform`, dan `server_utc`. |
-| `/api/v1/pair/challenge` | `GET` | Jendela Pairing 60 dtk | Mengembalikan kunci publik ephemeral X25519 Host saat mode pairing aktif. |
-| `/api/v1/pair` | `POST` | X25519 + PIN 6 Digit | Pertukaran kunci ECDH + verifikasi `pair_proof` berbasis HMAC (terkunci otomatis setelah 3× gagal). |
-| `/api/v1/sync` | `POST` | HMAC-SHA256 + AES-256-GCM | Pertukaran *delta* dua arah untuk `wallets`, `transactions`, `budgets`, `habits`, `habit_logs`, dan `alarms`. |
-| `/api/v1/ws` | `GET` (WS) | Token HMAC Sesi | Kanal *real-time* terenkripsi untuk `data_updated` dan `alarm_dismissed`. |
-
-### Keamanan Jaringan (*Threat Model*)
-
-| Ancaman | Mitigasi Implementasi |
+| Lapisan Perlindungan | Implementasi di AWAKEN |
 | :--- | :--- |
-| ***Packet Sniffing*** di Wi-Fi bersama | Body `/api/v1/sync` & frame WebSocket dienkripsi **AES-256-GCM** dengan subkunci turunan **HKDF-SHA256**. |
-| **Akses Tidak Sah** ke port `54321` | Setiap permintaan wajib lolos verifikasi *constant-time* **HMAC-SHA256** atas `(method\|path\|ts\|nonce\|iv\|ciphertext\|tag)`. |
-| ***Replay Attack*** | `ts` dibatasi **±60 detik** dan setiap `nonce` disimpan di *in-memory cache* berumur **120 detik** (sekali pakai). |
-| ***Brute-Force* PIN Pairing** | `/api/v1/pair` hanya aktif **60 detik** atas izin Host dan terkunci permanen untuk sesi tersebut setelah **3× gagal**. |
-| **Selisih Jam Perangkat** | *Clock Skew Guard* membatalkan *sync* bila selisih waktu sistem antarperangkat melebihi **30 detik**. |
-| **SQL Injection & Konflik Data** | Seluruh kueri memakai *parameterized binding* (`?`) dan *merge* dijalankan dalam 1 transaksi atomik. |
+| **Pertukaran Kunci** | **X25519 ECDH** + **HKDF-SHA256** dengan garam PIN 6-digit (PIN tidak pernah dikirim *plaintext*), sesi pairing hanya terbuka **60 detik** & terkunci setelah **3× salah**. |
+| **Kerahasiaan & Integritas** | Seluruh *body* `/api/v1/sync` dan frame `/api/v1/ws` dienkripsi **AES-256-GCM** + diverifikasi *constant-time* **HMAC-SHA256** (*Encrypt-then-MAC*). |
+| **Anti-Replay & Waktu** | Nonce unik cache **120 detik**, jendela timestamp **±60 detik**, serta **Clock Skew Guard ≤30 detik**. |
+| **Penyimpanan Secret** | **Android Keystore** (`flutter_secure_storage`) di Mobile; **Windows Credential Manager** (`keyring windows-native`) dengan *dual-write* cadangan terlokalisasi di Windows Desktop. |
+| **Backup Portabel** | Ekspor & pulihkan penuh seluruh tabel melalui **JSON Terenkripsi (PBKDF2-HMAC-SHA256 + AES-256-GCM)**. |
 
 ---
 
-## Skema Basis Data & Evolusi Modular
-
-### SQLite WAL (Schema v2: 10 Tabel + 10 Indeks)
-Database diinisialisasi oleh `AppDatabase` (`lib/core/database/app_database.dart`) dengan `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, dan `PRAGMA synchronous = NORMAL`:
-- **Lokal (tidak disinkronkan):** `app_meta`, `paired_devices`, `sync_logs` *(shared secret disimpan terpisah di OS Keystore / Windows Credential Manager melalui `SecretStore`)*.
-- **Tersinkronisasi via LAN:** `wallets`, `transactions`, `budgets`, `habits`, `habit_logs` *(dengan indeks unik parsial `uq_habit_log_active`)*, `alarms`, dan `schedule_items`.
-
-### Jalur Evolusi v2.0 (Rust FFI Ready)
-Lapisan kriptografi (`CryptoProvider`) dan transport sinkronisasi (`SyncTransport`) dipisahkan di balik antarmuka abstrak, sehingga modul kripto/jaringan Dart dapat digantikan implementasi Rust via `flutter_rust_bridge` di masa mendatang tanpa mengubah UI maupun skema SQLite.
-
----
-
-## Struktur Proyek
+## 🗂️ Struktur Repositori
 
 ```text
 AWAKEN/
-├── android/
-│   └── app/src/main/AndroidManifest.xml
-├── design-system/
-│   └── awaken/
-│       └── MASTER.md
-├── lib/
-│   ├── main.dart
-│   ├── app.dart
-│   ├── core/
-│   │   ├── constants/app_constants.dart
-│   │   ├── crypto/
-│   │   │   ├── crypto_provider.dart
-│   │   │   ├── aes_hmac_crypto.dart
-│   │   │   └── secret_store.dart
-│   │   ├── database/
-│   │   │   ├── app_database.dart
-│   │   │   └── sync_record_mixin.dart
-│   │   ├── providers/app_providers.dart
-│   │   ├── theme/
-│   │   │   └── awaken_theme.dart
-│   │   ├── utils/
-│   │   │   ├── currency_formatter.dart
-│   │   │   └── date_time_utils.dart
-│   │   └── widgets/
-│   │       └── awaken_ui.dart
-│   ├── data/
-│   │   ├── models/        # 9 model (Wallet, Transaction, Budget, Habit, HabitLog, Alarm, ScheduleItem, PairedDevice, SyncLog)
-│   │   └── repositories/  # FinanceRepository, HabitRepository, AlarmRepository, ScheduleRepository, SyncRepository
-│   ├── domain/services/
-│   │   ├── finance_calculator.dart
-│   │   ├── streak_engine.dart
-│   │   ├── alarm_scheduler.dart
-│   │   └── excel_schedule_importer.dart
-│   ├── features/
-│   │   ├── dashboard/dashboard_screen.dart
-│   │   ├── finance/finance_screen.dart
-│   │   ├── habits/habits_screen.dart
-│   │   ├── alarms/
-│   │   │   ├── alarms_screen.dart
-│   │   │   ├── excel_import_dialog.dart
-│   │   │   └── hyperos_diagnostics_screen.dart
-│   │   └── sync/sync_screen.dart
-│   └── sync/
-│       ├── sync_transport.dart
-│       ├── lww_merger.dart
-│       ├── lan_sync_server.dart
-│       ├── lan_sync_client.dart
-│       └── lan_discovery.dart
-└── test/
-    ├── aes_hmac_crypto_test.dart
-    ├── excel_schedule_importer_test.dart
-    ├── finance_calculator_test.dart
-    ├── streak_engine_test.dart
-    ├── lww_merger_test.dart
-    ├── lan_sync_integration_test.dart
-    └── widget_smoke_test.dart
+├── desktop-rust/                     # 🦀 Aplikasi Desktop Windows (Rust + Tauri v2 + React)
+│   ├── src/
+│   │   ├── App.tsx                   # State root, listener shortcut/privacy/tray & koreografi transisi
+│   │   ├── api.ts & types.ts         # Wrapper IPC Tauri & definisi tipe sinkron
+│   │   ├── index.css                 # Sistem desain Glassmorphism (Terang & Gelap)
+│   │   ├── components/
+│   │   │   ├── DynamicNotch.tsx      # MacBook Concave Notch, Gelembung Mic/Kamera & 3-Tab Hub
+│   │   │   ├── FullConsole.tsx       # Console Glassmorphism frameless & navigasi hover
+│   │   │   └── ErrorBoundary.tsx     # Isolasi error panel UI
+│   │   └── pages/                    # DashboardPage, FinancePage, HabitsPage, AlarmsPage, SyncPage
+│   └── src-tauri/
+│       ├── tauri.conf.json           # Konfigurasi jendela transparan 620×400 alwaysOnTop
+│       └── src/
+│           ├── lib.rs                # IPC Tauri, System Tray & inisialisasi thread latar
+│           ├── win32_notch.rs        # Penempatan y=0 atomik, click-through 16ms, hook Ctrl++ & guard
+│           ├── media_privacy.rs      # Monitor Registry + Hardware Kamera (D0) + WASAPI Mic/Mute
+│           ├── db.rs & models.rs     # SQLite Schema v2 (WAL) & atomic LWW merge
+│           ├── finance.rs            # Kalkulator Rupiah & agregator 4 timeline
+│           ├── streak.rs             # Evaluasi habit streak & freeze
+│           ├── alarm.rs              # Mesin alarm, sintesis audio rodio & pengingat jadwal 15 mnt
+│           ├── schedule_import.rs    # Impor Excel (.xlsx/.xls) & CSV via calamine
+│           ├── crypto.rs & sync.rs   # Server LAN Axum (54321), UDP (54322), WS & enkripsi
+│           └── tests.rs              # Suite pengujian unit Rust (6 test)
+├── lib/                              # 📱 Aplikasi Mobile (Flutter / Dart)
+│   ├── core/                         # Konstanta protokol, AES+HMAC crypto, SecretStore, SQLite & tema
+│   ├── data/                         # Model & repository offline-first
+│   ├── domain/services/              # Kalkulator keuangan 4 timeline, streak, alarm & importer
+│   ├── features/                     # Dashboard, Finance Charts, Habits, Alarms/HyperOS & Sync/QR Scanner
+│   └── sync/                         # Server & klien LAN sync, LWW merger & discovery
+├── android/                          # Konfigurasi Gradle, ProGuard R8 & AndroidManifest
+├── design-system/awaken/MASTER.md    # Token & panduan desain sistem AWAKEN
+└── test/                             # Suite pengujian unit, integrasi split-brain & widget Flutter
 ```
 
 ---
 
-## Panduan Menjalankan & Build
+## 🛠️ Panduan Build & Pengembangan
 
-### Prasyarat
-- **Flutter SDK** `3.47.4+` / **Dart** `3.13.3+`
-- Untuk build **Android APK**: Android SDK & platform-tools (`adb`)
-- Untuk build **Windows Desktop**: Visual Studio dengan workload *Desktop development with C++* dan **Developer Mode** aktif di Windows (`start ms-settings:developers`)
+### 1. AWAKEN Windows Desktop (`desktop-rust/`)
 
-### 1. Ambil Dependensi & Analisis Statis
+**Prasyarat:**
+- [Rust Toolchain](https://www.rust-lang.org/tools/install) (`rustc` & `cargo`) + MSVC Build Tools (`Desktop development with C++`)
+- [Node.js 20+](https://nodejs.org/) & npm
+- Microsoft Edge WebView2 Runtime (bawaan Windows 10/11)
+
+```powershell
+cd desktop-rust
+
+# 1. Pasang dependensi frontend
+npm install
+
+# 2. Jalankan unit test backend Rust (database, LWW merge, 4 timeline, kripto, secret store, privacy)
+cd src-tauri
+cargo test --lib
+cd ..
+
+# 3. Verifikasi TypeScript + Vite & build binary rilis Windows (.exe)
+npm run build
+npx tauri build --no-bundle
+```
+> Binary rilis dihasilkan di `desktop-rust/src-tauri/target/release/awaken-desktop.exe`.
+
+---
+
+### 2. AWAKEN Android (`lib/`)
+
+**Prasyarat:**
+- [Flutter SDK 3.47+](https://flutter.dev) / Dart `3.13+`
+- Android SDK (`adb` & platform tools)
+
 ```bash
+# 1. Unduh dependensi & analisis statis
 flutter pub get
 flutter analyze --no-pub
-```
 
-### 2. Jalankan Pengujian Otomatis
-```bash
+# 2. Jalankan seluruh suite pengujian Flutter
 flutter test --no-pub
-```
 
-### 3. Build Target Produksi
-```bash
-# Android APK (POCO F6)
+# 3. Build APK Rilis Android
 flutter build apk --release
-
-# Windows Desktop (ASUS TUF Gaming F15)
-flutter build windows --release
 ```
 
-### Checklist Pengaturan HyperOS (POCO F6)
-Agar alarm tepat waktu meski layar terkunci atau setelah ponsel *restart*, buka menu **Alarm → Cek Kesehatan Alarm** di aplikasi dan pastikan:
-1. Izin **Exact Alarm** (`SCHEDULE_EXACT_ALARM`) dan **Notifikasi** aktif.
-2. **Autostart** aktif pada *App Info → AWAKEN*.
-3. **Battery Saver** disetel ke **No restrictions** (*Tanpa pembatasan*).
-4. Kunci kartu aplikasi AWAKEN di menu *Recents*.
+#### Checklist Alarm Andal di Android / HyperOS (Xiaomi / POCO)
+Buka menu **Alarm → Cek Kesehatan Alarm** di dalam aplikasi Android dan pastikan:
+1. Izin **Exact Alarm** (`SCHEDULE_EXACT_ALARM`), **Kamera** (untuk scan QR pairing), dan **Notifikasi** aktif.
+2. Aktifkan **Autostart** pada *App Info → AWAKEN*.
+3. Setel **Battery Saver** ke **No restrictions** (*Tanpa pembatasan*) serta kunci aplikasi AWAKEN pada *Recents*.
 
 ---
 
-## Pengujian Otomatis
+## ✅ Pengujian Otomatis
 
-Seluruh **27 pengujian** di 7 berkas *test suite* tervalidasi lulus (`flutter analyze --no-pub` bersih tanpa isu):
+| Ekosistem | Perintah Uji | Hasil Terverifikasi | Cakupan |
+| :--- | :--- | :--- | :--- |
+| **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **6 / 6 Lulus** | Skema SQLite v2 & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret & padding token WS, serta parser nama aplikasi mic/kamera & sensor Windows. |
+| **Frontend UI** | `npm run build` *(`tsc --noEmit && vite build`)* | **Lulus (Exit 0)** | Verifikasi ketat TypeScript & bundling React + Framer Motion + Recharts. |
+| **Flutter Mobile** | `flutter test --no-pub` | **Lulus** | Kriptografi X25519/AES-GCM, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, widget smoke test, & *Dynamic Island controller/widget tests*. |
 
-| Suite Tes | Cakupan Verifikasi |
-| :--- | :--- |
-| `aes_hmac_crypto_test.dart` | Derivasi kunci X25519 + PIN HKDF, *round-trip* AES-256-GCM + HMAC-SHA256, penolakan *tampering*, token WebSocket. |
-| `excel_schedule_importer_test.dart` | *Round-trip* template `.xlsx`, deteksi header ID/EN, pemecahan rentang jam & serial Excel, ekspansi multi-hari, CSV `;`, dan sinkronisasi `schedule_items` via `LwwMerger`. |
-| `finance_calculator_test.dart` | Saldo multi-dompet (`income`/`expense`/`transfer`), pengabaian *soft-delete*, status anggaran `<75%`/`75–99%`/`≥100%`, ekspor CSV. |
-| `streak_engine_test.dart` | `daily`, `alternate_day` (`rest` menjaga *streak*), `specific_days`, kuota *Streak Freeze*, lencana, *heatmap* 28/90 hari. |
-| `lww_merger_test.dart` | *Merge* LWW atomik SQLite, *tie-breaker* `updated_by_device`, *tombstone*, resolusi tabrakan `uq_habit_log_active`. |
-| `lan_sync_integration_test.dart` | Simulasi **Offline Split-Brain** 2 DB + server & klien LAN nyata: *lockout* 3× PIN salah, konvergensi data, *replay/clock skew*, WebSocket `alarm_dismissed`. |
-| `widget_smoke_test.dart` | Rendering penuh `AwakenApp` pada 5 tab utama, rute diagnostik HyperOS, alur dompet/*habit*/alarm, serta uji responsif tab Jadwal & dialog Import Excel di desktop (`1280×800`) dan mobile (`390×844`). |
+---
+
+<div align="center">
+
+Dibangun dengan **Rust**, **Tauri**, **React**, & **Flutter** untuk produktivitas pribadi yang cepat, privat, dan sepenuhnya berada dalam kendali Anda.
+
+</div>

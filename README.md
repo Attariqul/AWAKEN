@@ -4,9 +4,9 @@
 
 # ✦ A W A K E N ✦
 
-### *Offline-First Personal Operations Ecosystem* — Mobile & Glassmorphism Dynamic Notch
+### *Offline-First Personal Operations Ecosystem* — Mobile & Glassmorphism Smart Notch
 
-**Sinkronisasi P2P Terenkripsi • MacBook Concave Dynamic Notch (Rust) • Keuangan 4 Timeline • Habit & Streak • Alarm Cerdas**
+**Sinkronisasi P2P Terenkripsi • Smart Notch (Rust) • Keuangan 4 Timeline • Habit & Streak • Alarm Cerdas**
 
 <br />
 
@@ -33,18 +33,18 @@ Sebagian besar aplikasi produktivitas memaksa data pribadi Anda melewati server 
 
 | Node Perangkat | Teknologi Inti | Fokus Pengalaman |
 | :--- | :--- | :--- |
-| **Desktop (`desktop-rust/`)** | **Rust + Tauri v2 + React 19 + Tailwind CSS v4 + Framer Motion + Win32 Native** | **MacBook Concave Dynamic Notch** menempel rata di tepi atas layar (`y = 0`), tema **Glassmorphism Terang/Gelap**, navigasi *hover-to-switch*, gelembung sensor **Mic & Kamera**, serta Console penuh. |
+| **Desktop (`desktop-rust/`)** | **Rust + Tauri v2 + React 19 + Tailwind CSS v4 + Framer Motion + Win32 Native** | **Smart Notch** menempel rata di tepi atas layar (`y = 0`), tema **Glassmorphism Terang/Gelap**, navigasi *hover-to-switch*, gelembung sensor **Mic & Kamera**, serta Console penuh. |
 | **Mobile (`lib/`)** | **Flutter (Dart) + Riverpod + SQLite WAL + MobileScanner v7** | Antarmuka *Bento Grid*, diagram keuangan interaktif, pemindai QR kamera Android, dan manajemen izin alarm *HyperOS-ready* (*Exact Alarm*, *Autostart*, *Battery Saver*). |
 
 ---
 
 ## 🚀 Fitur Unggulan
 
-### 1. MacBook Concave Dynamic Notch & Glassmorphism (`desktop-rust/`)
+### 1. Smart Notch & Glassmorphism (`desktop-rust/`)
 
 Dirancang ulang dari awal di atas **Rust + Tauri v2 + WebView2 Transparan** dengan fisika pegas (*spring physics*) GPU 60+ FPS:
 
-- **Menempel Sempurna (`y = 0`, Tanpa Gap):** Posisi jendela presisi di tepi atas monitor dilengkapi **concave SVG shoulder ears** di sisi kiri & kanan sehingga menyatu langsung dengan bezel atas layar.
+- **Menempel Sempurna (`y = 0`, Tanpa Gap):** Posisi jendela presisi di tepi atas monitor dilengkapi **kurva cekung (*shoulder ears*)** di sisi kiri & kanan sehingga menyatu langsung dengan bezel atas layar.
 - **Tembus Klik Cerdas (Win32 Hit-Testing 16ms):** Area transparan di luar Notch otomatis `click-through` ke jendela kerja Anda di belakangnya; mengarahkan kursor tepat ke kapsul memicu animasi *Peek* tanpa mencuri fokus secara paksa.
 - **4 Status Dinamis Cair:**
   1. **Compact** — Jam *rolling digits* (`tabular-nums`), titik status live, lencana notifikasi belum dibaca, dan jam jadwal/alarm terdekat.
@@ -70,9 +70,9 @@ Dirancang ulang dari awal di atas **Rust + Tauri v2 + WebView2 Transparan** deng
 | Pintasan | Aksi |
 | :--- | :--- |
 | `Ctrl` + `+` *(utama / Numpad)* | Mematikan alarm yang sedang berbunyi seketika |
-| `Ctrl` + `Alt` + `I` | Buka / tutup panel Dynamic Notch |
-| `Ctrl` + `Alt` + `W` | Beralih Mode **Dynamic Notch ↔ Jendela Penuh** |
-| `Ctrl` + `Alt` + `N` | Buka tab **Notifikasi** pada Dynamic Notch |
+| `Ctrl` + `Alt` + `I` | Buka / tutup panel Smart Notch |
+| `Ctrl` + `Alt` + `W` | Beralih Mode **Smart Notch ↔ Jendela Penuh** |
+| `Ctrl` + `Alt` + `N` | Buka tab **Notifikasi** pada Smart Notch |
 | `Ctrl` + `Alt` + `S` | Jalankan **Sync LAN Sekarang** di latar belakang |
 | `Ctrl` + `Alt` + `Z` | Tunda (*Snooze*) alarm yang sedang berbunyi |
 
@@ -146,7 +146,7 @@ AWAKEN/
 │   │   ├── api.ts & types.ts         # Wrapper IPC Tauri & definisi tipe sinkron
 │   │   ├── index.css                 # Sistem desain Glassmorphism (Terang & Gelap)
 │   │   ├── components/
-│   │   │   ├── DynamicNotch.tsx      # MacBook Concave Notch, Gelembung Mic/Kamera & 3-Tab Hub
+│   │   │   ├── DynamicNotch.tsx      # Smart Notch, Gelembung Mic/Kamera & 3-Tab Hub
 │   │   │   ├── FullConsole.tsx       # Console Glassmorphism frameless & navigasi hover
 │   │   │   └── ErrorBoundary.tsx     # Isolasi error panel UI
 │   │   └── pages/                    # DashboardPage, FinancePage, HabitsPage, AlarmsPage, SyncPage
@@ -236,7 +236,7 @@ Buka menu **Alarm → Cek Kesehatan Alarm** di dalam aplikasi Android dan pastik
 | :--- | :--- | :--- | :--- |
 | **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **6 / 6 Lulus** | Skema SQLite v2 & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret & padding token WS, serta parser nama aplikasi mic/kamera & sensor Windows. |
 | **Frontend UI** | `npm run build` *(`tsc --noEmit && vite build`)* | **Lulus (Exit 0)** | Verifikasi ketat TypeScript & bundling React + Framer Motion + Recharts. |
-| **Flutter Mobile** | `flutter test --no-pub` | **Lulus** | Kriptografi X25519/AES-GCM, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, widget smoke test, & *Dynamic Island controller/widget tests*. |
+| **Flutter Mobile** | `flutter test --no-pub` | **Lulus** | Kriptografi X25519/AES-GCM, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, widget smoke test, & *Smart Notch controller/widget tests*. |
 
 ---
 

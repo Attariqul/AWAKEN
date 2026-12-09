@@ -14,9 +14,9 @@
 [![Desktop](https://img.shields.io/badge/Windows%20Desktop-Rust%20%2B%20Tauri%20v2-EA580C?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust)
 [![UI](https://img.shields.io/badge/Notch%20UI-React%2019%20%2B%20Framer%20Motion-0EA5E9?style=for-the-badge&logo=react&logoColor=white)](./desktop-rust/src)
 [![Mobile](https://img.shields.io/badge/Android-Flutter%203.47%2B-02569B?style=for-the-badge&logo=flutter&logoColor=white)](./lib)
-[![Database](https://img.shields.io/badge/SQLite-WAL%20Schema%20v2-0F172A?style=for-the-badge&logo=sqlite&logoColor=white)](./desktop-rust/src-tauri/src/db.rs)
+[![Database](https://img.shields.io/badge/SQLite-WAL%20Schema%20v3-0F172A?style=for-the-badge&logo=sqlite&logoColor=white)](./lib/core/database/app_database.dart)
 [![Security](https://img.shields.io/badge/LAN%20Sync-X25519%20%2B%20AES--256--GCM%20%2B%20HMAC-16A34A?style=for-the-badge)](#enkripsi--keamanan-jaringan-threat-model)
-[![Tests](https://img.shields.io/badge/Verified%20Tests-48%20Flutter%20%2B%2011%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
+[![Tests](https://img.shields.io/badge/Verified%20Tests-51%20Flutter%20%2B%2011%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
 
 <br />
 
@@ -35,7 +35,7 @@ Sebagian besar aplikasi produktivitas memaksa data pribadi Anda melewati server 
 | Node Perangkat | Teknologi Inti | Fokus Pengalaman |
 | :--- | :--- | :--- |
 | **Desktop (`desktop-rust/`)** | **Rust + Tauri v2 + React 19 + Tailwind CSS v4 + Framer Motion + Win32 Native** | **Smart Notch** menempel rata di tepi atas layar (`y = 0`), indikator AI aktif glow & sisa kuota di tengah Notch, Filter Notifikasi per-app (Sparse MSIX), tema **Glassmorphism Terang/Gelap**, gelembung sensor **Mic & Kamera**, serta Console penuh. |
-| **Mobile (`lib/`)** | **Flutter (Dart) + Riverpod + SQLite WAL + MobileScanner v7** | Antarmuka *Bento Grid*, diagram keuangan interaktif, pemindai QR kamera Android, dan manajemen izin alarm *HyperOS-ready* (*Exact Alarm*, *Autostart*, *Battery Saver*). |
+| **Mobile (`lib/`)** | **Flutter (Dart) + Riverpod + SQLite WAL + MobileScanner v7** | Antarmuka *Bento Grid* (tanpa Smart Notch di Android), AI Token & Kuota Tracker (6 provider), diagram keuangan interaktif, pemindai QR kamera Android, dan manajemen izin alarm *HyperOS-ready* (*Exact Alarm*, *Autostart*, *Battery Saver*). |
 
 ---
 
@@ -82,10 +82,10 @@ Dirancang ulang dari awal di atas **Rust + Tauri v2 + WebView2 Transparan** deng
 
 ### 2. Online Hybrid AI Token & Kuota Tracking (`v3.x.x`)
 
-Pantau sisa kredit USD, pengeluaran bulanan, dan batas rate-limit token AI langsung dari Console Penuh (**AI Token**) maupun bagian tengah **Compact Dynamic Notch** (`v3.0.1`):
-- **6 Provider AI Terintegrasi (`ai_tokens.rs`):** **OpenRouter** (`/credits` & `/auth/key`), **DeepSeek** (`/user/balance`), **OpenAI Admin** (`/organization/costs` & `/organization/usage/completions`, memerlukan `sk-admin-...`), **Anthropic Admin** (`/organizations/cost_report` & `/organizations/usage_report/messages`, memerlukan `sk-ant-admin...`), **Groq** (header `x-ratelimit-*` tanpa membakar token), serta **Gemini API** (validasi key + rate limit / kuota target).
-- **Keamanan Kunci Lokal (`Credential Vault`):** Seluruh API Key disimpan hanya di **Windows Credential Manager** (`keyring` dengan fallback `.secrets.json` di Drive `D:`), ditampilkan termasking di UI (`sk-o••••3210`), dan **dikecualikan** dari `SYNC_TABLES` LAN Sync.
-- **Grafik Riwayat & Peringatan Notch:** Menyimpan hingga 90 snapshot lokal di SQLite (`ai_provider_accounts` & `ai_usage_snapshots`) lengkap dengan grafik tren **Recharts**, peringatan kuota menipis otomatis 1×/hari di Dynamic Notch, serta ikon provider glowing di tengah Compact Notch.
+Pantau sisa kredit USD, pengeluaran bulanan, dan batas rate-limit token AI langsung dari Console Penuh Desktop (**AI Token**), bagian tengah **Compact Dynamic Notch** (`v3.0.1`), serta **AWAKEN Android** (`AiTokensScreen`, tanpa Smart Notch di Android):
+- **6 Provider AI Terintegrasi (`ai_tokens.rs` Desktop & `ai_token_service.dart` Android):** **OpenRouter** (`/credits` & `/auth/key`), **DeepSeek** (`/user/balance`), **OpenAI Admin** (`/organization/costs` & `/organization/usage/completions`, memerlukan `sk-admin-...`), **Anthropic Admin** (`/organizations/cost_report` & `/organizations/usage_report/messages`, memerlukan `sk-ant-admin...`), **Groq** (header `x-ratelimit-*` tanpa membakar token), serta **Gemini API** (validasi key + rate limit / kuota target).
+- **Keamanan Kunci Lokal (`Credential Vault`):** Seluruh API Key disimpan hanya di **Windows Credential Manager** (`keyring` dengan fallback `.secrets.json` di Drive `D:`) atau **Android Keystore** (`flutter_secure_storage`), ditampilkan termasking di UI (`sk-o••••3210`), dan **dikecualikan** dari `SYNC_TABLES` LAN Sync.
+- **Grafik Riwayat & Peringatan:** Menyimpan hingga 90 snapshot lokal di SQLite (`ai_provider_accounts` & `ai_usage_snapshots`) lengkap dengan grafik tren (**Recharts** di Desktop / **`CustomPainter`** di Android), peringatan kuota menipis otomatis 1×/hari di Dynamic Notch Desktop, serta ikon provider glowing di tengah Compact Notch.
 
 ---
 
@@ -188,17 +188,17 @@ AWAKEN/
 │           ├── crypto.rs & sync.rs   # Server LAN Axum (54321), UDP (54322), WS & enkripsi Vault
 │           └── tests.rs              # Suite pengujian unit Rust (11 test)
 ├── docs/PRD-NEXT-UPDATE.md           # Roadmap rilis (v2.2.0 → v2.3.x → v3.x.x AI Token → v4.0.0 E-Wallet & Cloudflare)
-├── lib/                              # 📱 Aplikasi Mobile (Flutter / Dart)
-│   ├── core/                         # Konstanta protokol, AES+HMAC crypto, SecretStore, SQLite & tema
-│   ├── data/                         # Model & repository offline-first
-│   ├── domain/services/              # Kalkulator keuangan 4 timeline, streak, alarm & importer
-│   ├── features/                     # Dashboard, Finance Charts, Habits, Alarms/HyperOS & Sync/QR Scanner
+├── lib/                              # 📱 Aplikasi Mobile (Flutter / Dart · Tanpa Smart Notch di Android)
+│   ├── core/                         # Konstanta protokol, AES+HMAC crypto, SecretStore (Android Keystore), SQLite v3 lokal (AI Token non-sync) & tema
+│   ├── data/                         # Model & repository offline-first + ai_token_models.dart & ai_token_repository.dart
+│   ├── domain/services/              # Kalkulator keuangan 4 timeline, streak, alarm, importer, & ai_token_service.dart (6 provider AI)
+│   ├── features/                     # Dashboard (kartu AI Token), ai_tokens/ (AiTokensScreen), Finance Charts, Habits, Alarms/HyperOS & Sync/QR Scanner
 │   └── sync/                         # Server & klien LAN sync, LWW merger & discovery
 ├── android/                          # Konfigurasi Gradle, ProGuard R8 & AndroidManifest
 ├── design-system/awaken/MASTER.md    # Token & panduan desain sistem AWAKEN
 ├── scripts/bump_version.ps1          # Otomasi pembaruan versi SemVer lintas manifest
 ├── CHANGELOG.md                      # Riwayat perubahan versi (Keep a Changelog)
-└── test/                             # Suite pengujian unit, integrasi split-brain & widget Flutter
+└── test/                             # Suite pengujian unit, integrasi split-brain, ai_token_tracker_test.dart, & widget Flutter (51 test)
 ```
 
 ---
@@ -263,7 +263,7 @@ Buka menu **Alarm → Cek Kesehatan Alarm** di dalam aplikasi Android dan pastik
 | :--- | :--- | :--- | :--- |
 | **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **11 / 11 Lulus** | Skema SQLite v2 & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret & padding token WS, parser mic/kamera, routing notifikasi + guard fullscreen/quiet hours, CRUD/vault/non-sync AI Token, parser 6 provider AI + low-quota alert, serta validasi SemVer manifest. |
 | **Frontend UI** | `npm run build` *(`tsc --noEmit && vite build`)* | **Lulus (Exit 0)** | Verifikasi ketat TypeScript & bundling React + Framer Motion + Recharts (`2.412` modul). |
-| **Flutter Mobile** | `flutter test --no-pub` | **48 / 48 Lulus** | Kriptografi X25519/AES-GCM, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, widget smoke test, & *Smart Notch controller/widget tests*. |
+| **Flutter Mobile** | `flutter test --no-pub` | **51 / 51 Lulus** | Kriptografi X25519/AES-GCM + `SecretStore`, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, SQLite v3 + AI Token parser/CRUD/vault & widget test mobile, widget smoke test, & *Smart Notch controller/widget tests*. |
 
 ### 🗺️ Roadmap Berikutnya (`docs/PRD-NEXT-UPDATE.md`)
 - **`v3.1.0+` (Lanjutan Jalur AI Token `3.x.x`):** Estimasi *burn-rate* & proyeksi habis kuota, rotasi/pin multi-AI di tengah Compact Notch, dan opsi telemetri *read-only* ke Android tanpa menyinkronkan API Key.

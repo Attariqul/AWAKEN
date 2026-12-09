@@ -8,12 +8,14 @@ import '../../core/theme/awaken_theme.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/date_time_utils.dart';
 import '../../core/widgets/awaken_ui.dart';
+import '../../data/models/ai_token_models.dart';
 import '../../data/models/alarm_model.dart';
 import '../../data/models/habit_log_model.dart';
 import '../../data/models/habit_model.dart';
 import '../../data/models/schedule_item_model.dart';
 import '../../domain/services/alarm_scheduler.dart';
 import '../../domain/services/streak_engine.dart';
+import '../ai_tokens/ai_tokens_screen.dart';
 import '../alarms/excel_import_dialog.dart';
 
 /// Halaman utama Dashboard AWAKEN: Bento grid saldo, jadwal hari ini, alarm terdekat, dan habit.
@@ -29,6 +31,7 @@ class DashboardScreen extends ConsumerWidget {
     final alarmsAsync = ref.watch(alarmsProvider);
     final scheduleAsync = ref.watch(scheduleItemsProvider);
     final quietHoursAsync = ref.watch(quietHoursProvider);
+    final aiAccountsAsync = ref.watch(aiAccountsProvider);
 
     final calculator = ref.watch(financeCalculatorProvider);
     final streakEngine = ref.watch(streakEngineProvider);
@@ -102,6 +105,11 @@ class DashboardScreen extends ConsumerWidget {
                 color: lanStatus.color,
               ),
             ),
+          ),
+          IconButton(
+            tooltip: 'AI Token & Kuota',
+            icon: const Icon(Icons.memory_rounded),
+            onPressed: () => context.push('/ai-tokens'),
           ),
           IconButton(
             tooltip: isDark ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap',
@@ -222,6 +230,14 @@ class DashboardScreen extends ConsumerWidget {
                         habitLogsAsync: habitLogsAsync,
                         streakEngine: streakEngine,
                         todayYmd: todayYmd,
+                      ),
+
+                      const SizedBox(height: AwakenSpace.lg),
+
+                      // 5. Ringkasan AI Token & Kuota Online
+                      _buildAiTokensCard(
+                        context: context,
+                        aiAccountsAsync: aiAccountsAsync,
                       ),
                     ],
                   ),
@@ -1116,4 +1132,191 @@ class _ErrorCard extends StatelessWidget {
       child: Text(message),
     );
   }
+}
+
+Widget _buildAiTokensCard({
+  required BuildContext context,
+  required AsyncValue<List<AiAccountWithLatest>> aiAccountsAsync,
+}) {
+  final t = context.tokens;
+  return AwakenSurfaceCard(
+    onTap: () => context.push('/ai-tokens'),
+    child: aiAccountsAsync.when(
+      loading: () => const Row(
+        children: <Widget>[
+          SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Memuat status AI Token...',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+      error: (e, _) => Text('Gagal memuat AI Token: $e'),
+      data: (items) {
+        final enabledItems = items.where((i) => i.account.enabled).toList();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: t.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(Icons.memory_rounded, size: 19, color: t.primary),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Text(
+                        'AI Token & Kuota Online',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        enabledItems.isEmpty
+                            ? 'Pantau OpenRouter, DeepSeek, OpenAI, Anthropic, Groq, Gemini'
+                            : '${enabledItems.length} akun AI aktif dipantau',
+                        style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => context.push('/ai-tokens'),
+                  child: const Text('Kelola'),
+                ),
+              ],
+            ),
+            if (enabledItems.isEmpty) ...<Widget>[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: t.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: t.border),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.key_rounded, size: 16, color: t.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Hubungkan API Key AI untuk memantau sisa kredit & kuota token.',
+                        style: TextStyle(fontSize: 12, color: t.textSecondary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else ...<Widget>[
+              const SizedBox(height: 12),
+              for (final item in enabledItems.take(2)) ...<Widget>[
+                Builder(
+                  builder: (_) {
+                    final a = item.account;
+                    final latest = item.latest;
+                    final pct = latest?.remainingPct;
+                    final isErr = latest?.status == 'error';
+                    final isLow = pct != null && pct <= a.alertThresholdPct;
+                    final barColor = isErr
+                        ? t.danger
+                        : isLow
+                            ? t.warning
+                            : t.primary;
+                    final metricText = isErr
+                        ? 'Error'
+                        : latest?.balanceUsd != null
+                            ? formatUsd(latest!.balanceUsd)
+                            : latest?.tokensRemaining != null
+                                ? '${formatCompactTokens(latest!.tokensRemaining)} tok'
+                                : pct != null
+                                    ? '${pct.toStringAsFixed(0)}%'
+                                    : 'Aktif';
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Icon(
+                                aiProviderIconData(a.provider),
+                                size: 15,
+                                color: aiProviderAccentColor(a.provider),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  a.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                pct != null
+                                    ? '$metricText · ${pct.toStringAsFixed(0)}%'
+                                    : metricText,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: isErr
+                                      ? t.danger
+                                      : isLow
+                                          ? t.warning
+                                          : t.textSecondary,
+                                  fontFeatures: const <FontFeature>[
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: LinearProgressIndicator(
+                              value: pct != null
+                                  ? (pct.clamp(4.0, 100.0) / 100.0)
+                                  : 1.0,
+                              minHeight: 5,
+                              backgroundColor: t.surfaceSubtle,
+                              valueColor:
+                                  AlwaysStoppedAnimation<Color>(barColor),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ],
+        );
+      },
+    ),
+  );
 }

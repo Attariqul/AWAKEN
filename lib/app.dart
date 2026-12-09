@@ -13,6 +13,7 @@ import 'core/utils/date_time_utils.dart';
 import 'core/widgets/awaken_ui.dart';
 import 'data/models/habit_log_model.dart';
 import 'domain/services/alarm_scheduler.dart';
+import 'features/ai_tokens/ai_tokens_screen.dart';
 import 'features/alarms/alarms_screen.dart';
 import 'features/alarms/hyperos_diagnostics_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
@@ -106,6 +107,11 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
               ],
             ),
           ],
+        ),
+        GoRoute(
+          path: '/ai-tokens',
+          name: 'aiTokens',
+          builder: (context, state) => const AiTokensScreen(),
         ),
       ],
     );
@@ -383,7 +389,9 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
     final windowMode = ref.watch(
       desktopIslandControllerProvider.select((s) => s.windowMode),
     );
-    final isIslandMode = windowMode == DesktopWindowMode.dynamicIsland;
+    final isIslandMode = !kIsWeb &&
+        !Platform.isAndroid &&
+        windowMode == DesktopWindowMode.dynamicIsland;
 
     return MaterialApp.router(
       title: AppConstants.appName,
@@ -593,21 +601,33 @@ class _ResponsiveNavigationShell extends ConsumerWidget {
                   const Divider(),
                   const SizedBox(height: 12),
                   Expanded(
-                    child: ListView.separated(
+                    child: ListView(
                       padding: const EdgeInsets.symmetric(horizontal: 10),
-                      itemCount: _destinations.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 4),
-                      itemBuilder: (context, index) {
-                        final dest = _destinations[index];
-                        final selected = navigationShell.currentIndex == index;
-                        return _SidebarNavItem(
-                          label: dest.label,
-                          icon: selected ? dest.selectedIcon : dest.icon,
-                          selected: selected,
+                      children: <Widget>[
+                        for (var index = 0; index < _destinations.length; index++) ...<Widget>[
+                          _SidebarNavItem(
+                            label: _destinations[index].label,
+                            icon: navigationShell.currentIndex == index
+                                ? _destinations[index].selectedIcon
+                                : _destinations[index].icon,
+                            selected: navigationShell.currentIndex == index,
+                            extended: extended,
+                            onTap: () => _onSelectTab(index),
+                          ),
+                          const SizedBox(height: 4),
+                        ],
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 6),
+                          child: Divider(height: 1),
+                        ),
+                        _SidebarNavItem(
+                          label: 'AI Token',
+                          icon: Icons.memory_rounded,
+                          selected: false,
                           extended: extended,
-                          onTap: () => _onSelectTab(index),
-                        );
-                      },
+                          onTap: () => context.push('/ai-tokens'),
+                        ),
+                      ],
                     ),
                   ),
                   const Divider(),

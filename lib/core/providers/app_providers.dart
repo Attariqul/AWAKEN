@@ -10,6 +10,7 @@ import '../database/app_database.dart';
 import '../desktop/desktop_island_channel.dart';
 import '../../features/island/desktop_island_controller.dart';
 import '../../features/island/desktop_island_models.dart';
+import '../../data/models/ai_token_models.dart';
 import '../../data/models/alarm_model.dart';
 import '../../data/models/budget_model.dart';
 import '../../data/models/habit_log_model.dart';
@@ -19,11 +20,13 @@ import '../../data/models/schedule_item_model.dart';
 import '../../data/models/sync_log_model.dart';
 import '../../data/models/transaction_model.dart';
 import '../../data/models/wallet_model.dart';
+import '../../data/repositories/ai_token_repository.dart';
 import '../../data/repositories/alarm_repository.dart';
 import '../../data/repositories/finance_repository.dart';
 import '../../data/repositories/habit_repository.dart';
 import '../../data/repositories/schedule_repository.dart';
 import '../../data/repositories/sync_repository.dart';
+import '../../domain/services/ai_token_service.dart';
 import '../../domain/services/alarm_scheduler.dart';
 import '../../domain/services/excel_schedule_importer.dart';
 import '../../domain/services/finance_calculator.dart';
@@ -72,6 +75,13 @@ final syncRepositoryProvider = Provider<SyncRepository>(
   (ref) => SyncRepository(ref.watch(appDatabaseProvider)),
 );
 
+final aiTokenRepositoryProvider = Provider<AiTokenRepository>(
+  (ref) => AiTokenRepository(
+    ref.watch(appDatabaseProvider),
+    ref.watch(secretStoreProvider),
+  ),
+);
+
 // ---------------------------------------------------------------------------
 // Domain Services
 // ---------------------------------------------------------------------------
@@ -98,6 +108,10 @@ final hyperOsDiagnosticsServiceProvider = Provider<HyperOsDiagnosticsService>(
 
 final excelScheduleImporterProvider = Provider<ExcelScheduleImporter>(
   (ref) => const ExcelScheduleImporter(),
+);
+
+final aiTokenServiceProvider = Provider<AiTokenService>(
+  (ref) => AiTokenService(ref.watch(aiTokenRepositoryProvider)),
 );
 
 // ---------------------------------------------------------------------------
@@ -214,6 +228,15 @@ final syncLogsProvider = FutureProvider<List<SyncLogModel>>((ref) async {
   return ref.watch(syncRepositoryProvider).getSyncLogs(limit: 50);
 });
 
+final aiAccountsProvider = FutureProvider<List<AiAccountWithLatest>>((ref) async {
+  return ref.watch(aiTokenRepositoryProvider).getAccounts();
+});
+
+final aiUsageHistoryProvider =
+    FutureProvider.family<List<AiUsageSnapshot>, String>((ref, accountId) async {
+  return ref.watch(aiTokenRepositoryProvider).getUsageHistory(accountId, limit: 30);
+});
+
 final quietHoursProvider = FutureProvider<QuietHoursConfig>((ref) async {
   final raw = await ref.watch(appDatabaseProvider).getMeta(_kQuietHoursMetaKey);
   if (raw == null || raw.isEmpty) {
@@ -276,6 +299,7 @@ void invalidateAllData(WidgetRef ref) {
   ref.invalidate(pairedDevicesProvider);
   ref.invalidate(syncLogsProvider);
   ref.invalidate(quietHoursProvider);
+  ref.invalidate(aiAccountsProvider);
 }
 
 /// Invalidasi seluruh data reaktif dari sisi `Ref` (container/provider).
@@ -291,4 +315,5 @@ void invalidateAllDataContainer(Ref ref) {
   ref.invalidate(pairedDevicesProvider);
   ref.invalidate(syncLogsProvider);
   ref.invalidate(quietHoursProvider);
+  ref.invalidate(aiAccountsProvider);
 }

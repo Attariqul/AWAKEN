@@ -10,7 +10,7 @@ import 'package:uuid/uuid.dart';
 
 /// Pengelola basis data SQLite lokal AWAKEN (Android & Desktop Windows/Linux/macOS).
 class AppDatabase {
-  static const int _schemaVersion = 2;
+  static const int _schemaVersion = 3;
   static const String _dbFileName = 'awaken.db';
   static const String _metaDeviceIdKey = 'local_device_id';
   static const String _metaDeviceNameKey = 'local_device_name';
@@ -287,6 +287,48 @@ class AppDatabase {
       )
     ''');
 
+    // 11. ai_provider_accounts (lokal, tidak disinkronkan via LAN)
+    batch.execute('''
+      CREATE TABLE ai_provider_accounts (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        label TEXT NOT NULL,
+        base_url TEXT,
+        org_or_project_id TEXT,
+        monthly_budget_usd REAL,
+        token_quota_limit INTEGER,
+        alert_threshold_pct REAL NOT NULL DEFAULT 20.0,
+        refresh_interval_sec INTEGER NOT NULL DEFAULT 300,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        api_key_masked TEXT NOT NULL DEFAULT '',
+        last_alerted_date TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    // 12. ai_usage_snapshots (lokal, retensi per akun)
+    batch.execute('''
+      CREATE TABLE ai_usage_snapshots (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES ai_provider_accounts(id) ON DELETE CASCADE,
+        fetched_at TEXT NOT NULL,
+        status TEXT NOT NULL,
+        metric_kind TEXT NOT NULL,
+        balance_usd REAL,
+        spent_usd REAL,
+        limit_usd REAL,
+        tokens_used INTEGER,
+        tokens_remaining INTEGER,
+        tokens_limit INTEGER,
+        requests_remaining INTEGER,
+        requests_limit INTEGER,
+        remaining_pct REAL,
+        reset_at TEXT,
+        error_message TEXT
+      )
+    ''');
+
     // Indexes
     batch.execute(
       'CREATE INDEX IF NOT EXISTS idx_wallets_updated_at ON wallets(updated_at)',
@@ -318,6 +360,9 @@ class AppDatabase {
     batch.execute(
       'CREATE INDEX IF NOT EXISTS idx_schedule_items_updated_at ON schedule_items(updated_at)',
     );
+    batch.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ai_snapshots_acc_time ON ai_usage_snapshots(account_id, fetched_at DESC)',
+    );
 
     await batch.commit(noResult: true);
   }
@@ -348,6 +393,49 @@ class AppDatabase {
       ''');
       await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_schedule_items_updated_at ON schedule_items(updated_at)',
+      );
+    }
+    if (oldVersion < 3) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS ai_provider_accounts (
+          id TEXT PRIMARY KEY,
+          provider TEXT NOT NULL,
+          label TEXT NOT NULL,
+          base_url TEXT,
+          org_or_project_id TEXT,
+          monthly_budget_usd REAL,
+          token_quota_limit INTEGER,
+          alert_threshold_pct REAL NOT NULL DEFAULT 20.0,
+          refresh_interval_sec INTEGER NOT NULL DEFAULT 300,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          api_key_masked TEXT NOT NULL DEFAULT '',
+          last_alerted_date TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      ''');
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS ai_usage_snapshots (
+          id TEXT PRIMARY KEY,
+          account_id TEXT NOT NULL REFERENCES ai_provider_accounts(id) ON DELETE CASCADE,
+          fetched_at TEXT NOT NULL,
+          status TEXT NOT NULL,
+          metric_kind TEXT NOT NULL,
+          balance_usd REAL,
+          spent_usd REAL,
+          limit_usd REAL,
+          tokens_used INTEGER,
+          tokens_remaining INTEGER,
+          tokens_limit INTEGER,
+          requests_remaining INTEGER,
+          requests_limit INTEGER,
+          remaining_pct REAL,
+          reset_at TEXT,
+          error_message TEXT
+        )
+      ''');
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_ai_snapshots_acc_time ON ai_usage_snapshots(account_id, fetched_at DESC)',
       );
     }
   }

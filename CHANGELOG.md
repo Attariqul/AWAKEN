@@ -13,6 +13,7 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan
 
 ### Added
 - **Indikator AI Aktif & Persentase Sisa Token di Tengah Dynamic Notch:** menambahkan komponen `AiProviderIcon.tsx` (ikon vektor spesifik 6 provider AI + fallback) serta menampilkan ikon AI yang sedang berjalan dengan efek glow lembut (`.ai-glow-aura` + `drop-shadow`) di samping persentase sisa token (`XX%`, `ERR`, atau `--%`) tepat di tengah Compact Notch (`width: 272px`, Win32 initial `hit_rect: 300px`).
+- **Paritas Android `v3.0.1+16` — Online Hybrid AI Token Tracker (Tanpa Smart Notch):** menambahkan skema SQLite lokal v3 (`ai_provider_accounts`, `ai_usage_snapshots`, tidak masuk `syncTables`), penyimpanan API Key aman di Android Keystore (`SecretStore`), layanan polling 6 provider AI (`AiTokenService`), halaman penuh `AiTokensScreen` (KPI, form tambah/edit + Uji Koneksi, kartu akun, grafik riwayat `CustomPainter`), kartu ringkas AI Token di `DashboardScreen`, serta guard `!Platform.isAndroid` agar Smart Notch tetap nonaktif di Android.
 
 ## [3.0.0] - 2026-12-09
 

@@ -146,6 +146,13 @@ $r5 = Update-ManifestPattern `
     -NewValue $targetVersion
 if ($r5) { $results.Add($r5) }
 
+$rSparse = Update-ManifestPattern `
+    -RelativePath 'desktop-rust\src-tauri\sparse\AppxManifest.xml' `
+    -Pattern '(?s)(<Identity\b[^>]*?\bVersion=")[^"]+(")' `
+    -NewValue "$targetVersion.0" `
+    -Required $false
+if ($rSparse) { $results.Add($rSparse) }
+
 $lockPath = Join-Path $repoRoot 'desktop-rust\package-lock.json'
 if (Test-Path -LiteralPath $lockPath) {
     $lockContent = [System.IO.File]::ReadAllText($lockPath, $utf8NoBom)

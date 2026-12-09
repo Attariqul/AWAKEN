@@ -1,8 +1,8 @@
-# PRD — AWAKEN Next Update Roadmap (`v2.2.0` → `v2.3.0` → `v3.0.0`)
+# PRD — AWAKEN Next Update Roadmap (`v2.2.0` → `v2.3.x` → `v3.x.x` → `v4.0.0`)
 
-**Status:** Approved Requirements · Ready for Implementation in Next Conversation  
-**Tanggal Pembuatan:** 2026-12-08  
-**Repositori:** `d:\laporan antigravity\projects\AWAKEN` (`origin/main` · baseline commit `9a9197d`)  
+**Status:** Active Roadmap · `v3.0.1+16` Implemented & Verified  
+**Tanggal Pembaruan:** 2026-12-09  
+**Repositori:** `d:\laporan antigravity\projects\AWAKEN` (`origin/main` · baseline commit `9a9197d` / `abb6f3c`)  
 
 ---
 
@@ -27,8 +27,8 @@
   $env:PATH = "D:\laporan antigravity\tools\.cargo\bin;$env:PATH"
   ```
 
-### Baseline Terverifikasi (`9a9197d`)
-- **Rust Desktop:** `cargo test --lib` **6/6 lulus**; `npx tauri build --no-bundle` sukses (`desktop-rust/src-tauri/target/release/awaken-desktop.exe`).
+### Baseline Terverifikasi (`v3.0.1+16`)
+- **Rust Desktop:** `cargo test --lib --offline` **11/11 lulus**; `npm run build` **2.412 modul lulus**; `npx tauri build --no-bundle` sukses (`desktop-rust/src-tauri/target/release/awaken-desktop.exe`).
 - **Flutter Android:** `flutter analyze --no-pub` bersih; `flutter test --no-pub` **48/48 lulus**; APK rilis sukses dibuild.
 - **Shortcut Windows:** Desktop & Start Menu `AWAKEN.lnk` menunjuk ke `awaken-desktop.exe`.
 
@@ -38,9 +38,10 @@
 
 Semua fitur selanjutnya dikerjakan **berurutan** sesuai keputusan produk yang sudah dikunci:
 
-1. **Milestone 0 (`v2.2.0`):** Penyelarasan *Semantic Versioning* 3-angka + `CHANGELOG.md` + `scripts/bump_version.ps1` + badge versi di UI.
-2. **Milestone 1 (`v2.3.0` — Plan B):** *Desktop Per-App Notification Routing* — kendalikan aplikasi Windows mana yang boleh tampil di **Dynamic Notch** secara terpisah dari banner **Windows Notifications** (default: **nyalakan manual**).
-3. **Milestone 2 (`v3.0.0` — Plan A):** *AWAKEN Online Hybrid + Real-Time Read-Only E-Wallet Auto-Capture* (**DANA, OVO + OVO Points, GoPay + GoPay Coins**, langsung catat & tandai) + **Cloudflare Workers Zero-Knowledge Relay**.
+1. **Milestone 0 (`v2.2.0` — ✅ Selesai):** Penyelarasan *Semantic Versioning* 3-angka + `CHANGELOG.md` + `scripts/bump_version.ps1` + badge versi di UI.
+2. **Milestone 1 (`v2.3.0` & `v2.3.1` — ✅ Selesai · Plan B):** *Desktop Per-App Notification Routing* — kendalikan aplikasi Windows mana yang boleh tampil di **Dynamic Notch** secara terpisah dari banner **Windows Notifications** (default: **nyalakan manual**), ditambah patch stabilitas animasi hover & antrean navigasi pop-out toast.
+3. **Milestone 2 (`v3.x.x` — ✅ `v3.0.0` & `v3.0.1` Selesai · Lanjut `v3.1.0+`):** *AWAKEN Online Hybrid — AI Token & Quota Tracking* (pemantauan sisa saldo USD, spend bulanan, & rate-limit 6 provider AI secara online, Credential Vault lokal, serta indikator ikon AI aktif dengan glow + persentase sisa token di tengah Compact Notch).
+4. **Milestone 3 (`v4.0.0` — 🔜 Next Major · Plan A):** *AWAKEN Online Hybrid + Real-Time Read-Only E-Wallet Auto-Capture* (**DANA, OVO + OVO Points, GoPay + GoPay Coins**, langsung catat & tandai) + **Cloudflare Workers Zero-Knowledge Relay**.
 
 ---
 
@@ -51,7 +52,7 @@ Semua fitur selanjutnya dikerjakan **berurutan** sesuai keputusan produk yang su
 - **`MINOR` (Angka 2):** Penambahan fitur baru yang kompatibel ke belakang (mereset `PATCH` ke `0`).
 - **`PATCH` (Angka 3):** Perbaikan bug, penambalan keamanan, optimasi performa, & perbaikan konfigurasi build.
 
-### 3.2 Audit Posisi Versi Saat Ini (`v2.2.0`, `versionCode 13`)
+### 3.2 Audit Posisi Versi Saat Ini (`v3.0.1`, `versionCode 16`)
 
 | Versi | Basis Commit / Rilis | Tipe | Cakupan Utama |
 | :--- | :--- | :--- | :--- |
@@ -67,7 +68,11 @@ Semua fitur selanjutnya dikerjakan **berurutan** sesuai keputusan produk yang su
 | `v2.1.0` | `9a9197d` (2026-12-08) | Minor | Tema penuh Glassmorphism, navigasi *hover-to-switch*, fix sinkronisasi frame jendela |
 | `v2.1.1` | `9a9197d` (2026-12-08) | Patch | Transisi Win32 atomik `SetWindowPos`, shortcut `Ctrl + +` alarm, fix `window.show()` Notch |
 | `v2.1.2` | `9a9197d` (2026-12-08) | Patch | Fix LAN Sync Android↔Desktop (`keyring windows-native`, padding WS token, prioritas IP Wi-Fi, normalisasi `"AWAKEN Android"`) |
-| **`v2.2.0`** | `9a9197d` (2026-12-08) | **Minor** | Gelembung sensor terpisah **Mic (Aktif/Mute)** & **Kamera (On/Preview `D0`)** di kanan Notch + tab **`Mendatang`** |
+| `v2.2.0` | `abb6f3c` (2026-12-08) | Minor | Gelembung sensor terpisah **Mic (Aktif/Mute)** & **Kamera (On/Preview `D0`)** di kanan Notch + tab **`Mendatang`** |
+| `v2.3.0` | `2026-12-09` | Minor | *Desktop Per-App Notification Routing* (Notch vs Windows Banner), Sparse MSIX Identity, Auto-Peek Toast + Fullscreen Guard |
+| `v2.3.1` | `2026-12-09` | Patch | Fix animasi hover Notch (`backgroundThrottling: "disabled"`, `.notch-shell-morph`, Win32 hysteresis) + antrean & navigasi cepat pop-out toast |
+| `v3.0.0` | `2026-12-09` | Major | **Online Hybrid AI Token & Kuota Tracking (Fase 1 Desktop):** 6 provider AI, Credential Vault lokal, SQLite cache + Recharts, peringatan kuota Notch |
+| **`v3.0.1`** | `2026-12-09` | **Patch** | Kembalikan tema kaca pra-palet (*Deep Slate / Cool Slate*) + indikator tengah Compact Notch (ikon AI aktif glow + persentase sisa token) |
 
 ### 3.3 Spesifikasi Perubahan Milestone 0
 1. Sinkronkan ke **`2.2.0`** pada seluruh manifest:
@@ -83,7 +88,9 @@ Semua fitur selanjutnya dikerjakan **berurutan** sesuai keputusan produk yang su
 
 ---
 
-## 4. Milestone 1 — `v2.3.0` (Plan B): Desktop Per-App Notification Routing
+## 4. Milestone 1 — `v2.3.0` & `v2.3.1` (Plan B — ✅ Selesai & Terverifikasi): Desktop Per-App Notification Routing
+
+> **Status Implementasi:** Selesai pada `2026-12-09` (`v2.3.0` routing inti + patch stabilitas `v2.3.1`). Seluruh fitur berjalan tanpa regresi dari `v2.2.0`.
 
 ### 4.1 Keputusan Produk Terkunci
 - Pengguna dapat menyalakan/mematikan secara **independen per aplikasi Windows**:
@@ -134,23 +141,49 @@ flowchart LR
    - Tambah halaman/tab **Pengaturan Notifikasi** di sidebar Console Penuh: bar status izin *Notification Access* + tombol *Minta Izin* / *Registrasi Identitas Sparse*, pencarian aplikasi, dan daftar aplikasi dengan 2 toggle sejajar (**Tampil di Notch** & **Banner Windows**) + toggle **Auto-Peek**.
    - Tambah state `toast` *auto-peek* 4–5 detik di `DynamicNotch.tsx` (tampilkan ikon/nama aplikasi, judul, 1 baris pesan, tombol klik ke tab Notifikasi / dismiss `X`).
 
-### 4.4 Acceptance Criteria Milestone 1 (`v2.3.0`)
+### 4.4 Acceptance Criteria Milestone 1 (`v2.3.0` & `v2.3.1` — ✅ Lulus)
 - Aplikasi baru yang muncul otomatis berstatus **Notch = OFF**.
 - Mengaktifkan WhatsApp (`Notch ON`, `Banner Windows OFF`) & Chrome (`Notch OFF`, `Banner Windows ON`) berjalan sesuai tabel routing tanpa mengganggu game Fullscreen.
+- Patch `v2.3.1`: animasi hover & auto-peek Notch konsisten bebas jitter (`backgroundThrottling: "disabled"`, `.notch-shell-morph`, Win32 hysteresis + `focusGraceUntilRef`), dilengkapi antrean `toastQueue` & tombol navigasi cepat (`Notifikasi`, `Ikhtisar`, `Mendatang`, `Filter`).
 - `cargo test --lib` (termasuk unit test CRUD `notification_app_rules` & filter AUMID), `npm run build`, dan `npx tauri build --no-bundle` lulus 100%.
 
 ---
 
-## 5. Milestone 2 — `v3.0.0` (Plan A): Online Hybrid + Real-Time Read-Only E-Wallet & Cloudflare Workers
+## 5. Milestone 2 — `v3.x.x` (`v3.0.0` & `v3.0.1` ✅ Selesai · Lanjut `v3.1.0+`): Online Hybrid AI Token & Quota Tracking
 
-### 5.1 Keputusan Produk Terkunci
+### 5.1 Arsitektur & Fitur Terimplementasi (`v3.0.0` & `v3.0.1`)
+- **6 Provider AI Online (`desktop-rust/src-tauri/src/ai_tokens.rs`):**
+  1. **OpenRouter** (`GET /credits` & `GET /auth/key`) — sisa kredit USD & pemakaian.
+  2. **DeepSeek** (`GET /user/balance`) — `total_balance`, `granted_balance`, `topped_up_balance`.
+  3. **OpenAI Admin** (`GET /organization/costs` & `/organization/usage/completions`, memerlukan Admin Key `sk-admin-...`).
+  4. **Anthropic Admin** (`GET /organizations/cost_report` & `/organizations/usage_report/messages`, memerlukan Admin Key `sk-ant-admin...`).
+  5. **Groq** (`x-ratelimit-remaining-tokens`, `x-ratelimit-limit-tokens`, `x-ratelimit-remaining-requests` tanpa membakar token).
+  6. **Gemini API** (validasi key + pembacaan header rate limit / target kuota pengguna).
+- **Keamanan Kunci & Penyimpanan Lokal:**
+  - API Key disimpan terpisah di Windows Credential Vault (`keyring` + `.secrets.json` di Drive `D:`, dikelola `crypto.rs`), dimasking (`sk-o••••3210`) saat dikirim ke UI, serta **dikecualikan** dari `SYNC_TABLES` LAN Sync.
+  - Riwayat polling disimpan secara lokal pada tabel `ai_provider_accounts` dan `ai_usage_snapshots` (`db.rs`, retensi 90 snapshot/akun).
+- **UI & Indikator Dynamic Notch (`v3.0.0` + `v3.0.1`):**
+  - Halaman penuh **`AI Token`** (`AiTokensPage.tsx`): ringkasan KPI saldo/spend, form 6 provider + **Uji Koneksi**, kartu akun, serta grafik riwayat Recharts (`AreaChart`).
+  - Kartu ringkas **AI Token & Kuota** pada tab **`Ikhtisar`** di `DynamicNotch.tsx` + peringatan kuota menipis otomatis 1×/hari (`awaken://notch-toast`) yang menghormati guard Fullscreen & Jam Hening.
+  - **`v3.0.1` — Tema Pra-Palet & Tengah Compact Notch:** mengembalikan gaya *Deep Slate / Cool Slate Glass* dan menambahkan indikator aktif tepat di **bagian tengah Compact Dynamic Notch** (`width: 272px`, `AiProviderIcon.tsx`) yang menampilkan ikon AI spesifik dengan aura glow halus (`.ai-glow-aura`) beserta persentase sisa token (`XX%`) di sebelahnya.
+
+### 5.2 Rencana Lanjutan Jalur `v3.x.x` (`v3.1.0+`)
+- **Burn-Rate & Proyeksi Habis Kuota:** kalkulasi kecepatan pemakaian harian/jam dari `ai_usage_snapshots` serta estimasi sisa hari sebelum saldo/token mencapai ambang peringatan.
+- **Pinned / Multi-AI Rotation di Tengah Notch:** opsi pin akun utama atau rotasi otomatis antar-provider aktif di bagian tengah Compact Notch.
+- **Read-Only Telemetry ke Android (Opsional Online Hybrid):** sinkronkan status ringkas (`label`, `remaining_pct`, `fetched_at`) secara *read-only* ke Flutter tanpa pernah menyentuh atau mengirim API Key keluar dari Desktop Vault.
+
+---
+
+## 6. Milestone 3 — `v4.0.0` (Plan A — Next Major): Online Hybrid + Real-Time Read-Only E-Wallet & Cloudflare Workers
+
+### 6.1 Keputusan Produk Terkunci
 - **Jalur Integrasi:** **Opsi A — Android `NotificationListenerService` + Cloudflare Workers (Zero-Knowledge E2EE)** *(100% Read-Only, tanpa PIN/password/OTP e-wallet, tanpa PT/BI-SNAP)*.
 - **Target E-Wallet Prioritas:** **DANA, OVO (termasuk OVO Points), dan GoPay (termasuk GoPay Coins)**.
 - **Perilaku Pencatatan:** **Langsung catat & tandai** (*immediate balance & chart update* dengan status `confirmed`, diberi lencana sumber `source` + status `review_status = needs_review` bila kategori merchant perlu konfirmasi).
 - **Split Payment Poin/Koin:** Mendukung pemetaan hingga **5 dompet/sub-saldo** (`DANA`, `OVO Cash`, `OVO Points`, `GoPay`, `GoPay Coins`) dan memecah pembayaran campuran (mis. `GoPay Rp 20.000 + GoPay Coins Rp 5.000`) secara akurat.
 - **Cloudflare Workers:** Dibangun sebagai proyek siap-deploy (`cloud-relay/`), di-deploy ke akun Cloudflare saat pengguna siap.
 
-### 5.2 Evolusi Skema SQLite v3 (Android `app_database.dart` & Desktop `db.rs` + `lww_merger`)
+### 6.2 Evolusi Skema SQLite v3 (Android `app_database.dart` & Desktop `db.rs` + `lww_merger`)
 Tambahkan 3 kolom *backward-compatible* pada tabel `transactions`:
 ```sql
 ALTER TABLE transactions ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';
@@ -168,7 +201,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_tx_external_ref
 ```
 - **Penting untuk Sync LWW:** Perbarui daftar kolom yang diizinkan pada `LwwMerger` (Flutter & `allowed_columns("transactions")` di `desktop-rust/src-tauri/src/db.rs`) serta model JSON sehingga kolom `source`, `external_ref_hash`, dan `review_status` ikut tersinkron bersih tanpa terpotong sanitasi!
 
-### 5.3 Android Native Listener, Parser, & Transfer Matcher (`android/` & `lib/`)
+### 6.3 Android Native Listener, Parser, & Transfer Matcher (`android/` & `lib/`)
 1. **Allowlist Package Ketat (Hanya 3 E-Wallet):**
    - `id.dana` (DANA)
    - `ovo.id` (OVO)
@@ -184,7 +217,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_tx_external_ref
 5. **UI Flutter Baru:**
    - Halaman pengaturan **Auto-Catat E-Wallet**: status izin *Notification Access* (plus panduan HyperOS *"Allow restricted settings"* + *Autostart*), pemetaan 5 dompet (`DANA`, `OVO Cash`, `OVO Points`, `GoPay`, `GoPay Coins`), dan daftar cepat transaksi bertanda `Perlu Ditinjau`.
 
-### 5.4 Arsitektur Cloudflare Workers (`cloud-relay/`) — Zero-Knowledge Relay
+### 6.4 Arsitektur Cloudflare Workers (`cloud-relay/`) — Zero-Knowledge Relay
 
 | Komponen | Fungsi | Keamanan |
 | :--- | :--- | :--- |
@@ -194,13 +227,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_tx_external_ref
 
 - **Kunci Enkripsi Cloud (*Vault Master Key*):** Tetap disimpan lokal (Android Keystore & Windows Credential Manager) dan dibagikan 1× melalui QR Pairing antara HP ↔ Laptop sehingga server Cloudflare tidak pernah bisa membaca data transaksi pengguna.
 
-### 5.5 Integrasi AWAKEN Desktop (Rust)
+### 6.5 Integrasi AWAKEN Desktop (Rust)
 - Tambah `CloudSyncClient` di `desktop-rust/src-tauri/src/sync.rs` + konfigurasi URL Worker & Vault Token di `SyncPage.tsx`:
   - Startup → `GET /v1/sync/pull?after_seq=<last>` + buka WebSocket ke `wss://<worker>/v1/ws`.
   - Transport hybrid cerdas: prioritas **LAN Sync** jika perangkat di Wi-Fi sama, otomatis pakai **Cloud Relay WSS** di luar rumah / 4G-5G.
   - Saat transaksi e-wallet masuk → dekripsi, merge SQLite v3, update 4 diagram keuangan seketika, dan munculkan notifikasi di **Dynamic Notch** (mis. `DANA • -Rp 25.000 · Indomaret`).
 
-### 5.6 Acceptance Criteria Milestone 2 (`v3.0.0`)
+### 6.6 Acceptance Criteria Milestone 3 (`v4.0.0`)
 - Unit test Dart (`flutter test --no-pub`): parser positif/negatif (promo, OTP, split payment OVO Points & GoPay Coins), *Transfer Matcher*, & idempotensi `external_ref_hash`.
 - Unit test Rust (`cargo test --lib`): migrasi SQLite Schema v3 + `LwwMerger` kolom baru.
 - Worker test lokal via Miniflare/Vitest (`push` → `pull` → `WSS broadcast`) lulus.
@@ -208,15 +241,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_tx_external_ref
 
 ---
 
-## 6. Template Prompt untuk Memulai Conversation Baru
+## 7. Template Prompt untuk Memulai Conversation Baru
 
 Salin dan kirim salah satu prompt di bawah ini saat membuka *conversation* baru agar AI langsung bekerja hemat token tanpa mengulang diskusi:
 
-- **Mulai dari Milestone 0 (`v2.2.0` → lalu lanjut `v2.3.0`):**
-  > `Baca @d:\laporan antigravity\projects\AWAKEN\docs\PRD-NEXT-UPDATE.md dan @d:\laporan antigravity\AGENTS.md. Mulai kerjakan Milestone 0 (Set Versioning v2.2.0 + CHANGELOG.md + bump_version.ps1), lalu verifikasi semua test lulus.`
+- **Lanjutkan Fitur AI Token Jalur `v3.x.x` (`v3.1.0` — Burn-Rate, Multi-AI Rotation, & Mobile Telemetry):**
+  > `Baca @d:\laporan antigravity\projects\AWAKEN\docs\PRD-NEXT-UPDATE.md Bagian 5.2 dan @d:\laporan antigravity\AGENTS.md. Implementasikan Milestone lanjutan v3.1.0 (Burn-rate proyeksi kuota AI, opsi pin/rotasi provider di tengah Dynamic Notch, dan verifikasi seluruh test lulus).`
 
-- **Langsung ke Milestone 1 (`v2.3.0` — Filter Notifikasi Desktop):**
-  > `Baca @d:\laporan antigravity\projects\AWAKEN\docs\PRD-NEXT-UPDATE.md Bagian 4. Implementasikan Milestone 1 (v2.3.0 - Desktop Per-App Notification Routing untuk Dynamic Notch vs Windows Banner).`
-
-- **Langsung ke Milestone 2 (`v3.0.0` — E-Wallet Online + Cloudflare Workers):**
-  > `Baca @d:\laporan antigravity\projects\AWAKEN\docs\PRD-NEXT-UPDATE.md Bagian 5. Implementasikan Milestone 2 (v3.0.0 - Auto-Capture DANA/OVO/GoPay, SQLite v3, dan cloud-relay Cloudflare Workers).`
+- **Langsung ke Milestone 3 (`v4.0.0` — E-Wallet Online + Cloudflare Workers):**
+  > `Baca @d:\laporan antigravity\projects\AWAKEN\docs\PRD-NEXT-UPDATE.md Bagian 6 dan @d:\laporan antigravity\AGENTS.md. Implementasikan Milestone 3 (v4.0.0 - Auto-Capture DANA/OVO/GoPay, SQLite v3, dan cloud-relay Cloudflare Workers).`

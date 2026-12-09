@@ -59,3 +59,7 @@ desktop-rust/dist/
 desktop-rust/src-tauri/target/
 desktop-rust/src-tauri/gen/
 secrets_fallback.json
+desktop-rust/src-tauri/sparse/cert/
+*.cer
+*.pfx
+*.msix

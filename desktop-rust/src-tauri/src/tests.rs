@@ -194,4 +194,293 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn notification_app_rules_default_off_crud_and_not_synced() {
+        let db = AppDatabase::open_in_memory(Some("dev-notif"), Some("PC"), Some("windows")).unwrap();
+
+        // Aplikasi baru wajib otomatis berstatus Notch = OFF (Opt-in)
+        let (wa_init, wa_is_new) = db
+            .ensure_notification_app_discovered(
+                "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+                "WhatsApp",
+                Some(true),
+            )
+            .unwrap();
+        assert!(wa_is_new);
+        assert!(!wa_init.show_in_notch, "Default aplikasi baru wajib show_in_notch = false");
+        assert!(wa_init.auto_peek);
+        assert!(wa_init.allow_windows_banner);
+        assert!(!wa_init.clear_from_action_center);
+
+        let (chrome_init, ch_is_new) = db
+            .ensure_notification_app_discovered("Chrome", "Google Chrome", Some(true))
+            .unwrap();
+        assert!(ch_is_new);
+        assert!(!chrome_init.show_in_notch);
+
+        // Aktifkan WhatsApp (Notch ON, Banner Windows OFF) & pertahankan Chrome (Notch OFF, Banner ON)
+        let mut wa_custom = wa_init.clone();
+        wa_custom.show_in_notch = true;
+        wa_custom.allow_windows_banner = false;
+        wa_custom.clear_from_action_center = true;
+        let saved_wa = db.upsert_notification_app_rule(&wa_custom).unwrap();
+        assert!(saved_wa.show_in_notch);
+        assert!(!saved_wa.allow_windows_banner);
+        assert!(saved_wa.clear_from_action_center);
+
+        // Pemindaian ulang tidak boleh menimpa preferensi show_in_notch pengguna
+        let (wa_rediscovered, is_new_again) = db
+            .ensure_notification_app_discovered(
+                "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+                "WhatsApp",
+                None,
+            )
+            .unwrap();
+        assert!(!is_new_again);
+        assert!(wa_rediscovered.show_in_notch);
+        assert!(wa_rediscovered.clear_from_action_center);
+
+        let all = db.get_notification_app_rules().unwrap();
+        assert_eq!(all.len(), 2);
+
+        // Pastikan notification_app_rules bersifat lokal Desktop dan TIDAK ikut payload sync Android
+        let delta = db.get_local_delta(None).unwrap();
+        assert!(!delta.contains_key("notification_app_rules"));
+    }
+
+    #[test]
+    fn notification_aumid_parser_and_routing_matrix_with_fullscreen_guard() {
+        use crate::models::NotificationAppRule;
+        use crate::win_notifications::{
+            evaluate_notification_routing, friendly_name_from_aumid, should_ignore_aumid,
+        };
+
+        assert_eq!(
+            friendly_name_from_aumid("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"),
+            "WhatsApp"
+        );
+        assert_eq!(friendly_name_from_aumid("Chrome"), "Google Chrome");
+        assert_eq!(
+            friendly_name_from_aumid("com.squirrel.Discord.Discord"),
+            "Discord"
+        );
+        assert_eq!(
+            friendly_name_from_aumid(r"C:\Program Files\MyCoolApp\MyCoolApp.exe"),
+            "My Cool App"
+        );
+        assert!(should_ignore_aumid("Nerium.AWAKEN.Desktop_abc123!AwakenDesktop"));
+        assert!(should_ignore_aumid("com.nerium.awaken.desktop"));
+        assert!(!should_ignore_aumid("Chrome"));
+
+        let mut rule = NotificationAppRule {
+            app_id: "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".into(),
+            display_name: "WhatsApp".into(),
+            show_in_notch: false,
+            auto_peek: true,
+            allow_windows_banner: true,
+            clear_from_action_center: false,
+            updated_at: "2026-12-09T00:00:00Z".into(),
+        };
+
+        // 1. Notch OFF -> diabaikan penuh
+        let off_res = evaluate_notification_routing(&rule, false, false);
+        assert!(!off_res.add_to_notch_inbox);
+        assert!(!off_res.trigger_auto_peek);
+        assert!(!off_res.remove_from_action_center);
+
+        // 2. Notch ON + Normal Desktop -> masuk tab Notifikasi + Auto-Peek aktif
+        rule.show_in_notch = true;
+        rule.allow_windows_banner = false;
+        rule.clear_from_action_center = true;
+        let normal_res = evaluate_notification_routing(&rule, false, false);
+        assert!(normal_res.add_to_notch_inbox);
+        assert!(normal_res.trigger_auto_peek);
+        assert!(normal_res.remove_from_action_center);
+
+        // 3. Notch ON + Game Fullscreen -> tetap masuk tab Notifikasi secara senyap (tanpa Auto-Peek)
+        let fullscreen_res = evaluate_notification_routing(&rule, true, false);
+        assert!(fullscreen_res.add_to_notch_inbox);
+        assert!(!fullscreen_res.trigger_auto_peek);
+
+        // 4. Notch ON + Jam Hening -> tetap masuk tab Notifikasi secara senyap (tanpa Auto-Peek)
+        let quiet_res = evaluate_notification_routing(&rule, false, true);
+        assert!(quiet_res.add_to_notch_inbox);
+        assert!(!quiet_res.trigger_auto_peek);
+    }
+
+    #[test]
+    fn ai_accounts_vault_crud_snapshots_and_not_synced() {
+        use crate::db::SYNC_TABLES;
+        use crate::models::{AiProviderAccountInput, AiUsageSnapshot};
+
+        assert!(!SYNC_TABLES.contains(&"ai_provider_accounts"));
+        assert!(!SYNC_TABLES.contains(&"ai_usage_snapshots"));
+
+        let db = AppDatabase::open_in_memory(Some("dev-ai"), Some("PC AI"), Some("windows")).unwrap();
+        let unique_id = format!("test-ai-{}", uuid::Uuid::new_v4());
+        let saved = db
+            .upsert_ai_account(&AiProviderAccountInput {
+                id: Some(unique_id.clone()),
+                provider: "openrouter".into(),
+                label: "OpenRouter Test".into(),
+                api_key: Some("sk-or-v1-secret9876543210".into()),
+                base_url: None,
+                org_or_project_id: None,
+                monthly_budget_usd: Some(25.0),
+                token_quota_limit: None,
+                alert_threshold_pct: Some(20.0),
+                refresh_interval_sec: Some(300),
+                enabled: Some(true),
+            })
+            .unwrap();
+
+        assert_eq!(saved.api_key_masked, "sk-o••••3210");
+        let secret = crypto::read_named_secret(
+            &db.secrets_fallback_path(),
+            &format!("ai_key:{}", saved.id),
+        );
+        assert_eq!(secret.as_deref(), Some("sk-or-v1-secret9876543210"));
+
+        // Update without replacing API key preserves secret and masked display
+        let edited = db
+            .upsert_ai_account(&AiProviderAccountInput {
+                id: Some(saved.id.clone()),
+                provider: "openrouter".into(),
+                label: "OpenRouter Renamed".into(),
+                api_key: None,
+                base_url: None,
+                org_or_project_id: None,
+                monthly_budget_usd: Some(30.0),
+                token_quota_limit: None,
+                alert_threshold_pct: Some(15.0),
+                refresh_interval_sec: Some(600),
+                enabled: Some(true),
+            })
+            .unwrap();
+        assert_eq!(edited.label, "OpenRouter Renamed");
+        assert_eq!(edited.api_key_masked, "sk-o••••3210");
+
+        let snap = AiUsageSnapshot {
+            id: "snap-1".into(),
+            account_id: saved.id.clone(),
+            fetched_at: "2026-12-09T10:00:00Z".into(),
+            status: "ok".into(),
+            metric_kind: "balance_usd".into(),
+            balance_usd: Some(18.5),
+            spent_usd: Some(6.5),
+            limit_usd: Some(25.0),
+            tokens_used: None,
+            tokens_remaining: None,
+            tokens_limit: None,
+            requests_remaining: None,
+            requests_limit: None,
+            remaining_pct: Some(74.0),
+            reset_at: None,
+            error_message: None,
+        };
+        db.insert_ai_usage_snapshot(&snap).unwrap();
+
+        let list = db.get_ai_accounts().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].latest.as_ref().unwrap().balance_usd, Some(18.5));
+
+        let delta = db.get_local_delta(None).unwrap();
+        assert!(!delta.contains_key("ai_provider_accounts"));
+        assert!(!delta.contains_key("ai_usage_snapshots"));
+
+        db.delete_ai_account(&saved.id).unwrap();
+        assert!(db.get_ai_accounts().unwrap().is_empty());
+        assert!(crypto::read_named_secret(
+            &db.secrets_fallback_path(),
+            &format!("ai_key:{}", saved.id)
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn ai_provider_parsers_and_low_quota_alert_work() {
+        use crate::ai_tokens::{
+            parse_anthropic_admin_usage, parse_deepseek_usage, parse_openai_admin_usage,
+            parse_openrouter_usage, parse_rate_limit_provider_usage,
+            should_trigger_low_quota_alert,
+        };
+        use crate::models::AiProviderAccount;
+        use reqwest::header::{HeaderMap, HeaderValue};
+
+        let or_credits = json!({ "data": { "total_credits": 20.0, "total_usage": 17.0 } });
+        let or_snap = parse_openrouter_usage("acc-1", Some(&or_credits), None, None).unwrap();
+        assert!((or_snap.balance_usd.unwrap() - 3.0).abs() < 1e-6);
+        assert!((or_snap.remaining_pct.unwrap() - 15.0).abs() < 1e-6);
+
+        let ds_json = json!({
+            "is_available": true,
+            "balance_infos": [{
+                "currency": "USD",
+                "total_balance": "12.50",
+                "granted_balance": "5.00",
+                "topped_up_balance": "10.00"
+            }]
+        });
+        let ds_snap = parse_deepseek_usage("acc-2", &ds_json, Some(25.0)).unwrap();
+        assert!((ds_snap.balance_usd.unwrap() - 12.5).abs() < 1e-6);
+        assert!((ds_snap.remaining_pct.unwrap() - 50.0).abs() < 1e-6);
+
+        let oai_costs = json!({
+            "data": [{ "results": [{ "amount": { "value": 4.25, "currency": "usd" } }] }]
+        });
+        let oai_usage = json!({
+            "data": [{ "results": [{ "input_tokens": 12000, "output_tokens": 3000 }] }]
+        });
+        let oai_snap =
+            parse_openai_admin_usage("acc-3", &oai_costs, Some(&oai_usage), Some(20.0), None)
+                .unwrap();
+        assert!((oai_snap.spent_usd.unwrap() - 4.25).abs() < 1e-6);
+        assert_eq!(oai_snap.tokens_used, Some(15000));
+        assert!((oai_snap.remaining_pct.unwrap() - 78.75).abs() < 1e-6);
+
+        let ant_costs = json!({
+            "data": [{ "results": [{ "amount": "6.00", "currency": "USD" }] }]
+        });
+        let ant_usage = json!({
+            "data": [{ "results": [{ "uncached_input_tokens": 5000, "output_tokens": 1500 }] }]
+        });
+        let ant_snap =
+            parse_anthropic_admin_usage("acc-4", &ant_costs, Some(&ant_usage), Some(30.0), None)
+                .unwrap();
+        assert!((ant_snap.spent_usd.unwrap() - 6.0).abs() < 1e-6);
+        assert_eq!(ant_snap.tokens_used, Some(6500));
+        assert!((ant_snap.remaining_pct.unwrap() - 80.0).abs() < 1e-6);
+
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert("x-ratelimit-remaining-tokens", HeaderValue::from_static("15000"));
+        hdrs.insert("x-ratelimit-limit-tokens", HeaderValue::from_static("100000"));
+        hdrs.insert("x-ratelimit-remaining-requests", HeaderValue::from_static("28"));
+        hdrs.insert("x-ratelimit-limit-requests", HeaderValue::from_static("30"));
+        hdrs.insert("x-ratelimit-reset-tokens", HeaderValue::from_static("12s"));
+        let rl_snap = parse_rate_limit_provider_usage("acc-5", &hdrs, None, true);
+        assert_eq!(rl_snap.tokens_remaining, Some(15000));
+        assert_eq!(rl_snap.tokens_used, Some(85000));
+        assert!((rl_snap.remaining_pct.unwrap() - 15.0).abs() < 1e-6);
+
+        let mut acc = AiProviderAccount {
+            id: "acc-1".into(),
+            provider: "openrouter".into(),
+            label: "OpenRouter".into(),
+            base_url: None,
+            org_or_project_id: None,
+            monthly_budget_usd: None,
+            token_quota_limit: None,
+            alert_threshold_pct: 20.0,
+            refresh_interval_sec: 300,
+            enabled: true,
+            api_key_masked: "sk-o••••1234".into(),
+            last_alerted_date: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        assert!(should_trigger_low_quota_alert(&acc, &or_snap, "2026-12-09"));
+        acc.last_alerted_date = Some("2026-12-09".into());
+        assert!(!should_trigger_low_quota_alert(&acc, &or_snap, "2026-12-09"));
+    }
 }

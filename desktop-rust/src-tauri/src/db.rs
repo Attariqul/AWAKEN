@@ -202,7 +202,57 @@ impl AppDatabase {
               updated_by_device TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS notification_app_rules (
+              app_id TEXT PRIMARY KEY,
+              display_name TEXT NOT NULL,
+              show_in_notch INTEGER NOT NULL DEFAULT 0,
+              auto_peek INTEGER NOT NULL DEFAULT 1,
+              allow_windows_banner INTEGER NOT NULL DEFAULT 1,
+              clear_from_action_center INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_provider_accounts (
+              id TEXT PRIMARY KEY,
+              provider TEXT NOT NULL,
+              label TEXT NOT NULL,
+              base_url TEXT,
+              org_or_project_id TEXT,
+              monthly_budget_usd REAL,
+              token_quota_limit INTEGER,
+              alert_threshold_pct REAL NOT NULL DEFAULT 20.0,
+              refresh_interval_sec INTEGER NOT NULL DEFAULT 300,
+              enabled INTEGER NOT NULL DEFAULT 1,
+              api_key_masked TEXT NOT NULL DEFAULT '',
+              last_alerted_date TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_usage_snapshots (
+              id TEXT PRIMARY KEY,
+              account_id TEXT NOT NULL,
+              fetched_at TEXT NOT NULL,
+              status TEXT NOT NULL,
+              metric_kind TEXT NOT NULL,
+              balance_usd REAL,
+              spent_usd REAL,
+              limit_usd REAL,
+              tokens_used INTEGER,
+              tokens_remaining INTEGER,
+              tokens_limit INTEGER,
+              requests_remaining INTEGER,
+              requests_limit INTEGER,
+              remaining_pct REAL,
+              reset_at TEXT,
+              error_message TEXT,
+              FOREIGN KEY(account_id) REFERENCES ai_provider_accounts(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_ai_snapshots_acc_time ON ai_usage_snapshots(account_id, fetched_at DESC);
+
             CREATE INDEX IF NOT EXISTS idx_wallets_updated_at ON wallets(updated_at);
+            CREATE INDEX IF NOT EXISTS idx_notif_rules_display_name ON notification_app_rules(display_name COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_transactions_wallet_date ON transactions(wallet_id, tx_date);
             CREATE INDEX IF NOT EXISTS idx_transactions_updated_at ON transactions(updated_at);
             CREATE INDEX IF NOT EXISTS idx_budgets_updated_at ON budgets(updated_at);
@@ -1189,6 +1239,526 @@ impl AppDatabase {
 
     pub fn secrets_fallback_path(&self) -> PathBuf {
         Path::new(&self.data_dir).join(".secrets.json")
+    }
+
+    // -------------------------------------------------------------------------
+    // Desktop Per-App Notification Routing Rules (Local Only — Not Synced)
+    // -------------------------------------------------------------------------
+    pub fn get_notification_app_rules(&self) -> Result<Vec<NotificationAppRule>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT app_id, display_name, show_in_notch, auto_peek, allow_windows_banner, clear_from_action_center, updated_at
+                 FROM notification_app_rules
+                 ORDER BY display_name COLLATE NOCASE ASC, app_id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(NotificationAppRule {
+                    app_id: r.get(0)?,
+                    display_name: r.get(1)?,
+                    show_in_notch: r.get::<_, i64>(2)? != 0,
+                    auto_peek: r.get::<_, i64>(3)? != 0,
+                    allow_windows_banner: r.get::<_, i64>(4)? != 0,
+                    clear_from_action_center: r.get::<_, i64>(5)? != 0,
+                    updated_at: r.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn get_notification_app_rule(&self, app_id: &str) -> Result<Option<NotificationAppRule>, String> {
+        let trimmed = app_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT app_id, display_name, show_in_notch, auto_peek, allow_windows_banner, clear_from_action_center, updated_at
+             FROM notification_app_rules WHERE app_id = ?1",
+            [trimmed],
+            |r| {
+                Ok(NotificationAppRule {
+                    app_id: r.get(0)?,
+                    display_name: r.get(1)?,
+                    show_in_notch: r.get::<_, i64>(2)? != 0,
+                    auto_peek: r.get::<_, i64>(3)? != 0,
+                    allow_windows_banner: r.get::<_, i64>(4)? != 0,
+                    clear_from_action_center: r.get::<_, i64>(5)? != 0,
+                    updated_at: r.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    /// Mendaftarkan aplikasi baru secara otomatis dengan default terkunci:
+    /// `show_in_notch = false` (Opt-in / Nyalakan Manual) agar Dynamic Notch bebas spam.
+    /// Jika sudah ada, preferensi `show_in_notch`, `auto_peek`, dan `clear_from_action_center` dipertahankan.
+    pub fn ensure_notification_app_discovered(
+        &self,
+        app_id: &str,
+        display_name: &str,
+        registry_allow_banner: Option<bool>,
+    ) -> Result<(NotificationAppRule, bool), String> {
+        let trimmed_id = app_id.trim();
+        if trimmed_id.is_empty() {
+            return Err("AUMID aplikasi tidak boleh kosong.".into());
+        }
+        let clean_name = {
+            let t = display_name.trim();
+            if t.is_empty() { trimmed_id } else { t }
+        };
+
+        if let Some(mut existing) = self.get_notification_app_rule(trimmed_id)? {
+            let mut changed = false;
+            if (existing.display_name.is_empty() || existing.display_name == existing.app_id)
+                && clean_name != existing.app_id
+            {
+                existing.display_name = clean_name.to_string();
+                changed = true;
+            }
+            if let Some(reg_banner) = registry_allow_banner {
+                if existing.allow_windows_banner != reg_banner {
+                    existing.allow_windows_banner = reg_banner;
+                    changed = true;
+                }
+            }
+            if changed {
+                existing.updated_at = Self::now_utc_iso();
+                let conn = self.conn.lock().map_err(|e| e.to_string())?;
+                conn.execute(
+                    "UPDATE notification_app_rules
+                     SET display_name = ?1, allow_windows_banner = ?2, updated_at = ?3
+                     WHERE app_id = ?4",
+                    params![
+                        existing.display_name,
+                        if existing.allow_windows_banner { 1 } else { 0 },
+                        existing.updated_at,
+                        existing.app_id,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            return Ok((existing, false));
+        }
+
+        let now = Self::now_utc_iso();
+        let rule = NotificationAppRule {
+            app_id: trimmed_id.to_string(),
+            display_name: clean_name.to_string(),
+            show_in_notch: false, // Default wajib OFF sesuai PRD 4.1
+            auto_peek: true,
+            allow_windows_banner: registry_allow_banner.unwrap_or(true),
+            clear_from_action_center: false,
+            updated_at: now,
+        };
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO notification_app_rules
+             (app_id, display_name, show_in_notch, auto_peek, allow_windows_banner, clear_from_action_center, updated_at)
+             VALUES (?1, ?2, 0, 1, ?3, 0, ?4)",
+            params![
+                rule.app_id,
+                rule.display_name,
+                if rule.allow_windows_banner { 1 } else { 0 },
+                rule.updated_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((rule, true))
+    }
+
+    pub fn upsert_notification_app_rule(
+        &self,
+        rule: &NotificationAppRule,
+    ) -> Result<NotificationAppRule, String> {
+        let trimmed_id = rule.app_id.trim();
+        if trimmed_id.is_empty() {
+            return Err("AUMID aplikasi tidak boleh kosong.".into());
+        }
+        let clean_name = {
+            let t = rule.display_name.trim();
+            if t.is_empty() { trimmed_id } else { t }
+        };
+        let updated = NotificationAppRule {
+            app_id: trimmed_id.to_string(),
+            display_name: clean_name.to_string(),
+            show_in_notch: rule.show_in_notch,
+            auto_peek: rule.auto_peek,
+            allow_windows_banner: rule.allow_windows_banner,
+            clear_from_action_center: rule.clear_from_action_center,
+            updated_at: Self::now_utc_iso(),
+        };
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO notification_app_rules
+             (app_id, display_name, show_in_notch, auto_peek, allow_windows_banner, clear_from_action_center, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(app_id) DO UPDATE SET
+               display_name = excluded.display_name,
+               show_in_notch = excluded.show_in_notch,
+               auto_peek = excluded.auto_peek,
+               allow_windows_banner = excluded.allow_windows_banner,
+               clear_from_action_center = excluded.clear_from_action_center,
+               updated_at = excluded.updated_at",
+            params![
+                updated.app_id,
+                updated.display_name,
+                if updated.show_in_notch { 1 } else { 0 },
+                if updated.auto_peek { 1 } else { 0 },
+                if updated.allow_windows_banner { 1 } else { 0 },
+                if updated.clear_from_action_center { 1 } else { 0 },
+                updated.updated_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    pub fn get_ai_account(&self, id: &str) -> Result<Option<AiProviderAccount>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT id, provider, label, base_url, org_or_project_id, monthly_budget_usd,
+                    token_quota_limit, alert_threshold_pct, refresh_interval_sec, enabled,
+                    api_key_masked, last_alerted_date, created_at, updated_at
+             FROM ai_provider_accounts WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(AiProviderAccount {
+                    id: r.get(0)?,
+                    provider: r.get(1)?,
+                    label: r.get(2)?,
+                    base_url: r.get(3)?,
+                    org_or_project_id: r.get(4)?,
+                    monthly_budget_usd: r.get(5)?,
+                    token_quota_limit: r.get(6)?,
+                    alert_threshold_pct: r.get(7)?,
+                    refresh_interval_sec: r.get(8)?,
+                    enabled: r.get::<_, i64>(9)? != 0,
+                    api_key_masked: r.get(10)?,
+                    last_alerted_date: r.get(11)?,
+                    created_at: r.get(12)?,
+                    updated_at: r.get(13)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn get_ai_accounts(&self) -> Result<Vec<AiAccountWithLatest>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, provider, label, base_url, org_or_project_id, monthly_budget_usd,
+                        token_quota_limit, alert_threshold_pct, refresh_interval_sec, enabled,
+                        api_key_masked, last_alerted_date, created_at, updated_at
+                 FROM ai_provider_accounts
+                 ORDER BY enabled DESC, label COLLATE NOCASE ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let accounts: Vec<AiProviderAccount> = stmt
+            .query_map([], |r| {
+                Ok(AiProviderAccount {
+                    id: r.get(0)?,
+                    provider: r.get(1)?,
+                    label: r.get(2)?,
+                    base_url: r.get(3)?,
+                    org_or_project_id: r.get(4)?,
+                    monthly_budget_usd: r.get(5)?,
+                    token_quota_limit: r.get(6)?,
+                    alert_threshold_pct: r.get(7)?,
+                    refresh_interval_sec: r.get(8)?,
+                    enabled: r.get::<_, i64>(9)? != 0,
+                    api_key_masked: r.get(10)?,
+                    last_alerted_date: r.get(11)?,
+                    created_at: r.get(12)?,
+                    updated_at: r.get(13)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut latest_stmt = conn
+            .prepare(
+                "SELECT id, account_id, fetched_at, status, metric_kind, balance_usd, spent_usd,
+                        limit_usd, tokens_used, tokens_remaining, tokens_limit,
+                        requests_remaining, requests_limit, remaining_pct, reset_at, error_message
+                 FROM ai_usage_snapshots
+                 WHERE account_id = ?1
+                 ORDER BY fetched_at DESC
+                 LIMIT 1",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let mut out = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            let latest = latest_stmt
+                .query_row(params![account.id], |r| {
+                    Ok(AiUsageSnapshot {
+                        id: r.get(0)?,
+                        account_id: r.get(1)?,
+                        fetched_at: r.get(2)?,
+                        status: r.get(3)?,
+                        metric_kind: r.get(4)?,
+                        balance_usd: r.get(5)?,
+                        spent_usd: r.get(6)?,
+                        limit_usd: r.get(7)?,
+                        tokens_used: r.get(8)?,
+                        tokens_remaining: r.get(9)?,
+                        tokens_limit: r.get(10)?,
+                        requests_remaining: r.get(11)?,
+                        requests_limit: r.get(12)?,
+                        remaining_pct: r.get(13)?,
+                        reset_at: r.get(14)?,
+                        error_message: r.get(15)?,
+                    })
+                })
+                .optional()
+                .map_err(|e| e.to_string())?;
+            out.push(AiAccountWithLatest { account, latest });
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_ai_account(&self, input: &AiProviderAccountInput) -> Result<AiProviderAccount, String> {
+        let provider = input.provider.trim().to_lowercase();
+        let supported = [
+            "openrouter",
+            "deepseek",
+            "openai_admin",
+            "anthropic_admin",
+            "groq",
+            "gemini",
+        ];
+        if !supported.contains(&provider.as_str()) {
+            return Err(format!("Provider AI tidak didukung: {provider}"));
+        }
+        let label = input.label.trim();
+        if label.is_empty() {
+            return Err("Nama/label akun AI tidak boleh kosong.".into());
+        }
+
+        let id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        let existing = self.get_ai_account(&id)?;
+        let raw_key = input.api_key.as_deref().map(str::trim).unwrap_or("");
+        let api_key_masked = if !raw_key.is_empty() {
+            let secret_key = format!("ai_key:{id}");
+            crate::crypto::save_named_secret(&self.secrets_fallback_path(), &secret_key, raw_key)?;
+            crate::crypto::mask_api_key(raw_key)
+        } else if let Some(ref prev) = existing {
+            prev.api_key_masked.clone()
+        } else {
+            return Err("API Key wajib diisi untuk akun AI baru.".into());
+        };
+
+        let now = Self::now_utc_iso();
+        let created_at = existing
+            .as_ref()
+            .map(|a| a.created_at.clone())
+            .unwrap_or_else(|| now.clone());
+        let last_alerted_date = existing.as_ref().and_then(|a| a.last_alerted_date.clone());
+        let base_url = input
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let org_or_project_id = input
+            .org_or_project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let alert_threshold_pct = input
+            .alert_threshold_pct
+            .unwrap_or_else(|| existing.as_ref().map(|a| a.alert_threshold_pct).unwrap_or(20.0))
+            .clamp(1.0, 99.0);
+        let refresh_interval_sec = input
+            .refresh_interval_sec
+            .unwrap_or_else(|| existing.as_ref().map(|a| a.refresh_interval_sec).unwrap_or(300))
+            .clamp(60, 86400);
+        let enabled = input
+            .enabled
+            .unwrap_or_else(|| existing.as_ref().map(|a| a.enabled).unwrap_or(true));
+
+        let saved = AiProviderAccount {
+            id: id.clone(),
+            provider,
+            label: label.to_string(),
+            base_url,
+            org_or_project_id,
+            monthly_budget_usd: input.monthly_budget_usd.filter(|v| *v > 0.0),
+            token_quota_limit: input.token_quota_limit.filter(|v| *v > 0),
+            alert_threshold_pct,
+            refresh_interval_sec,
+            enabled,
+            api_key_masked,
+            last_alerted_date,
+            created_at,
+            updated_at: now,
+        };
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO ai_provider_accounts
+             (id, provider, label, base_url, org_or_project_id, monthly_budget_usd,
+              token_quota_limit, alert_threshold_pct, refresh_interval_sec, enabled,
+              api_key_masked, last_alerted_date, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(id) DO UPDATE SET
+               provider = excluded.provider,
+               label = excluded.label,
+               base_url = excluded.base_url,
+               org_or_project_id = excluded.org_or_project_id,
+               monthly_budget_usd = excluded.monthly_budget_usd,
+               token_quota_limit = excluded.token_quota_limit,
+               alert_threshold_pct = excluded.alert_threshold_pct,
+               refresh_interval_sec = excluded.refresh_interval_sec,
+               enabled = excluded.enabled,
+               api_key_masked = excluded.api_key_masked,
+               updated_at = excluded.updated_at",
+            params![
+                saved.id,
+                saved.provider,
+                saved.label,
+                saved.base_url,
+                saved.org_or_project_id,
+                saved.monthly_budget_usd,
+                saved.token_quota_limit,
+                saved.alert_threshold_pct,
+                saved.refresh_interval_sec,
+                if saved.enabled { 1 } else { 0 },
+                saved.api_key_masked,
+                saved.last_alerted_date,
+                saved.created_at,
+                saved.updated_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(saved)
+    }
+
+    pub fn delete_ai_account(&self, id: &str) -> Result<(), String> {
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM ai_provider_accounts WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        crate::crypto::delete_named_secret(&self.secrets_fallback_path(), &format!("ai_key:{id}"));
+        Ok(())
+    }
+
+    pub fn insert_ai_usage_snapshot(&self, snap: &AiUsageSnapshot) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO ai_usage_snapshots
+             (id, account_id, fetched_at, status, metric_kind, balance_usd, spent_usd,
+              limit_usd, tokens_used, tokens_remaining, tokens_limit,
+              requests_remaining, requests_limit, remaining_pct, reset_at, error_message)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                snap.id,
+                snap.account_id,
+                snap.fetched_at,
+                snap.status,
+                snap.metric_kind,
+                snap.balance_usd,
+                snap.spent_usd,
+                snap.limit_usd,
+                snap.tokens_used,
+                snap.tokens_remaining,
+                snap.tokens_limit,
+                snap.requests_remaining,
+                snap.requests_limit,
+                snap.remaining_pct,
+                snap.reset_at,
+                snap.error_message,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM ai_usage_snapshots
+             WHERE account_id = ?1
+               AND id NOT IN (
+                 SELECT id FROM ai_usage_snapshots
+                 WHERE account_id = ?1
+                 ORDER BY fetched_at DESC
+                 LIMIT 90
+               )",
+            params![snap.account_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_ai_usage_history(
+        &self,
+        account_id: &str,
+        limit: usize,
+    ) -> Result<Vec<AiUsageSnapshot>, String> {
+        let cap = limit.clamp(1, 90) as i64;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, account_id, fetched_at, status, metric_kind, balance_usd, spent_usd,
+                        limit_usd, tokens_used, tokens_remaining, tokens_limit,
+                        requests_remaining, requests_limit, remaining_pct, reset_at, error_message
+                 FROM ai_usage_snapshots
+                 WHERE account_id = ?1
+                 ORDER BY fetched_at DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut items: Vec<AiUsageSnapshot> = stmt
+            .query_map(params![account_id, cap], |r| {
+                Ok(AiUsageSnapshot {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    fetched_at: r.get(2)?,
+                    status: r.get(3)?,
+                    metric_kind: r.get(4)?,
+                    balance_usd: r.get(5)?,
+                    spent_usd: r.get(6)?,
+                    limit_usd: r.get(7)?,
+                    tokens_used: r.get(8)?,
+                    tokens_remaining: r.get(9)?,
+                    tokens_limit: r.get(10)?,
+                    requests_remaining: r.get(11)?,
+                    requests_limit: r.get(12)?,
+                    remaining_pct: r.get(13)?,
+                    reset_at: r.get(14)?,
+                    error_message: r.get(15)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        items.reverse();
+        Ok(items)
+    }
+
+    pub fn mark_ai_account_alerted(&self, id: &str, ymd: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE ai_provider_accounts SET last_alerted_date = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, ymd, Self::now_utc_iso()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 

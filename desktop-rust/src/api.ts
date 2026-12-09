@@ -11,6 +11,8 @@ import type {
   IslandNotificationItem,
   MediaPrivacyStatus,
   NotchHitRect,
+  NotificationAccessInfo,
+  NotificationAppRule,
   PairedDevice,
   PairingSessionInfo,
   QuietHoursConfig,
@@ -19,6 +21,10 @@ import type {
   ThemeMode,
   Transaction,
   Wallet,
+  AiAccountWithLatest,
+  AiProviderAccount,
+  AiProviderAccountInput,
+  AiUsageSnapshot,
 } from './types';
 
 export const api = {
@@ -117,6 +123,23 @@ export const api = {
     invoke<void>('dismiss_notification', { id }),
   clearNotifications: () => invoke<void>('clear_notifications'),
 
+  getNotificationRules: () =>
+    invoke<NotificationAppRule[]>('get_notification_rules'),
+  scanWindowsNotificationApps: () =>
+    invoke<NotificationAppRule[]>('scan_windows_notification_apps'),
+  updateNotificationAppRule: (rule: NotificationAppRule) =>
+    invoke<NotificationAppRule>('update_notification_app_rule', { rule }),
+  getNotificationAccessInfo: () =>
+    invoke<NotificationAccessInfo>('get_notification_access_info'),
+  requestNotificationAccess: () =>
+    invoke<NotificationAccessInfo>('request_notification_access'),
+  registerSparsePackageIdentity: (relaunch: boolean) =>
+    invoke<string>('register_sparse_package_identity', { relaunch }),
+  openWindowsNotificationSettings: () =>
+    invoke<void>('open_windows_notification_settings'),
+  simulateAppNotification: (appId: string) =>
+    invoke<string>('simulate_app_notification', { appId }),
+
   createScheduleItem: (input: ScheduleItemInput) =>
     invoke<[number, number]>('create_schedule_item', { input }),
   importScheduleFile: (filePath: string) =>
@@ -157,6 +180,17 @@ export const api = {
   updateNotchHitRect: (rect: NotchHitRect) =>
     invoke<void>('update_notch_hit_rect', { rect }),
   exitApplication: () => invoke<void>('exit_application'),
+
+  getAiAccounts: () => invoke<AiAccountWithLatest[]>('get_ai_accounts'),
+  getAiUsageHistory: (accountId: string, limit = 30) =>
+    invoke<AiUsageSnapshot[]>('get_ai_usage_history', { accountId, limit }),
+  testAiAccountConnection: (input: AiProviderAccountInput) =>
+    invoke<AiUsageSnapshot>('test_ai_account_connection', { input }),
+  saveAiAccount: (input: AiProviderAccountInput) =>
+    invoke<AiProviderAccount>('save_ai_account', { input }),
+  deleteAiAccount: (id: string) => invoke<void>('delete_ai_account', { id }),
+  refreshAiAccount: (id: string) => invoke<AiUsageSnapshot>('refresh_ai_account', { id }),
+  refreshAllAiAccounts: () => invoke<number>('refresh_all_ai_accounts'),
 };
 
 export function onTauriEvent<T>(

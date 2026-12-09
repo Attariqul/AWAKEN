@@ -230,13 +230,41 @@ export interface SyncResultDto {
 
 export interface IslandNotificationItem {
   id: string;
-  kind: 'alarm_ringing' | 'sync_activity' | 'reminder' | 'notification' | string;
+  kind: 'alarm_ringing' | 'sync_activity' | 'reminder' | 'notification' | 'app_notification' | string;
   title: string;
   subtitle: string;
   timestamp: string;
   is_read: boolean;
   alarm: Alarm | null;
   linked_habit_id: string | null;
+  source_app?: string | null;
+}
+
+export interface NotificationAppRule {
+  app_id: string;
+  display_name: string;
+  show_in_notch: boolean;
+  auto_peek: boolean;
+  allow_windows_banner: boolean;
+  clear_from_action_center: boolean;
+  updated_at: string;
+}
+
+export interface NotificationAccessInfo {
+  has_package_identity: boolean;
+  package_family_name: string | null;
+  access_status: 'allowed' | 'denied' | 'unspecified' | 'no_identity' | 'unsupported' | string;
+  listener_running: boolean;
+  detail: string;
+}
+
+export interface NotchToastPayload {
+  id: string;
+  app_id: string;
+  app_name: string;
+  title: string;
+  body: string;
+  timestamp: string;
 }
 
 export interface NotchHitRect {
@@ -253,6 +281,69 @@ export interface MediaPrivacyStatus {
   mic_apps: string[];
   camera_active: boolean;
   camera_apps: string[];
+}
+
+export type AiProviderId =
+  | 'openrouter'
+  | 'deepseek'
+  | 'openai_admin'
+  | 'anthropic_admin'
+  | 'groq'
+  | 'gemini';
+
+export interface AiProviderAccount {
+  id: string;
+  provider: AiProviderId;
+  label: string;
+  base_url: string | null;
+  org_or_project_id: string | null;
+  monthly_budget_usd: number | null;
+  token_quota_limit: number | null;
+  alert_threshold_pct: number;
+  refresh_interval_sec: number;
+  enabled: boolean;
+  api_key_masked: string;
+  last_alerted_date: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiProviderAccountInput {
+  id?: string | null;
+  provider: AiProviderId;
+  label: string;
+  api_key?: string | null;
+  base_url?: string | null;
+  org_or_project_id?: string | null;
+  monthly_budget_usd?: number | null;
+  token_quota_limit?: number | null;
+  alert_threshold_pct?: number | null;
+  refresh_interval_sec?: number | null;
+  enabled?: boolean | null;
+}
+
+export interface AiUsageSnapshot {
+  id: string;
+  account_id: string;
+  fetched_at: string;
+  status: 'ok' | 'error' | 'unconfigured' | string;
+  metric_kind: 'balance_usd' | 'spend_usd' | 'rate_limit_tokens' | string;
+  balance_usd: number | null;
+  spent_usd: number | null;
+  limit_usd: number | null;
+  tokens_used: number | null;
+  tokens_remaining: number | null;
+  tokens_limit: number | null;
+  requests_remaining: number | null;
+  requests_limit: number | null;
+  remaining_pct: number | null;
+  reset_at: string | null;
+  error_message: string | null;
+}
+
+export interface AiAccountWithLatest {
+  account: AiProviderAccount;
+  latest: AiUsageSnapshot | null;
 }
 
 export interface AppSnapshot {
@@ -279,7 +370,17 @@ export interface AppSnapshot {
   connected_ws_peer_id: string | null;
   theme_mode: ThemeMode;
   media_privacy: MediaPrivacyStatus;
+  notification_rules: NotificationAppRule[];
+  notification_access: NotificationAccessInfo;
+  ai_accounts: AiAccountWithLatest[];
 }
 
-export type ConsolePage = 'dashboard' | 'finance' | 'habits' | 'alarms' | 'sync';
+export type ConsolePage =
+  | 'dashboard'
+  | 'finance'
+  | 'habits'
+  | 'alarms'
+  | 'notifications'
+  | 'ai_tokens'
+  | 'sync';
 export type IslandTab = 'overview' | 'notifications' | 'upcoming';

@@ -3,15 +3,20 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlarmClock,
   Bell,
+  BellRing,
   CalendarClock,
   Check,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
+  Cpu,
   Flame,
   Maximize2,
   Mic,
   MicOff,
   Moon,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -22,15 +27,19 @@ import {
   X,
 } from 'lucide-react';
 import { api, formatCompactRupiah, formatRelativeTime, weekdayShortId } from '../api';
-import type {
+import {
+  AiProviderAccount,
   Alarm,
   AppSnapshot,
+  ConsolePage,
   IslandNotificationItem,
   IslandTab,
   MediaPrivacyStatus,
+  NotchToastPayload,
   ScheduleItem,
   ThemeMode,
 } from '../types';
+import { AI_PROVIDER_VISUAL, AiProviderIcon } from './AiProviderIcon';
 import { ErrorBoundary } from './ErrorBoundary';
 
 export const NOTCH_CANVAS_WIDTH = 620;
@@ -40,6 +49,10 @@ interface DynamicNotchProps {
   notifications: IslandNotificationItem[];
   mediaPrivacy: MediaPrivacyStatus;
   activeAlarm: Alarm | null;
+  activeToast: NotchToastPayload | null;
+  toastCount: number;
+  toastPosition: number;
+  toastPaused: boolean;
   resolvedTheme: 'light' | 'dark';
   themeMode: ThemeMode;
   expanded: boolean;
@@ -49,10 +62,13 @@ interface DynamicNotchProps {
   exiting?: boolean;
   onSetExpanded: (val: boolean) => void;
   onSetTab: (tab: IslandTab) => void;
-  onOpenFullConsole: (page?: 'dashboard' | 'finance' | 'habits' | 'alarms' | 'sync') => void;
+  onOpenFullConsole: (page?: ConsolePage) => void;
   onCycleTheme: () => void;
   onDismissAlarm: (markHabitDone: boolean) => void;
   onSnoozeAlarm: () => void;
+  onDismissToast: () => void;
+  onPrevToast: () => void;
+  onNextToast: () => void;
   onDismissNotification: (id: string) => void;
   onClearNotifications: () => void;
   onMarkNotificationsRead: () => void;
@@ -60,14 +76,15 @@ interface DynamicNotchProps {
   onToggleMicMute: () => void;
 }
 
-type NotchState = 'compact' | 'peek' | 'alert' | 'expanded';
+type NotchState = 'compact' | 'peek' | 'toast' | 'alert' | 'expanded';
 
 const STATE_DIMENSIONS: Record<
   NotchState,
   { width: number; height: number; radiusBottom: number }
 > = {
-  compact: { width: 228, height: 34, radiusBottom: 16 },
+  compact: { width: 272, height: 34, radiusBottom: 16 },
   peek: { width: 382, height: 68, radiusBottom: 22 },
+  toast: { width: 424, height: 92, radiusBottom: 24 },
   alert: { width: 434, height: 158, radiusBottom: 26 },
   expanded: { width: 472, height: 368, radiusBottom: 28 },
 };
@@ -79,13 +96,13 @@ function RollingDigit({ value }: { value: string }) {
   }
   return (
     <span className="relative inline-flex h-[1.15em] w-[0.62em] items-center justify-center overflow-hidden tabular-nums">
-      <AnimatePresence mode="popLayout" initial={false}>
+      <AnimatePresence initial={false}>
         <motion.span
           key={value}
           initial={{ y: '80%', opacity: 0 }}
           animate={{ y: '0%', opacity: 1 }}
           exit={{ y: '-80%', opacity: 0 }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           className="absolute inset-0 flex items-center justify-center"
         >
           {value}
@@ -95,19 +112,24 @@ function RollingDigit({ value }: { value: string }) {
   );
 }
 
-function RollingClock({
-  hh,
-  mm,
-  ss,
+const LiveRollingClock = React.memo(function LiveRollingClock({
   showSeconds,
   className = '',
 }: {
-  hh: string;
-  mm: string;
-  ss: string;
   showSeconds?: boolean;
   className?: string;
 }) {
+  const [tick, setTick] = useState(() => new Date());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setTick(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const hh = String(tick.getHours()).padStart(2, '0');
+  const mm = String(tick.getMinutes()).padStart(2, '0');
+  const ss = String(tick.getSeconds()).padStart(2, '0');
+
   return (
     <span className={`inline-flex items-center font-semibold tracking-tight tabular-nums ${className}`}>
       <RollingDigit value={hh[0]} />
@@ -124,7 +146,7 @@ function RollingClock({
       )}
     </span>
   );
-}
+});
 
 function AudioWaveform({ active }: { active: boolean }) {
   const bars = [0.45, 0.9, 0.6, 1.0, 0.72];
@@ -368,6 +390,10 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
   notifications,
   mediaPrivacy,
   activeAlarm,
+  activeToast,
+  toastCount,
+  toastPosition,
+  toastPaused,
   resolvedTheme,
   themeMode,
   expanded,
@@ -381,6 +407,9 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
   onCycleTheme,
   onDismissAlarm,
   onSnoozeAlarm,
+  onDismissToast,
+  onPrevToast,
+  onNextToast,
   onDismissNotification,
   onClearNotifications,
   onMarkNotificationsRead,
@@ -388,43 +417,50 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
   onToggleMicMute,
 }) => {
   const [now, setNow] = useState(() => new Date());
-  const [localHover, setLocalHover] = useState(false);
 
+  // Perbarui kalkulasi menit jadwal/timeline setiap 20 detik agar komponen utama tidak re-render tiap 1 detik di tengah animasi hover
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
+    const id = window.setInterval(() => setNow(new Date()), 20000);
     return () => window.clearInterval(id);
   }, []);
 
-  const isHovered = hoveredByWin32 || localHover;
+  const isHovered = hoveredByWin32;
 
   const notchState: NotchState = activeAlarm
     ? 'alert'
     : expanded
       ? 'expanded'
-      : isHovered
-        ? 'peek'
-        : 'compact';
+      : activeToast
+        ? 'toast'
+        : isHovered
+          ? 'peek'
+          : 'compact';
 
   const dims = STATE_DIMENSIONS[notchState];
   const showDetachedMic =
-    (notchState === 'compact' || notchState === 'peek') && mediaPrivacy.mic_active;
+    (notchState === 'compact' || notchState === 'peek' || notchState === 'toast') &&
+    mediaPrivacy.mic_active;
   const showDetachedCamera =
-    (notchState === 'compact' || notchState === 'peek') && mediaPrivacy.camera_active;
+    (notchState === 'compact' || notchState === 'peek' || notchState === 'toast') &&
+    mediaPrivacy.camera_active;
 
-  // Sinkronkan bounding box hit-test ke Win32 tracker agar desktop di luar notch & gelembung kanan tetap click-through
+  // Sinkronkan bounding box hit-test ke Win32 tracker setelah frame pertama animasi terlukis di GPU
   useEffect(() => {
     const left = Math.max(0, (NOTCH_CANVAS_WIDTH - dims.width) / 2 - 14);
     const detachedCount = (showDetachedMic ? 1 : 0) + (showDetachedCamera ? 1 : 0);
     const extraRight = detachedCount > 0 ? 12 + detachedCount * 42 : 0;
     const width = Math.min(NOTCH_CANVAS_WIDTH - left, dims.width + 28 + extraRight);
-    api
-      .updateNotchHitRect({
-        left,
-        top: 0,
-        width,
-        height: dims.height,
-      })
-      .catch(() => {});
+    const raf = window.requestAnimationFrame(() => {
+      api
+        .updateNotchHitRect({
+          left,
+          top: 0,
+          width,
+          height: dims.height,
+        })
+        .catch(() => {});
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [dims.width, dims.height, showDetachedMic, showDetachedCamera]);
 
   useEffect(() => {
@@ -435,7 +471,6 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
 
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
-  const ss = String(now.getSeconds()).padStart(2, '0');
   const dateLabel = useMemo(
     () =>
       now.toLocaleDateString('id-ID', {
@@ -471,11 +506,57 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
   const cardSurface = isDark
     ? 'bg-white/[0.06] border-white/[0.12] backdrop-blur-md'
     : 'bg-white/65 border-white/80 backdrop-blur-md';
+  const accentChipClass = isDark
+    ? 'bg-blue-500/20 text-blue-300'
+    : 'bg-blue-500/12 text-blue-700';
+  const accentTextClass = isDark ? 'text-blue-400' : 'text-blue-600';
 
-  const springTransition =
-    notchState === 'compact'
-      ? { type: 'spring' as const, stiffness: 440, damping: 34, mass: 0.8 }
-      : { type: 'spring' as const, stiffness: 360, damping: 28, mass: 0.85 };
+  const activeAiIndicator = useMemo(() => {
+    const enabledList = (snapshot?.ai_accounts ?? []).filter((item) => item.account.enabled);
+    if (enabledList.length === 0) {
+      return {
+        hasAccount: false,
+        isActive: false,
+        isError: false,
+        isLow: false,
+        provider: null as AiProviderAccount['provider'] | null,
+        label: 'Belum ada AI aktif',
+        pctText: '--%',
+      };
+    }
+
+    const sorted = [...enabledList].sort((a, b) => {
+      const aOk = a.latest?.status === 'ok' ? 1 : 0;
+      const bOk = b.latest?.status === 'ok' ? 1 : 0;
+      if (aOk !== bOk) return bOk - aOk;
+
+      const aHasPct = typeof a.latest?.remaining_pct === 'number' ? 1 : 0;
+      const bHasPct = typeof b.latest?.remaining_pct === 'number' ? 1 : 0;
+      if (aHasPct !== bHasPct) return bHasPct - aHasPct;
+
+      const aTime = a.latest?.fetched_at ?? '';
+      const bTime = b.latest?.fetched_at ?? '';
+      return bTime.localeCompare(aTime);
+    });
+
+    const chosen = sorted[0];
+    const latest = chosen.latest;
+    const isError = latest?.status === 'error';
+    const isActive = latest?.status === 'ok';
+    const pct = typeof latest?.remaining_pct === 'number' ? latest.remaining_pct : null;
+    const isLow = pct !== null && pct <= chosen.account.alert_threshold_pct;
+    const pctText = isError ? 'ERR' : pct !== null ? `${Math.round(pct)}%` : '--%';
+
+    return {
+      hasAccount: true,
+      isActive,
+      isError,
+      isLow,
+      provider: chosen.account.provider,
+      label: chosen.account.label,
+      pctText,
+    };
+  }, [snapshot?.ai_accounts]);
 
   // Habit stats for Overview tab
   const habitsToday = useMemo(() => {
@@ -535,8 +616,6 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
         }
         transition={{ type: 'spring', stiffness: 450, damping: 32, mass: 0.72 }}
         className="gpu-smooth pointer-events-auto relative flex items-start justify-center"
-        onMouseEnter={() => setLocalHover(true)}
-        onMouseLeave={() => setLocalHover(false)}
       >
         {/* Left MacBook Concave Shoulder Ear — menyatu persis ke tepi atas y=0 */}
         <svg
@@ -544,26 +623,22 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
           height="14"
           viewBox="0 0 14 14"
           className="shrink-0"
-          style={{ marginRight: '-1px', filter: `drop-shadow(0 2px 3px var(--notch-shadow))` }}
+          style={{ marginRight: '-1px' }}
           aria-hidden="true"
         >
           <path d="M 0 0 L 14 0 L 14 14 A 14 14 0 0 0 0 0 Z" fill={notchSurfaceColor} />
         </svg>
 
-        {/* Main Liquid MacBook Concave Notch Body */}
-        <motion.div
-          layout
-          animate={{
+        {/* Main Liquid MacBook Concave Notch Body — CSS deterministik di compositor agar bebas jitter saat unfocused */}
+        <div
+          style={{
             width: dims.width,
             height: dims.height,
             borderBottomLeftRadius: dims.radiusBottom,
             borderBottomRightRadius: dims.radiusBottom,
-          }}
-          transition={springTransition}
-          style={{
             backgroundColor: notchSurfaceColor,
-            backdropFilter: 'blur(24px) saturate(175%)',
-            WebkitBackdropFilter: 'blur(24px) saturate(175%)',
+            backdropFilter: 'blur(16px) saturate(160%)',
+            WebkitBackdropFilter: 'blur(16px) saturate(160%)',
             borderLeft: `1px solid ${notchBorderColor}`,
             borderRight: `1px solid ${notchBorderColor}`,
             borderBottom: `1px solid ${notchBorderColor}`,
@@ -571,109 +646,424 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
             boxShadow: activeAlarm
               ? 'inset 0 1px 0 rgba(255,255,255,0.16), 0 14px 36px rgba(244, 63, 94, 0.34)'
               : isDark
-                ? 'inset 0 -1px 0 rgba(255,255,255,0.08), 0 12px 32px var(--notch-shadow)'
-                : 'inset 0 -1px 0 rgba(255,255,255,0.75), 0 12px 32px var(--notch-shadow)',
+                ? 'inset 0 -1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px var(--notch-shadow)'
+                : 'inset 0 -1px 0 rgba(255, 255, 255, 0.9), 0 12px 32px var(--notch-shadow)',
           }}
-          className={`relative flex flex-col overflow-hidden ${textPrimary}`}
+          className={`notch-shell-morph ${
+            notchState === 'compact' ? 'notch-shell-collapse' : 'notch-shell-expand'
+          } relative flex flex-col overflow-hidden ${textPrimary}`}
           onClick={() => {
-            if (!expanded && !activeAlarm) {
+            if (notchState === 'toast') {
+              onDismissToast();
+              onSetTab('notifications');
+              onSetExpanded(true);
+            } else if (!expanded && !activeAlarm) {
               onSetExpanded(true);
             }
           }}
         >
-          {/* Luminous animated edge aura saat alert atau sync */}
+          {/* Luminous animated edge aura saat alert atau sync (progress bar toast dirender di dalam state toast) */}
           {(activeAlarm || syncing) && (
             <div
               className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px]"
               style={{
                 background: activeAlarm
                   ? 'linear-gradient(90deg, transparent, #f43f5e, #fb923c, transparent)'
-                  : 'linear-gradient(90deg, transparent, #3b82f6, #10b981, transparent)',
+                  : 'linear-gradient(90deg, transparent, #3b82f6, #06b6d4, transparent)',
               }}
             />
           )}
 
-          {/* STATE 1: COMPACT */}
-          {notchState === 'compact' && (
-            <div className="flex h-full w-full cursor-pointer items-center justify-between px-3.5 text-xs">
-              <div className="flex items-center gap-2">
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    snapshot?.connected_ws_peer_id
-                      ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]'
-                      : 'bg-blue-500 shadow-[0_0_8px_#3b82f6]'
-                  }`}
-                />
-                <RollingClock hh={hh} mm={mm} ss={ss} className="text-[13px]" />
-              </div>
+          <AnimatePresence initial={false}>
+            {/* STATE 1: COMPACT */}
+            {notchState === 'compact' && (
+              <motion.div
+                key="state-compact"
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.11, ease: 'easeOut' } }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                style={{
+                  width: STATE_DIMENSIONS.compact.width,
+                  height: STATE_DIMENSIONS.compact.height,
+                  left: '50%',
+                  marginLeft: -STATE_DIMENSIONS.compact.width / 2,
+                }}
+                className="absolute top-0 grid cursor-pointer grid-cols-[1fr_auto_1fr] items-center gap-1.5 px-3 text-xs will-change-[transform,opacity]"
+              >
+                <div className="flex items-center gap-2 justify-self-start">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      snapshot?.connected_ws_peer_id
+                        ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]'
+                        : 'bg-blue-400 shadow-[0_0_8px_#3b82f6]'
+                    }`}
+                  />
+                  <LiveRollingClock className="text-[13px]" />
+                </div>
 
-              <div className="flex items-center gap-2">
-                {unreadCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-1.5 py-[1px] text-[10px] font-semibold text-rose-400 tabular-nums">
-                    <Bell className="h-2.5 w-2.5" />
-                    {unreadCount}
+                {/* Tengah Notch: Ikon AI aktif (+ glow halus) + persentase sisa token */}
+                {(() => {
+                  const visual = activeAiIndicator.provider
+                    ? AI_PROVIDER_VISUAL[activeAiIndicator.provider]
+                    : null;
+                  const glowColor = activeAiIndicator.isLow
+                    ? 'rgba(251, 191, 36, 0.85)'
+                    : visual?.glowRgba ?? 'rgba(96, 165, 250, 0.8)';
+                  const iconColor = activeAiIndicator.isError
+                    ? 'text-rose-400'
+                    : activeAiIndicator.isActive
+                      ? activeAiIndicator.isLow
+                        ? 'text-amber-300'
+                        : visual?.colorClass ?? 'text-blue-400'
+                      : isDark
+                        ? 'text-slate-400/75'
+                        : 'text-slate-500/80';
+
+                  return (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenFullConsole('ai_tokens');
+                      }}
+                      title={`${activeAiIndicator.label} • Sisa kuota: ${activeAiIndicator.pctText} (klik untuk buka AI Token)`}
+                      className={`justify-self-center inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 transition ${
+                        isDark ? 'hover:bg-white/10' : 'hover:bg-slate-900/[0.06]'
+                      }`}
+                    >
+                      <span className="relative flex h-4 w-4 items-center justify-center">
+                        {activeAiIndicator.isActive && (
+                          <span
+                            aria-hidden="true"
+                            className="ai-glow-aura pointer-events-none absolute -inset-1 rounded-full blur-[5px]"
+                            style={{ backgroundColor: glowColor }}
+                          />
+                        )}
+                        <span
+                          className={`relative z-10 flex items-center justify-center ${iconColor}`}
+                          style={
+                            activeAiIndicator.isActive
+                              ? {
+                                  filter: `drop-shadow(0 0 5px ${glowColor}) drop-shadow(0 0 2px ${glowColor})`,
+                                }
+                              : undefined
+                          }
+                        >
+                          <AiProviderIcon
+                            provider={activeAiIndicator.provider}
+                            className="h-3.5 w-3.5"
+                          />
+                        </span>
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold leading-none tabular-nums ${
+                          activeAiIndicator.isError
+                            ? 'text-rose-400'
+                            : activeAiIndicator.isLow
+                              ? 'text-amber-400'
+                              : activeAiIndicator.isActive
+                                ? isDark
+                                  ? 'text-slate-100'
+                                  : 'text-slate-800'
+                                : textMuted
+                        }`}
+                      >
+                        {activeAiIndicator.pctText}
+                      </span>
+                    </button>
+                  );
+                })()}
+
+                <div className="flex items-center gap-1.5 justify-self-end">
+                  {unreadCount > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-1.5 py-[1px] text-[10px] font-semibold text-rose-400 tabular-nums">
+                      <Bell className="h-2.5 w-2.5" />
+                      {unreadCount}
+                    </span>
+                  )}
+                  <span className={`flex items-center gap-1 text-[11px] font-medium tabular-nums ${textMuted}`}>
+                    <Clock className="h-3 w-3 opacity-80" />
+                    {nextUp.time}
                   </span>
-                )}
-                <span className={`flex items-center gap-1 text-[11px] font-medium tabular-nums ${textMuted}`}>
-                  <Clock className="h-3 w-3 opacity-80" />
-                  {nextUp.time}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* STATE 2: PEEK (Hover) */}
-          {notchState === 'peek' && (
-            <div className="flex h-full w-full cursor-pointer items-center justify-between gap-2 px-4 py-2">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/15 text-blue-400">
-                  <Sparkles className="h-4 w-4" />
                 </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <RollingClock hh={hh} mm={mm} ss={ss} showSeconds className="text-sm" />
-                    <span className={`text-[11px] ${textMuted}`}>{dateLabel}</span>
+              </motion.div>
+            )}
+
+            {/* STATE 2: PEEK (Hover) */}
+            {notchState === 'peek' && (
+              <motion.div
+                key="state-peek"
+                initial={{ opacity: 0, scale: 0.96, y: -2 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.11, ease: 'easeOut' } }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                style={{
+                  width: STATE_DIMENSIONS.peek.width,
+                  height: STATE_DIMENSIONS.peek.height,
+                  left: '50%',
+                  marginLeft: -STATE_DIMENSIONS.peek.width / 2,
+                }}
+                className="absolute top-0 flex cursor-pointer items-center justify-between gap-2 px-4 py-2 will-change-[transform,opacity]"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${accentChipClass}`}>
+                    <Sparkles className="h-4 w-4" />
                   </div>
-                  <p className={`truncate text-[11px] ${textMuted}`}>
-                    Berikutnya: <span className={`font-medium ${textPrimary}`}>{nextUp.label}</span> ({nextUp.time})
-                  </p>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <LiveRollingClock showSeconds className="text-sm" />
+                      <span className={`text-[11px] ${textMuted}`}>{dateLabel}</span>
+                    </div>
+                    <p className={`truncate text-[11px] ${textMuted}`}>
+                      Berikutnya: <span className={`font-medium ${textPrimary}`}>{nextUp.label}</span> ({nextUp.time})
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                {unreadCount > 0 && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetTab('notifications');
+                        onSetExpanded(true);
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-rose-500/15 px-2 text-[11px] font-semibold text-rose-400 transition hover:bg-rose-500/25"
+                      title="Lihat Notifikasi"
+                    >
+                      <Bell className="h-3 w-3" />
+                      {unreadCount}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSetTab('notifications');
-                      onSetExpanded(true);
+                      onOpenFullConsole();
                     }}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-rose-500/15 px-2 text-[11px] font-semibold text-rose-400 transition hover:bg-rose-500/25"
-                    title="Lihat Notifikasi"
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition ${
+                      isDark
+                        ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30'
+                        : 'bg-blue-500/12 text-blue-700 hover:bg-blue-500/20'
+                    }`}
+                    title="Buka Jendela Penuh (Ctrl+Alt+W)"
                   >
-                    <Bell className="h-3 w-3" />
-                    {unreadCount}
+                    <Maximize2 className="h-3.5 w-3.5" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenFullConsole();
-                  }}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-blue-500/15 text-blue-400 transition hover:bg-blue-500/25"
-                  title="Buka Jendela Penuh (Ctrl+Alt+W)"
-                >
-                  <Maximize2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
+                </div>
+              </motion.div>
+            )}
 
-          {/* STATE 3: ALERT AUTO-EXPAND (Alarm Berbunyi) */}
-          {notchState === 'alert' && activeAlarm && (
-            <div className="flex h-full w-full flex-col justify-between p-4">
+            {/* STATE 2B: AUTO-PEEK TOAST (Notifikasi Aplikasi Terpilih + Navigasi Cepat & Antrean) */}
+            {notchState === 'toast' && activeToast && (
+              <motion.div
+                key={`state-toast-${activeToast.id}`}
+                initial={{ opacity: 0, scale: 0.96, y: -3 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: -3, transition: { duration: 0.12, ease: 'easeOut' } }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                style={{
+                  width: STATE_DIMENSIONS.toast.width,
+                  height: STATE_DIMENSIONS.toast.height,
+                  left: '50%',
+                  marginLeft: -STATE_DIMENSIONS.toast.width / 2,
+                }}
+                className="absolute top-0 flex cursor-pointer flex-col justify-between px-3.5 pt-2 pb-2 will-change-[transform,opacity]"
+              >
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] ${accentChipClass}`}>
+                      <BellRing className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`max-w-[110px] truncate rounded-md px-1.5 py-[1px] text-[10px] font-bold ${accentChipClass}`}>
+                          {activeToast.app_name}
+                        </span>
+                        <span className="truncate text-xs font-bold">{activeToast.title}</span>
+                      </div>
+                      <p className={`mt-0.5 truncate text-[11px] ${textMuted}`}>
+                        {activeToast.body}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    {toastCount > 1 && (
+                      <div
+                        className={`flex items-center rounded-lg border px-1 py-0.5 ${
+                          isDark
+                            ? 'border-white/10 bg-white/[0.06]'
+                            : 'border-slate-300/70 bg-white/70'
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          aria-label="Notifikasi sebelumnya"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPrevToast();
+                          }}
+                          className={`inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-secondary)] ${
+                            isDark ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-900/10 hover:text-slate-900'
+                          }`}
+                          title="Notifikasi sebelumnya"
+                        >
+                          <ChevronLeft className="h-3 w-3" />
+                        </button>
+                        <span className={`px-1 text-[10px] font-semibold tabular-nums ${textMuted}`}>
+                          {toastPosition}/{toastCount}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Notifikasi berikutnya"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNextToast();
+                          }}
+                          className={`inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-secondary)] ${
+                            isDark ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-900/10 hover:text-slate-900'
+                          }`}
+                          title="Notifikasi berikutnya"
+                        >
+                          <ChevronRight className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-label="Tutup popup notifikasi"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDismissToast();
+                      }}
+                      className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition ${
+                        isDark
+                          ? 'text-slate-400 hover:bg-white/10 hover:text-slate-200'
+                          : 'text-slate-500 hover:bg-slate-900/10 hover:text-slate-800'
+                      }`}
+                      title="Tutup Auto-Peek"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bilah Navigasi Cepat Pop-Out */}
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDismissToast();
+                        onSetTab('notifications');
+                        onSetExpanded(true);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
+                        isDark
+                          ? 'bg-blue-500/25 text-blue-200 hover:bg-blue-500/35'
+                          : 'bg-blue-500/15 text-blue-700 hover:bg-blue-500/25'
+                      }`}
+                      title="Buka tab Notifikasi di Notch"
+                    >
+                      <Bell className="h-2.5 w-2.5" />
+                      Notifikasi
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDismissToast();
+                        onSetTab('overview');
+                        onSetExpanded(true);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
+                        isDark
+                          ? 'bg-white/[0.08] text-slate-200 hover:bg-white/[0.14]'
+                          : 'bg-slate-900/[0.06] text-slate-700 hover:bg-slate-900/[0.12]'
+                      }`}
+                      title="Buka tab Ikhtisar di Notch"
+                    >
+                      <Sparkles className="h-2.5 w-2.5" />
+                      Ikhtisar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDismissToast();
+                        onSetTab('upcoming');
+                        onSetExpanded(true);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
+                        isDark
+                          ? 'bg-white/[0.08] text-slate-200 hover:bg-white/[0.14]'
+                          : 'bg-slate-900/[0.06] text-slate-700 hover:bg-slate-900/[0.12]'
+                      }`}
+                      title="Buka tab Mendatang di Notch"
+                    >
+                      <CalendarClock className="h-2.5 w-2.5" />
+                      Mendatang
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDismissToast();
+                        onOpenFullConsole('notifications');
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
+                        isDark
+                          ? 'bg-white/[0.08] text-slate-200 hover:bg-white/[0.14]'
+                          : 'bg-slate-900/[0.06] text-slate-700 hover:bg-slate-900/[0.12]'
+                      }`}
+                      title="Buka Filter Notifikasi di Console Penuh"
+                    >
+                      <SlidersHorizontal className="h-2.5 w-2.5" />
+                      Filter
+                    </button>
+                  </div>
+
+                  {toastPaused && (
+                    <span className="rounded bg-amber-500/15 px-1.5 py-[1px] text-[9px] font-semibold text-amber-400">
+                      Dijeda
+                    </span>
+                  )}
+                </div>
+
+                {/* Bilah progres GPU 5 detik (otomatis pause saat hover) */}
+                <div
+                  key={activeToast.id}
+                  className="notch-toast-progress pointer-events-none absolute inset-x-0 bottom-0 h-[2px]"
+                  style={{
+                    background: 'linear-gradient(90deg, #3b82f6, #06b6d4)',
+                    animationPlayState: toastPaused ? 'paused' : 'running',
+                  }}
+                />
+              </motion.div>
+            )}
+
+            {/* STATE 3: ALERT AUTO-EXPAND (Alarm Berbunyi) */}
+            {notchState === 'alert' && activeAlarm && (
+              <motion.div
+                key="state-alert"
+                initial={{ opacity: 0, scale: 0.97 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                style={{
+                  width: STATE_DIMENSIONS.alert.width,
+                  height: STATE_DIMENSIONS.alert.height,
+                  left: '50%',
+                  marginLeft: -STATE_DIMENSIONS.alert.width / 2,
+                }}
+                className="absolute top-0 flex flex-col justify-between p-4 will-change-[transform,opacity]"
+              >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/20 text-rose-400">
@@ -731,18 +1121,31 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                   Tunda {activeAlarm.snooze_min}m
                 </button>
               </div>
-            </div>
-          )}
+              </motion.div>
+            )}
 
-          {/* STATE 4: EXPANDED 3-TAB HUB */}
-          {notchState === 'expanded' && (
-            <div className="flex h-full w-full flex-col overflow-hidden px-4 pt-2.5 pb-3">
-              {/* Top Bar (shrink-0) */}
-              <div className="flex shrink-0 items-center justify-between gap-2 pb-2">
-                <div className="flex items-center gap-2.5">
-                  <RollingClock hh={hh} mm={mm} ss={ss} showSeconds className="text-base" />
-                  <span className={`text-[11px] font-medium ${textMuted}`}>{dateLabel}</span>
-                </div>
+            {/* STATE 4: EXPANDED 3-TAB HUB */}
+            {notchState === 'expanded' && (
+              <motion.div
+                key="state-expanded"
+                initial={{ opacity: 0, scale: 0.97, y: -4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97, y: -4, transition: { duration: 0.11, ease: 'easeOut' } }}
+                transition={{ duration: 0.19, ease: [0.22, 1, 0.36, 1] }}
+                style={{
+                  width: STATE_DIMENSIONS.expanded.width,
+                  height: STATE_DIMENSIONS.expanded.height,
+                  left: '50%',
+                  marginLeft: -STATE_DIMENSIONS.expanded.width / 2,
+                }}
+                className="absolute top-0 flex flex-col overflow-hidden px-4 pt-2.5 pb-3 will-change-[transform,opacity]"
+              >
+                {/* Top Bar (shrink-0) */}
+                <div className="flex shrink-0 items-center justify-between gap-2 pb-2">
+                  <div className="flex items-center gap-2.5">
+                    <LiveRollingClock showSeconds className="text-base" />
+                    <span className={`text-[11px] font-medium ${textMuted}`}>{dateLabel}</span>
+                  </div>
 
                 <div className="flex items-center gap-1">
                   <button
@@ -759,7 +1162,9 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                     type="button"
                     onClick={() => onOpenFullConsole()}
                     className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition ${
-                      isDark ? 'bg-blue-500/15 text-blue-400 hover:bg-blue-500/25' : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                      isDark
+                        ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30'
+                        : 'bg-blue-500/12 text-blue-700 hover:bg-blue-500/20'
                     }`}
                     title="Buka AWAKEN Console Penuh"
                   >
@@ -783,8 +1188,8 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
               <div
                 className={`mb-2.5 grid shrink-0 grid-cols-3 gap-1 rounded-xl border p-1 backdrop-blur-md ${
                   isDark
-                    ? 'border-white/10 bg-white/[0.06]'
-                    : 'border-white/75 bg-white/45'
+                    ? 'border-white/[0.1] bg-white/[0.04]'
+                    : 'border-white/80 bg-white/50'
                 }`}
               >
                 {(
@@ -817,8 +1222,8 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                           transition={{ type: 'spring', stiffness: 460, damping: 32 }}
                           className={`absolute inset-0 rounded-lg border ${
                             isDark
-                              ? 'border-white/20 bg-blue-500/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]'
-                              : 'border-white bg-white/85 shadow-sm'
+                              ? 'border-white/20 bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                              : 'border-white/90 bg-white/85 shadow-sm'
                           }`}
                         />
                       )}
@@ -828,6 +1233,55 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                   );
                 })}
               </div>
+
+              {/* Inline Pop-Out Banner saat Notch terbuka di tab lain */}
+              {activeToast && activeTab !== 'notifications' && (
+                <div
+                  className={`mb-2 flex shrink-0 items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 ${
+                    isDark
+                      ? 'border-blue-400/30 bg-blue-500/15'
+                      : 'border-blue-500/25 bg-blue-500/10'
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <BellRing className={`h-3.5 w-3.5 shrink-0 ${accentTextClass}`} />
+                    <span className={`max-w-[96px] shrink-0 truncate rounded px-1.5 py-[1px] text-[9px] font-bold ${accentChipClass}`}>
+                      {activeToast.app_name}
+                    </span>
+                    <span className="truncate text-[11px] font-medium">
+                      {activeToast.title}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetTab('notifications');
+                        onDismissToast();
+                      }}
+                      className="rounded-md bg-[var(--primary)] px-2 py-0.5 text-[10px] font-semibold text-white transition hover:opacity-90"
+                    >
+                      Lihat
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Tutup banner notifikasi"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDismissToast();
+                      }}
+                      className={`rounded-md p-0.5 transition ${
+                        isDark
+                          ? 'text-slate-400 hover:bg-white/10 hover:text-slate-200'
+                          : 'text-slate-500 hover:bg-slate-900/10'
+                      }`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Tab Content Body — MUST use flex-1 min-h-0 overflow-hidden agar scroll di dalamnya bounded & bebas grey-box bug */}
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -925,7 +1379,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenFullConsole('finance')}
-                          className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition hover:border-blue-500/50 ${cardSurface}`}
+                          className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition hover:border-blue-500/40 ${cardSurface}`}
                         >
                           <div className="flex w-full items-center justify-between">
                             <span className={`text-[10px] font-medium ${textMuted}`}>Total Saldo</span>
@@ -967,17 +1421,95 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                         </div>
                       </div>
 
+                      {/* AI Token Compact Card */}
+                      {(snapshot?.ai_accounts?.filter((a) => a.account.enabled).length ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenFullConsole('ai_tokens')}
+                          className={`w-full rounded-xl border p-2.5 text-left transition hover:border-blue-500/40 ${cardSurface}`}
+                        >
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="flex items-center gap-1.5 text-[11px] font-semibold">
+                              <Cpu className={`h-3.5 w-3.5 ${accentTextClass}`} />
+                              AI Token & Kuota
+                            </span>
+                            <span className={`text-[10px] font-medium ${accentTextClass}`}>
+                              Kelola
+                            </span>
+                          </div>
+                          <div className="space-y-1.5">
+                            {snapshot!.ai_accounts
+                              .filter((a) => a.account.enabled)
+                              .slice(0, 2)
+                              .map((item) => {
+                                const latest = item.latest;
+                                const pct = latest?.remaining_pct ?? null;
+                                const isErr = latest?.status === 'error';
+                                const isLow =
+                                  pct !== null && pct <= item.account.alert_threshold_pct;
+                                const metricText = isErr
+                                  ? 'Error'
+                                  : typeof latest?.balance_usd === 'number'
+                                    ? `$${latest.balance_usd.toFixed(2)}`
+                                    : typeof latest?.tokens_remaining === 'number'
+                                      ? `${latest.tokens_remaining >= 1000 ? `${(latest.tokens_remaining / 1000).toFixed(1)}K` : latest.tokens_remaining} tok`
+                                      : pct !== null
+                                        ? `${pct.toFixed(0)}%`
+                                        : 'Aktif';
+                                return (
+                                  <div key={item.account.id} className="space-y-0.5">
+                                    <div className="flex items-center justify-between text-[10px]">
+                                      <span className="truncate font-medium">
+                                        {item.account.label}
+                                      </span>
+                                      <span
+                                        className={`ml-2 shrink-0 font-semibold tabular-nums ${
+                                          isErr
+                                            ? 'text-rose-400'
+                                            : isLow
+                                              ? 'text-amber-400'
+                                              : textMuted
+                                        }`}
+                                      >
+                                        {metricText}
+                                      </span>
+                                    </div>
+                                    <div
+                                      className={`h-1 w-full overflow-hidden rounded-full ${
+                                        isDark ? 'bg-white/10' : 'bg-slate-200'
+                                      }`}
+                                    >
+                                      <div
+                                        className={`h-full rounded-full ${
+                                          isErr
+                                            ? 'bg-rose-500'
+                                            : isLow
+                                              ? 'bg-amber-500'
+                                              : 'bg-blue-500'
+                                        }`}
+                                        style={{
+                                          width: `${pct !== null ? Math.max(pct, 6) : 100}%`,
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        </button>
+                      )}
+
                       {/* Jadwal Hari Ini & Pengingat 15 Menit */}
                       <div className={`rounded-xl border p-2.5 ${cardSurface}`}>
                         <div className="mb-1.5 flex items-center justify-between">
                           <span className="flex items-center gap-1.5 text-[11px] font-semibold">
-                            <CalendarClock className="h-3.5 w-3.5 text-blue-500" />
+                            <CalendarClock className={`h-3.5 w-3.5 ${accentTextClass}`} />
                             Jadwal Hari Ini
                           </span>
                           <button
                             type="button"
                             onClick={() => onOpenFullConsole('alarms')}
-                            className="text-[10px] font-medium text-blue-500 hover:underline"
+                            className={`text-[10px] font-medium hover:underline ${accentTextClass}`}
                           >
                             Kelola
                           </button>
@@ -992,7 +1524,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                               <div
                                 key={s.id}
                                 className={`flex items-center justify-between rounded-lg px-2 py-1 text-[11px] ${
-                                  isDark ? 'bg-slate-800/60' : 'bg-slate-100/80'
+                                  isDark ? 'bg-white/[0.04]' : 'bg-slate-900/[0.04]'
                                 }`}
                               >
                                 <span className="truncate font-medium">{s.title}</span>
@@ -1019,16 +1551,31 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                         <span className={`text-[11px] font-medium ${textMuted}`}>
                           {notifications.length} aktivitas & pengingat
                         </span>
-                        {notifications.length > 0 && (
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={onClearNotifications}
-                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-rose-400 transition hover:bg-rose-500/15"
+                            onClick={() => onOpenFullConsole('notifications')}
+                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
+                              isDark
+                                ? 'text-blue-300 hover:bg-blue-500/15'
+                                : 'text-blue-600 hover:bg-blue-500/10'
+                            }`}
+                            title="Atur aplikasi mana yang tampil di Dynamic Notch"
                           >
-                            <Trash2 className="h-3 w-3" />
-                            Bersihkan
+                            <SlidersHorizontal className="h-3 w-3" />
+                            Filter App
                           </button>
-                        )}
+                          {notifications.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={onClearNotifications}
+                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-rose-400 transition hover:bg-rose-500/15"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Bersihkan
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {notifications.length === 0 ? (
@@ -1056,9 +1603,16 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                                           ? 'bg-amber-500'
                                           : item.kind === 'sync_activity'
                                             ? 'bg-emerald-500'
-                                            : 'bg-blue-500'
+                                            : item.kind === 'app_notification'
+                                              ? 'bg-sky-400'
+                                              : 'bg-blue-500'
                                     }`}
                                   />
+                                  {item.source_app && (
+                                    <span className={`shrink-0 rounded px-1.5 py-[1px] text-[9px] font-bold ${accentChipClass}`}>
+                                      {item.source_app}
+                                    </span>
+                                  )}
                                   <p className="truncate text-xs font-semibold">{item.title}</p>
                                 </div>
                                 <p className={`mt-0.5 line-clamp-2 text-[11px] ${textMuted}`}>
@@ -1097,7 +1651,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                                 upcomingTimeline[0].kind === 'alarm'
                                   ? 'bg-amber-500/20 text-amber-400'
-                                  : 'bg-blue-500/20 text-blue-400'
+                                  : accentChipClass
                               }`}
                             >
                               {upcomingTimeline[0].kind === 'alarm' ? (
@@ -1114,7 +1668,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                                       ? 'bg-emerald-500/20 text-emerald-400'
                                       : upcomingTimeline[0].kind === 'alarm'
                                         ? 'bg-amber-500/20 text-amber-400'
-                                        : 'bg-blue-500/20 text-blue-400'
+                                        : accentChipClass
                                   }`}
                                 >
                                   {upcomingTimeline[0].isNow ? 'Berlangsung' : 'Berikutnya'}
@@ -1135,7 +1689,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                             className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
                               upcomingTimeline[0].isNow
                                 ? 'bg-emerald-500/15 text-emerald-400'
-                                : 'bg-blue-500/15 text-blue-400'
+                                : accentChipClass
                             }`}
                           >
                             {upcomingTimeline[0].countdownLabel}
@@ -1165,7 +1719,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                                 {item.kind === 'alarm' ? (
                                   <AlarmClock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                                 ) : (
-                                  <CalendarClock className="h-3.5 w-3.5 shrink-0 text-blue-400" />
+                                  <CalendarClock className={`h-3.5 w-3.5 shrink-0 ${accentTextClass}`} />
                                 )}
                                 <div className="min-w-0">
                                   <p className="truncate text-xs font-semibold">{item.title}</p>
@@ -1195,7 +1749,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => onOpenFullConsole('habits')}
-                                  className="text-[10px] font-medium text-blue-500 hover:underline"
+                                  className={`text-[10px] font-medium hover:underline ${accentTextClass}`}
                                 >
                                   Detail
                                 </button>
@@ -1205,7 +1759,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                                   <div
                                     key={h.id}
                                     className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[11px] ${
-                                      isDark ? 'bg-slate-800/55' : 'bg-slate-100/80'
+                                      isDark ? 'bg-white/[0.04]' : 'bg-slate-900/[0.04]'
                                     }`}
                                   >
                                     <span className="truncate font-medium">{h.title}</span>
@@ -1229,7 +1783,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenFullConsole('alarms')}
-                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-blue-500"
+                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-white transition hover:opacity-90"
                         >
                           <CalendarClock className="h-3.5 w-3.5" />
                           Kelola Jadwal & Alarm
@@ -1239,9 +1793,10 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
                   )}
                 </ErrorBoundary>
               </div>
-            </div>
-          )}
-        </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
 
         {/* Right MacBook Concave Shoulder Ear */}
         <svg
@@ -1249,7 +1804,7 @@ export const DynamicNotch: React.FC<DynamicNotchProps> = ({
           height="14"
           viewBox="0 0 14 14"
           className="shrink-0"
-          style={{ marginLeft: '-1px', filter: `drop-shadow(0 2px 3px var(--notch-shadow))` }}
+          style={{ marginLeft: '-1px' }}
           aria-hidden="true"
         >
           <path d="M 14 0 L 0 0 L 0 14 A 14 14 0 0 1 14 0 Z" fill={notchSurfaceColor} />

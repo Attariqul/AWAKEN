@@ -4,23 +4,23 @@
 
 # ✦ A W A K E N ✦
 
-### *Offline-First Personal Operations Ecosystem* — Mobile & Glassmorphism Smart Notch
+### *Offline-First Personal Operations & Online AI Token Ecosystem* — Mobile & Glassmorphism Smart Notch
 
-**Sinkronisasi P2P Terenkripsi • Smart Notch (Rust) • Keuangan 4 Timeline • Habit & Streak • Alarm Cerdas**
+**Sinkronisasi P2P Terenkripsi • Smart Notch (Rust) • Filter Notifikasi Desktop • AI Token Tracker • Keuangan 4 Timeline • Habit & Streak • Alarm Cerdas**
 
 <br />
 
-[![Version](https://img.shields.io/badge/Version-v2.2.0-2563EB?style=for-the-badge)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v3.0.1-2563EB?style=for-the-badge)](./CHANGELOG.md)
 [![Desktop](https://img.shields.io/badge/Windows%20Desktop-Rust%20%2B%20Tauri%20v2-EA580C?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust)
 [![UI](https://img.shields.io/badge/Notch%20UI-React%2019%20%2B%20Framer%20Motion-0EA5E9?style=for-the-badge&logo=react&logoColor=white)](./desktop-rust/src)
 [![Mobile](https://img.shields.io/badge/Android-Flutter%203.47%2B-02569B?style=for-the-badge&logo=flutter&logoColor=white)](./lib)
 [![Database](https://img.shields.io/badge/SQLite-WAL%20Schema%20v2-0F172A?style=for-the-badge&logo=sqlite&logoColor=white)](./desktop-rust/src-tauri/src/db.rs)
 [![Security](https://img.shields.io/badge/LAN%20Sync-X25519%20%2B%20AES--256--GCM%20%2B%20HMAC-16A34A?style=for-the-badge)](#enkripsi--keamanan-jaringan-threat-model)
-[![Tests](https://img.shields.io/badge/Verified%20Tests-48%20Flutter%20%2B%207%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
+[![Tests](https://img.shields.io/badge/Verified%20Tests-48%20Flutter%20%2B%2011%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
 
 <br />
 
-*100% lokal tanpa server cloud • Zero Telemetry • State deterministik • Sync kilat antarperangkat via Wi-Fi lokal*
+*Data produktivitas lokal & privat via Wi-Fi LAN • Koneksi HTTPS opsional hanya untuk pelacakan kuota 6 provider AI (API Key tersimpan di Windows Credential Vault lokal) • Zero Telemetry*
 
 <br />
 
@@ -30,11 +30,11 @@
 
 ## ✨ Mengapa AWAKEN?
 
-Sebagian besar aplikasi produktivitas memaksa data pribadi Anda melewati server cloud, lambat saat offline, dan terpisah-pisah antar-aplikasi. **AWAKEN** menyatukan **Keuangan**, **Habit Streak**, **Alarm Cerdas**, dan **Jadwal Mingguan** ke dalam satu ekosistem lokal yang sinkron langsung antara **Smartphone Android** dan **Laptop/PC Windows**:
+Sebagian besar aplikasi produktivitas memaksa data pribadi Anda melewati server cloud, lambat saat offline, dan terpisah-pisah antar-aplikasi. **AWAKEN** menyatukan **Keuangan**, **Habit Streak**, **Alarm Cerdas**, **Jadwal Mingguan**, **Filter Notifikasi Desktop**, dan **AI Token Tracker Online** ke dalam satu ekosistem lokal (*desktop + Android*) dengan sinkronisasi LAN terenkripsi:
 
 | Node Perangkat | Teknologi Inti | Fokus Pengalaman |
 | :--- | :--- | :--- |
-| **Desktop (`desktop-rust/`)** | **Rust + Tauri v2 + React 19 + Tailwind CSS v4 + Framer Motion + Win32 Native** | **Smart Notch** menempel rata di tepi atas layar (`y = 0`), tema **Glassmorphism Terang/Gelap**, navigasi *hover-to-switch*, gelembung sensor **Mic & Kamera**, serta Console penuh. |
+| **Desktop (`desktop-rust/`)** | **Rust + Tauri v2 + React 19 + Tailwind CSS v4 + Framer Motion + Win32 Native** | **Smart Notch** menempel rata di tepi atas layar (`y = 0`), indikator AI aktif glow & sisa kuota di tengah Notch, Filter Notifikasi per-app (Sparse MSIX), tema **Glassmorphism Terang/Gelap**, gelembung sensor **Mic & Kamera**, serta Console penuh. |
 | **Mobile (`lib/`)** | **Flutter (Dart) + Riverpod + SQLite WAL + MobileScanner v7** | Antarmuka *Bento Grid*, diagram keuangan interaktif, pemindai QR kamera Android, dan manajemen izin alarm *HyperOS-ready* (*Exact Alarm*, *Autostart*, *Battery Saver*). |
 
 ---
@@ -47,13 +47,14 @@ Dirancang ulang dari awal di atas **Rust + Tauri v2 + WebView2 Transparan** deng
 
 - **Menempel Sempurna (`y = 0`, Tanpa Gap):** Posisi jendela presisi di tepi atas monitor dilengkapi **kurva cekung (*shoulder ears*)** di sisi kiri & kanan sehingga menyatu langsung dengan bezel atas layar.
 - **Tembus Klik Cerdas (Win32 Hit-Testing 16ms):** Area transparan di luar Notch otomatis `click-through` ke jendela kerja Anda di belakangnya; mengarahkan kursor tepat ke kapsul memicu animasi *Peek* tanpa mencuri fokus secara paksa.
-- **4 Status Dinamis Cair:**
-  1. **Compact** — Jam *rolling digits* (`tabular-nums`), titik status live, lencana notifikasi belum dibaca, dan jam jadwal/alarm terdekat.
-  2. **Peek (Hover)** — Tanggal lengkap, jam berdetik, pratinjau agenda terdekat, serta tombol buka Console penuh.
-  3. **Alert Alarm (Auto-Expand)** — Aura garis bercahaya (*luminous border sweep*), visualizer *audio waveform*, aksi **Matikan**, **Tunda**, atau **+ Tandai Habit Selesai**.
-  4. **Expanded Hub (3 Tab Ringkas):**
-     - **Ikhtisar** — Kartu sensor **Mikrofon & Kamera** (+ kontrol 1-klik Mute), saldo dompet, habit hari ini, dan jadwal hari ini.
-     - **Notifikasi** — Umpan aktivitas & pengingat jadwal otomatis **15 menit sebelum mulai** dengan scroll area terikat (*bounded*).
+- **5 Status Dinamis Cair:**
+  1. **Compact (`272×34px`)** — Jam *rolling digits* (`tabular-nums`) di kiri, **ikon AI aktif dengan aura glow + persentase sisa token (`XX%`) di bagian tengah**, serta lencana notifikasi belum dibaca & jam agenda terdekat di kanan.
+  2. **Peek (Hover)** — Animasi ekspansi `.notch-shell-morph` deterministik di compositor GPU (WebView2 `backgroundThrottling: "disabled"` + Win32 hysteresis) menampilkan tanggal, jam berdetik, agenda terdekat, dan tombol buka Console penuh.
+  3. **Auto-Peek Toast (`awaken://notch-toast`)** — Popup notifikasi Glassmorphism 5 detik dengan antrean multi-toast (`prev`/`next`), jeda countdown saat kursor hover di atas toast, serta bilah navigasi cepat (**Notifikasi**, **Ikhtisar**, **Mendatang**, **Filter**). Otomatis beralih ke mode senyap saat **Fullscreen / Quiet Hours** aktif.
+  4. **Alert Alarm (Auto-Expand)** — Aura garis bercahaya (*luminous border sweep*), visualizer *audio waveform*, aksi **Matikan**, **Tunda**, atau **+ Tandai Habit Selesai**.
+  5. **Expanded Hub (3 Tab Ringkas):**
+     - **Ikhtisar** — Kartu sensor **Mikrofon & Kamera** (+ kontrol 1-klik Mute), ringkasan saldo & habit hari ini, kartu **AI Token & Kuota** aktif, dan jadwal hari ini.
+     - **Notifikasi** — Umpan aktivitas, notifikasi aplikasi Windows terpilih, dan pengingat jadwal otomatis **15 menit sebelum mulai** dengan scroll area terikat (*bounded*).
      - **Mendatang** — Timeline kronologis jadwal berlangsung/berikutnya, hitung mundur alarm aktif beserta habit terkait, serta daftar habit harian yang belum dicentang.
 - **Gelembung Sensor Terpisah (*Detached Privacy Satellites*):**
   - Saat **Mikrofon** aktif (dipantau via *Windows CapabilityAccessManager* & *WASAPI Active Capture Session*) atau **Kamera** aktif—**termasuk mode preview-only** (dipantau hingga level perangkat keras `DEVPKEY_Device_PowerData == D0`)—pil indikator terpisah otomatis muncul dengan animasi *spring* di **sebelah kanan Notch**.
@@ -61,7 +62,7 @@ Dirancang ulang dari awal di atas **Rust + Tauri v2 + WebView2 Transparan** deng
   - Saat tidak digunakan, gelembung otomatis menghilang menyisakan Notch utama saja.
 - **Glassmorphism Terang/Gelap + Navigasi *Hover-to-Switch*:**
   - Seluruh Notch & jendela Console *frameless* mengikuti mode Terang, Gelap, atau Sistem.
-  - Mengarahkan kursor ke menu sidebar (*Dasbor*, *Keuangan*, *Habit*, *Alarm & Jadwal*, *Sync LAN*), tab Notch, maupun filter timeline keuangan langsung berpindah secara fluid tanpa perlu klik.
+  - Mengarahkan kursor ke menu sidebar (*Dasbor*, *Keuangan*, *Habit*, *Alarm & Jadwal*, *Filter Notifikasi*, *AI Token*, *Sync LAN*), tab Notch, maupun filter timeline keuangan langsung berpindah secara fluid tanpa perlu klik.
 
 #### Pintasan Keyboard Cerdas (*Smart Global Hotkey Guard*)
 
@@ -79,7 +80,25 @@ Dirancang ulang dari awal di atas **Rust + Tauri v2 + WebView2 Transparan** deng
 
 ---
 
-### 2. Visualisasi Keuangan 4 Timeline & Manajemen Anggaran
+### 2. Online Hybrid AI Token & Kuota Tracking (`v3.x.x`)
+
+Pantau sisa kredit USD, pengeluaran bulanan, dan batas rate-limit token AI langsung dari Console Penuh (**AI Token**) maupun bagian tengah **Compact Dynamic Notch** (`v3.0.1`):
+- **6 Provider AI Terintegrasi (`ai_tokens.rs`):** **OpenRouter** (`/credits` & `/auth/key`), **DeepSeek** (`/user/balance`), **OpenAI Admin** (`/organization/costs` & `/organization/usage/completions`, memerlukan `sk-admin-...`), **Anthropic Admin** (`/organizations/cost_report` & `/organizations/usage_report/messages`, memerlukan `sk-ant-admin...`), **Groq** (header `x-ratelimit-*` tanpa membakar token), serta **Gemini API** (validasi key + rate limit / kuota target).
+- **Keamanan Kunci Lokal (`Credential Vault`):** Seluruh API Key disimpan hanya di **Windows Credential Manager** (`keyring` dengan fallback `.secrets.json` di Drive `D:`), ditampilkan termasking di UI (`sk-o••••3210`), dan **dikecualikan** dari `SYNC_TABLES` LAN Sync.
+- **Grafik Riwayat & Peringatan Notch:** Menyimpan hingga 90 snapshot lokal di SQLite (`ai_provider_accounts` & `ai_usage_snapshots`) lengkap dengan grafik tren **Recharts**, peringatan kuota menipis otomatis 1×/hari di Dynamic Notch, serta ikon provider glowing di tengah Compact Notch.
+
+---
+
+### 3. Desktop Per-App Notification Routing (`v2.3.x`)
+
+Kendalikan aplikasi Windows mana yang tampil di **Dynamic Notch** secara terpisah dari **Banner Windows** melalui halaman **Filter Notifikasi**:
+- **Kebijakan Opt-In Anti-Spam (`Notch = OFF` by default):** Pemindai otomatis `HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\*` mendaftarkan aplikasi dengan default `show_in_notch = false` agar Notch bebas spam sampai dinyalakan manual.
+- **Kontrol Independen:** Toggle terpisah untuk **Tampil di Notch**, **Banner Popup Windows** (Registry `ShowBanner`), **Auto-Peek**, serta **Bersihkan dari Action Center**.
+- **Sparse MSIX Package Identity di Drive `D:`:** Mengaktifkan WinRT `Windows.UI.Notifications.Management.UserNotificationListener` tanpa memindahkan biner maupun SQLite keluar dari Drive `D:`.
+
+---
+
+### 4. Visualisasi Keuangan 4 Timeline & Manajemen Anggaran
 
 Tersedia konsisten baik di **Android** maupun **Windows Desktop (Recharts)**:
 - **4 Timeline Interaktif:** **Harian** • **Mingguan** • **Bulanan** • **Tahunan**, lengkap dengan navigasi geser periode (`<` / `Kini` / `>`).
@@ -89,7 +108,7 @@ Tersedia konsisten baik di **Android** maupun **Windows Desktop (Recharts)**:
 
 ---
 
-### 3. Habit & Streak Engine Deterministik
+### 5. Habit & Streak Engine Deterministik
 
 - Mendukung **3 pola jadwal fleksibel**: `daily` (harian), `alternate_day` (selang-seling; hari jeda diperlakukan `rest` tanpa memutus *streak*), dan `specific_days` (hari tertentu).
 - **Streak Freeze** (`frozen`) dengan kuota bulanan/mingguan agar konsistensi tetap terjaga saat kondisi darurat.
@@ -97,7 +116,7 @@ Tersedia konsisten baik di **Android** maupun **Windows Desktop (Recharts)**:
 
 ---
 
-### 4. Alarm Lintas Perangkat, Pengingat 15 Menit, & Import Excel
+### 6. Alarm Lintas Perangkat, Pengingat 15 Menit, & Import Excel
 
 - **Alarm Desktop (`rodio` Synth) & Mobile (`Exact Alarm`):** Aturan pengulangan (`daily`, `weekdays`, `weekends`, `custom`, `once`), durasi snooze terkonfigurasi, dan **Cross-Device Sync Dismiss** via WebSocket terenkripsi.
 - **Impor Jadwal `.xlsx` / `.xls` / `.csv`:** Didukung oleh `calamine` di Rust Desktop dan parser murni-Dart di Android (mendukung KRS multi-sheet maupun matriks jadwal mingguan), otomatis mengaktifkan pengingat **15 menit sebelum jadwal dimulai**.
@@ -105,7 +124,7 @@ Tersedia konsisten baik di **Android** maupun **Windows Desktop (Recharts)**:
 
 ---
 
-### 5. Encrypted LAN Sync & Offline Split-Brain Convergence
+### 7. Encrypted LAN Sync & Offline Split-Brain Convergence
 
 ```mermaid
 sequenceDiagram
@@ -147,23 +166,28 @@ AWAKEN/
 │   │   ├── api.ts & types.ts         # Wrapper IPC Tauri & definisi tipe sinkron
 │   │   ├── index.css                 # Sistem desain Glassmorphism (Terang & Gelap)
 │   │   ├── components/
-│   │   │   ├── DynamicNotch.tsx      # Smart Notch, Gelembung Mic/Kamera & 3-Tab Hub
+│   │   │   ├── DynamicNotch.tsx      # Smart Notch (5 state), AI tengah glow, & Gelembung Mic/Kamera
+│   │   │   ├── AiProviderIcon.tsx    # Ikon vektor 6 provider AI & konfigurasi warna glow
 │   │   │   ├── FullConsole.tsx       # Console Glassmorphism frameless & navigasi hover
 │   │   │   └── ErrorBoundary.tsx     # Isolasi error panel UI
-│   │   └── pages/                    # DashboardPage, FinancePage, HabitsPage, AlarmsPage, SyncPage
+│   │   └── pages/                    # DashboardPage, FinancePage, HabitsPage, AlarmsPage, NotificationSettingsPage, AiTokensPage, SyncPage
 │   └── src-tauri/
-│       ├── tauri.conf.json           # Konfigurasi jendela transparan 620×400 alwaysOnTop
+│       ├── tauri.conf.json           # Konfigurasi jendela transparan 620×400 alwaysOnTop + WebView2 GPU args
+│       ├── sparse/                   # AppxManifest.xml Sparse MSIX & register_sparse_identity.ps1 (Drive D:)
 │       └── src/
 │           ├── lib.rs                # IPC Tauri, System Tray & inisialisasi thread latar
-│           ├── win32_notch.rs        # Penempatan y=0 atomik, click-through 16ms, hook Ctrl++ & guard
+│           ├── win32_notch.rs        # Penempatan y=0 atomik, click-through 16ms, hysteresis, hook Ctrl++ & guard
+│           ├── win_notifications.rs  # WinRT UserNotificationListener, routing per-app & Registry ShowBanner
+│           ├── ai_tokens.rs          # Poller HTTPS 6 provider AI, parser kuota, & guard alert Notch
 │           ├── media_privacy.rs      # Monitor Registry + Hardware Kamera (D0) + WASAPI Mic/Mute
-│           ├── db.rs & models.rs     # SQLite Schema v2 (WAL) & atomic LWW merge
+│           ├── db.rs & models.rs     # SQLite Schema v2 (WAL), tabel lokal AI/Notif & atomic LWW merge
 │           ├── finance.rs            # Kalkulator Rupiah & agregator 4 timeline
 │           ├── streak.rs             # Evaluasi habit streak & freeze
 │           ├── alarm.rs              # Mesin alarm, sintesis audio rodio & pengingat jadwal 15 mnt
 │           ├── schedule_import.rs    # Impor Excel (.xlsx/.xls) & CSV via calamine
-│           ├── crypto.rs & sync.rs   # Server LAN Axum (54321), UDP (54322), WS & enkripsi
-│           └── tests.rs              # Suite pengujian unit Rust (7 test)
+│           ├── crypto.rs & sync.rs   # Server LAN Axum (54321), UDP (54322), WS & enkripsi Vault
+│           └── tests.rs              # Suite pengujian unit Rust (11 test)
+├── docs/PRD-NEXT-UPDATE.md           # Roadmap rilis (v2.2.0 → v2.3.x → v3.x.x AI Token → v4.0.0 E-Wallet & Cloudflare)
 ├── lib/                              # 📱 Aplikasi Mobile (Flutter / Dart)
 │   ├── core/                         # Konstanta protokol, AES+HMAC crypto, SecretStore, SQLite & tema
 │   ├── data/                         # Model & repository offline-first
@@ -237,9 +261,13 @@ Buka menu **Alarm → Cek Kesehatan Alarm** di dalam aplikasi Android dan pastik
 
 | Ekosistem | Perintah Uji | Hasil Terverifikasi | Cakupan |
 | :--- | :--- | :--- | :--- |
-| **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **7 / 7 Lulus** | Skema SQLite v2 & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret & padding token WS, parser nama aplikasi mic/kamera & sensor Windows, serta validasi SemVer manifest. |
-| **Frontend UI** | `npm run build` *(`tsc --noEmit && vite build`)* | **Lulus (Exit 0)** | Verifikasi ketat TypeScript & bundling React + Framer Motion + Recharts. |
-| **Flutter Mobile** | `flutter test --no-pub` | **Lulus** | Kriptografi X25519/AES-GCM, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, widget smoke test, & *Smart Notch controller/widget tests*. |
+| **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **11 / 11 Lulus** | Skema SQLite v2 & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret & padding token WS, parser mic/kamera, routing notifikasi + guard fullscreen/quiet hours, CRUD/vault/non-sync AI Token, parser 6 provider AI + low-quota alert, serta validasi SemVer manifest. |
+| **Frontend UI** | `npm run build` *(`tsc --noEmit && vite build`)* | **Lulus (Exit 0)** | Verifikasi ketat TypeScript & bundling React + Framer Motion + Recharts (`2.412` modul). |
+| **Flutter Mobile** | `flutter test --no-pub` | **48 / 48 Lulus** | Kriptografi X25519/AES-GCM, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, widget smoke test, & *Smart Notch controller/widget tests*. |
+
+### 🗺️ Roadmap Berikutnya (`docs/PRD-NEXT-UPDATE.md`)
+- **`v3.1.0+` (Lanjutan Jalur AI Token `3.x.x`):** Estimasi *burn-rate* & proyeksi habis kuota, rotasi/pin multi-AI di tengah Compact Notch, dan opsi telemetri *read-only* ke Android tanpa menyinkronkan API Key.
+- **`v4.0.0` (Next Major):** Integrasi **Real-Time Read-Only E-Wallet Auto-Capture** (**DANA**, **OVO + OVO Points**, **GoPay + GoPay Coins**) via Android `NotificationListenerService` + **Cloudflare Workers Zero-Knowledge Relay** (D1 & Durable Object WSS).
 
 ---
 

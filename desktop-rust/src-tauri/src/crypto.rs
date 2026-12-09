@@ -346,6 +346,66 @@ fn write_fallback_map(path: &Path, map: &HashMap<String, String>) -> Result<(), 
     std::fs::write(path, json).map_err(|e| e.to_string())
 }
 
+pub fn save_named_secret(fallback_path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let b64 = STANDARD.encode(value.as_bytes());
+    let keyring_ok = keyring::Entry::new("com.nerium.awaken.desktop", key)
+        .map(|e| e.set_password(&b64).is_ok())
+        .unwrap_or(false);
+
+    if let Some(parent) = fallback_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut map = read_fallback_map(fallback_path);
+    map.insert(key.to_string(), b64);
+    let fallback_res = write_fallback_map(fallback_path, &map);
+
+    if keyring_ok || fallback_res.is_ok() {
+        Ok(())
+    } else {
+        fallback_res
+    }
+}
+
+pub fn read_named_secret(fallback_path: &Path, key: &str) -> Option<String> {
+    if let Ok(e) = keyring::Entry::new("com.nerium.awaken.desktop", key) {
+        if let Ok(b64) = e.get_password() {
+            if let Ok(bytes) = STANDARD.decode(&b64) {
+                if let Ok(s) = String::from_utf8(bytes) {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    let map = read_fallback_map(fallback_path);
+    let b64 = map.get(key)?;
+    let bytes = STANDARD.decode(b64).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+pub fn delete_named_secret(fallback_path: &Path, key: &str) {
+    if let Ok(e) = keyring::Entry::new("com.nerium.awaken.desktop", key) {
+        let _ = e.delete_credential();
+    }
+    let mut map = read_fallback_map(fallback_path);
+    if map.remove(key).is_some() {
+        let _ = write_fallback_map(fallback_path, &map);
+    }
+}
+
+pub fn mask_api_key(key: &str) -> String {
+    let trimmed = key.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    if chars.len() <= 8 {
+        return "••••••••".to_string();
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 4).collect();
+    format!("{prefix}••••{suffix}")
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

@@ -10,6 +10,9 @@ import type {
   IslandNotificationItem,
   IslandTab,
   MediaPrivacyStatus,
+  NotchToastPayload,
+  NotificationAccessInfo,
+  NotificationAppRule,
   ThemeMode,
 } from './types';
 
@@ -27,6 +30,8 @@ export function App() {
   const [notifications, setNotifications] = useState<IslandNotificationItem[]>([]);
   const [mediaPrivacy, setMediaPrivacy] = useState<MediaPrivacyStatus>(DEFAULT_MEDIA_PRIVACY);
   const [activeAlarm, setActiveAlarm] = useState<Alarm | null>(null);
+  const [toastQueue, setToastQueue] = useState<NotchToastPayload[]>([]);
+  const [toastIndex, setToastIndex] = useState(0);
   const [windowMode, setWindowMode] = useState<'notch' | 'full'>('notch');
   const [exitingTo, setExitingTo] = useState<'full' | 'notch' | null>(null);
   const [notchExpanded, setNotchExpanded] = useState(false);
@@ -39,16 +44,69 @@ export function App() {
     window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
   const transitionTimerRef = useRef<number | null>(null);
+  const toastRemainingMsRef = useRef<number>(5000);
+  const toastStartedAtRef = useRef<number>(0);
+  const focusGraceUntilRef = useRef<number>(0);
+
+  const activeToast = toastQueue[toastIndex] ?? toastQueue[0] ?? null;
+  const activeToastId = activeToast?.id ?? null;
+  const toastPaused = hoveredByWin32 || notchExpanded || Boolean(activeAlarm);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  const handleSetNotchExpanded = useCallback((val: boolean) => {
+    if (val) {
+      focusGraceUntilRef.current = Date.now() + 260;
+    }
+    setNotchExpanded(val);
+  }, []);
+
+  const handleDismissCurrentToast = useCallback(() => {
+    if (!activeToastId) return;
+    setToastQueue((prev) => {
+      const next = prev.filter((t) => t.id !== activeToastId);
+      setToastIndex((idx) => (next.length === 0 ? 0 : Math.min(idx, next.length - 1)));
+      return next;
+    });
+  }, [activeToastId]);
+
+  const handlePrevToast = useCallback(() => {
+    setToastIndex((idx) =>
+      toastQueue.length <= 1 ? 0 : (idx - 1 + toastQueue.length) % toastQueue.length,
+    );
+  }, [toastQueue.length]);
+
+  const handleNextToast = useCallback(() => {
+    setToastIndex((idx) =>
+      toastQueue.length <= 1 ? 0 : (idx + 1) % toastQueue.length,
+    );
+  }, [toastQueue.length]);
 
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 4500);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  useEffect(() => {
+    toastRemainingMsRef.current = 5000;
+  }, [activeToastId]);
+
+  useEffect(() => {
+    if (!activeToastId || toastPaused) return;
+    toastStartedAtRef.current = Date.now();
+    const delay = Math.max(1200, toastRemainingMsRef.current);
+    const t = window.setTimeout(() => {
+      handleDismissCurrentToast();
+    }, delay);
+    return () => {
+      window.clearTimeout(t);
+      const elapsed = Date.now() - toastStartedAtRef.current;
+      toastRemainingMsRef.current = Math.max(1200, toastRemainingMsRef.current - elapsed);
+    };
+  }, [activeToastId, toastPaused, handleDismissCurrentToast]);
 
   useEffect(() => {
     return () => {
@@ -133,11 +191,7 @@ export function App() {
     const register = async () => {
       unlisteners.push(await onTauriEvent('awaken://data-changed', () => refreshAll()));
       unlisteners.push(await onTauriEvent('awaken://remote-data-updated', () => refreshAll()));
-      unlisteners.push(
-        await onTauriEvent<IslandNotificationItem>('awaken://notification', () => {
-          api.getNotifications().then(setNotifications).catch(() => {});
-        }),
-      );
+      unlisteners.push(await onTauriEvent('awaken://ai-tokens-updated', () => refreshAll()));
       unlisteners.push(
         await onTauriEvent<IslandNotificationItem[]>(
           'awaken://notifications-updated',
@@ -172,7 +226,27 @@ export function App() {
         }),
       );
       unlisteners.push(
+        await onTauriEvent<NotchToastPayload>('awaken://notch-toast', (payload) => {
+          setToastQueue((prev) => {
+            const dedup = prev.filter((t) => t.id !== payload.id);
+            return [payload, ...dedup].slice(0, 8);
+          });
+          setToastIndex(0);
+        }),
+      );
+      unlisteners.push(
+        await onTauriEvent<NotificationAppRule[]>('awaken://notification-rules-updated', (rules) => {
+          setSnapshot((prev) => (prev ? { ...prev, notification_rules: rules } : prev));
+        }),
+      );
+      unlisteners.push(
+        await onTauriEvent<NotificationAccessInfo>('awaken://notification-access-changed', (info) => {
+          setSnapshot((prev) => (prev ? { ...prev, notification_access: info } : prev));
+        }),
+      );
+      unlisteners.push(
         await onTauriEvent('awaken://notch-focus-lost', () => {
+          if (Date.now() < focusGraceUntilRef.current) return;
           setNotchExpanded(false);
         }),
       );
@@ -197,10 +271,15 @@ export function App() {
       unlisteners.push(
         await onTauriEvent<string>('awaken://shortcut', (action) => {
           if (action === 'toggle_island_expand') {
-            setNotchExpanded((prev) => !prev);
+            setNotchExpanded((prev) => {
+              const next = !prev;
+              if (next) focusGraceUntilRef.current = Date.now() + 260;
+              return next;
+            });
           } else if (action === 'toggle_window_mode') {
             api.toggleWindowMode().catch(() => {});
           } else if (action === 'open_notifications') {
+            focusGraceUntilRef.current = Date.now() + 260;
             setIslandTab('notifications');
             setNotchExpanded(true);
             setWindowMode('notch');
@@ -283,6 +362,10 @@ export function App() {
           notifications={notifications}
           mediaPrivacy={mediaPrivacy}
           activeAlarm={activeAlarm}
+          activeToast={activeToast}
+          toastCount={toastQueue.length}
+          toastPosition={toastQueue.length > 0 ? toastIndex + 1 : 0}
+          toastPaused={toastPaused}
           resolvedTheme={resolvedTheme}
           themeMode={themeMode}
           expanded={notchExpanded}
@@ -290,12 +373,15 @@ export function App() {
           hoveredByWin32={hoveredByWin32}
           syncing={syncing}
           exiting={exitingTo === 'full'}
-          onSetExpanded={setNotchExpanded}
+          onSetExpanded={handleSetNotchExpanded}
           onSetTab={setIslandTab}
           onOpenFullConsole={handleOpenFullConsole}
           onCycleTheme={handleCycleTheme}
           onDismissAlarm={(mark) => api.dismissActiveAlarm(mark).catch(() => {})}
           onSnoozeAlarm={() => api.snoozeActiveAlarm().catch(() => {})}
+          onDismissToast={handleDismissCurrentToast}
+          onPrevToast={handlePrevToast}
+          onNextToast={handleNextToast}
           onDismissNotification={(id) => api.dismissNotification(id).catch(() => {})}
           onClearNotifications={() => api.clearNotifications().catch(() => {})}
           onMarkNotificationsRead={() => api.markNotificationsRead().catch(() => {})}

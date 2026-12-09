@@ -65,9 +65,9 @@ impl NotchController {
             in_notch_mode: Arc::new(AtomicBool::new(true)),
             force_exit: Arc::new(AtomicBool::new(false)),
             hit_rect: Arc::new(Mutex::new(NotchHitRect {
-                left: (NOTCH_CANVAS_W - 248.0) / 2.0,
+                left: (NOTCH_CANVAS_W - 300.0) / 2.0,
                 top: 0.0,
-                width: 248.0,
+                width: 300.0,
                 height: 36.0,
             })),
             normal_bounds: Arc::new(Mutex::new(None)),
@@ -94,6 +94,8 @@ impl NotchController {
         }
 
         self.in_notch_mode.store(true, Ordering::SeqCst);
+        self.last_hover_state.store(false, Ordering::SeqCst);
+        self.last_ignore_cursor.store(false, Ordering::SeqCst);
         let _ = window.set_skip_taskbar(true);
         let _ = window.set_resizable(false);
 
@@ -106,6 +108,7 @@ impl NotchController {
 
     pub fn enter_full_window_mode(&self, window: &WebviewWindow) -> Result<(), String> {
         self.in_notch_mode.store(false, Ordering::SeqCst);
+        self.last_hover_state.store(false, Ordering::SeqCst);
         self.last_ignore_cursor.store(false, Ordering::SeqCst);
         let _ = window.set_ignore_cursor_events(false);
         let _ = window.set_skip_taskbar(false);
@@ -129,27 +132,52 @@ impl NotchController {
 
     pub fn start_cursor_tracker(&self, app: AppHandle) {
         let ctrl = self.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_millis(16));
-            if ctrl.force_exit.load(Ordering::SeqCst) {
-                break;
-            }
-            if !ctrl.in_notch_mode.load(Ordering::SeqCst) {
-                continue;
-            }
-            let Some(window) = app.get_webview_window("main") else {
-                continue;
-            };
-            #[cfg(windows)]
-            {
-                let (inside, scale) = is_cursor_inside_notch(&window, &ctrl.hit_rect);
-                let _ = scale;
-                let should_ignore = !inside;
-                if ctrl.last_ignore_cursor.swap(should_ignore, Ordering::SeqCst) != should_ignore {
-                    let _ = window.set_ignore_cursor_events(should_ignore);
+        std::thread::spawn(move || {
+            let mut hover_active = false;
+            let mut outside_streak: u8 = 0;
+
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                if ctrl.force_exit.load(Ordering::SeqCst) {
+                    break;
                 }
-                if ctrl.last_hover_state.swap(inside, Ordering::SeqCst) != inside {
-                    let _ = app.emit("awaken://notch-hover", inside);
+                if !ctrl.in_notch_mode.load(Ordering::SeqCst) {
+                    hover_active = false;
+                    outside_streak = 0;
+                    continue;
+                }
+                let Some(window) = app.get_webview_window("main") else {
+                    continue;
+                };
+                #[cfg(windows)]
+                {
+                    let raw_inside = is_cursor_inside_notch(&window, &ctrl.hit_rect, hover_active);
+                    let effective_inside = if raw_inside {
+                        outside_streak = 0;
+                        hover_active = true;
+                        true
+                    } else if hover_active {
+                        outside_streak = outside_streak.saturating_add(1);
+                        // Grace 3 tick (~48ms) mencegah flicker saat notch sedang berekspansi dari compact -> peek
+                        if outside_streak >= 3 {
+                            hover_active = false;
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    };
+
+                    // Kirim event hover terlebih dahulu ke WebView2 agar frame pertama animasi spring
+                    // langsung berjalan tanpa tertahan sinkronisasi SetWindowLongPtrW di main thread.
+                    if ctrl.last_hover_state.swap(effective_inside, Ordering::SeqCst) != effective_inside {
+                        let _ = app.emit("awaken://notch-hover", effective_inside);
+                    }
+                    let should_ignore = !effective_inside;
+                    if ctrl.last_ignore_cursor.swap(should_ignore, Ordering::SeqCst) != should_ignore {
+                        let _ = window.set_ignore_cursor_events(should_ignore);
+                    }
                 }
             }
         });
@@ -294,9 +322,13 @@ fn restore_normal_window(
 }
 
 #[cfg(windows)]
-fn is_cursor_inside_notch(window: &WebviewWindow, rect_lock: &Arc<Mutex<NotchHitRect>>) -> (bool, f64) {
+fn is_cursor_inside_notch(
+    window: &WebviewWindow,
+    rect_lock: &Arc<Mutex<NotchHitRect>>,
+    currently_hovered: bool,
+) -> bool {
     let Ok(raw_hwnd) = window.hwnd() else {
-        return (false, 1.0);
+        return false;
     };
     let hwnd = HWND(raw_hwnd.0 as *mut c_void);
     let hit = rect_lock.lock().map(|g| *g).unwrap_or(NotchHitRect {
@@ -309,11 +341,11 @@ fn is_cursor_inside_notch(window: &WebviewWindow, rect_lock: &Arc<Mutex<NotchHit
     unsafe {
         let mut pt = POINT::default();
         if GetCursorPos(&mut pt).is_err() {
-            return (false, 1.0);
+            return false;
         }
         let mut win_rect = RECT::default();
         if GetWindowRect(hwnd, &mut win_rect).is_err() {
-            return (false, 1.0);
+            return false;
         }
         let dpi = GetDpiForWindow(hwnd);
         let scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
@@ -321,12 +353,15 @@ fn is_cursor_inside_notch(window: &WebviewWindow, rect_lock: &Arc<Mutex<NotchHit
         let lx = (pt.x - win_rect.left) as f64 / scale;
         let ly = (pt.y - win_rect.top) as f64 / scale;
 
-        // Generous 10px side padding on concave shoulders + flush top at y=0
-        let inside = lx >= (hit.left - 10.0)
-            && lx <= (hit.left + hit.width + 10.0)
+        // Hysteresis spasial: zona keluar sedikit lebih lega daripada zona masuk
+        // agar tepi notch tidak bergetar (bounce) ketika kursor menyentuh pinggiran notch idle.
+        let pad_x = if currently_hovered { 14.0 } else { 6.0 };
+        let pad_y = if currently_hovered { 10.0 } else { 3.0 };
+
+        lx >= (hit.left - pad_x)
+            && lx <= (hit.left + hit.width + pad_x)
             && ly >= 0.0
-            && ly <= (hit.top + hit.height + 4.0);
-        (inside, scale)
+            && ly <= (hit.top + hit.height + pad_y)
     }
 }
 
@@ -358,8 +393,8 @@ unsafe extern "system" fn low_level_keyboard_proc(n_code: i32, w_param: WPARAM, 
     CallNextHookEx(HHOOK::default(), n_code, w_param, l_param)
 }
 
-#[cfg(windows)]
-fn should_suppress_shortcuts() -> bool {
+pub fn is_fullscreen_or_busy_active() -> bool {
+    #[cfg(windows)]
     unsafe {
         let fg = GetForegroundWindow();
         let main_hwnd = MAIN_APP_HWND.load(Ordering::SeqCst);
@@ -400,42 +435,62 @@ fn should_suppress_shortcuts() -> bool {
                         return true;
                     }
                 }
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
-                let mut pid: u32 = 0;
-                GetWindowThreadProcessId(fg, Some(&mut pid));
-                if pid != 0 {
-                    if let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                        let mut path_buf = [0u16; 512];
-                        let mut len = path_buf.len() as u32;
-                        let ok = QueryFullProcessImageNameW(
-                            proc,
-                            PROCESS_NAME_WIN32,
-                            windows::core::PWSTR(path_buf.as_mut_ptr()),
-                            &mut len,
-                        )
-                        .is_ok();
-                        let _ = windows::Win32::Foundation::CloseHandle(proc);
-                        if ok {
-                            let full = String::from_utf16_lossy(&path_buf[..len as usize]).to_lowercase();
-                            let base = full.rsplit(['\\', '/']).next().unwrap_or("");
-                            const BLOCKED_OFFICE: [&str; 13] = [
-                                "winword.exe",
-                                "excel.exe",
-                                "powerpnt.exe",
-                                "outlook.exe",
-                                "onenote.exe",
-                                "msaccess.exe",
-                                "mspub.exe",
-                                "visio.exe",
-                                "olk.exe",
-                                "soffice.bin",
-                                "wps.exe",
-                                "et.exe",
-                                "wpp.exe",
-                            ];
-                            if BLOCKED_OFFICE.contains(&base) {
-                                return true;
-                            }
+#[cfg(windows)]
+fn should_suppress_shortcuts() -> bool {
+    if is_fullscreen_or_busy_active() {
+        return true;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        let main_hwnd = MAIN_APP_HWND.load(Ordering::SeqCst);
+        if main_hwnd != 0 && fg.0 as isize == main_hwnd {
+            return false;
+        }
+        if !fg.0.is_null() && IsWindowVisible(fg).as_bool() && !IsIconic(fg).as_bool() {
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            if pid != 0 {
+                if let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                    let mut path_buf = [0u16; 512];
+                    let mut len = path_buf.len() as u32;
+                    let ok = QueryFullProcessImageNameW(
+                        proc,
+                        PROCESS_NAME_WIN32,
+                        windows::core::PWSTR(path_buf.as_mut_ptr()),
+                        &mut len,
+                    )
+                    .is_ok();
+                    let _ = windows::Win32::Foundation::CloseHandle(proc);
+                    if ok {
+                        let full = String::from_utf16_lossy(&path_buf[..len as usize]).to_lowercase();
+                        let base = full.rsplit(['\\', '/']).next().unwrap_or("");
+                        const BLOCKED_OFFICE: [&str; 13] = [
+                            "winword.exe",
+                            "excel.exe",
+                            "powerpnt.exe",
+                            "outlook.exe",
+                            "onenote.exe",
+                            "msaccess.exe",
+                            "mspub.exe",
+                            "visio.exe",
+                            "olk.exe",
+                            "soffice.bin",
+                            "wps.exe",
+                            "et.exe",
+                            "wpp.exe",
+                        ];
+                        if BLOCKED_OFFICE.contains(&base) {
+                            return true;
                         }
                     }
                 }

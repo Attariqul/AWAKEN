@@ -148,8 +148,67 @@ body,
   animation: luminous-sweep 2.8s linear infinite;
 }
 
+.notch-shell-morph {
+  will-change: width, height, border-bottom-left-radius, border-bottom-right-radius;
+  transform: translateZ(0);
+  transition-property: width, height, border-bottom-left-radius, border-bottom-right-radius, background-color, border-color;
+}
+
+.notch-shell-expand {
+  transition-duration: 290ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.notch-shell-collapse {
+  transition-duration: 230ms;
+  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes notch-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.notch-toast-progress {
+  transform-origin: left center;
+  animation: notch-toast-countdown 5000ms linear forwards;
+  will-change: transform;
+}
+
+@keyframes ai-icon-glow {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.12);
+  }
+}
+
+.ai-glow-aura {
+  animation: ai-icon-glow 2.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .notch-luminous-ring {
+    animation: none;
+  }
+
+  .notch-shell-morph {
+    transition-duration: 1ms;
+  }
+
+  .notch-toast-progress {
+    animation: none;
+  }
+
+  .ai-glow-aura {
     animation: none;
   }
 }

@@ -2,6 +2,8 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import {
   AlarmClock,
+  BellRing,
+  Cpu,
   Flame,
   LayoutDashboard,
   Minimize2,
@@ -19,9 +21,11 @@ import {
 import { api } from '../api';
 import type { AppSnapshot, ConsolePage, ThemeMode } from '../types';
 import { AlarmsPage } from '../pages/AlarmsPage';
+import { AiTokensPage } from '../pages/AiTokensPage';
 import { DashboardPage } from '../pages/DashboardPage';
 import { FinancePage } from '../pages/FinancePage';
 import { HabitsPage } from '../pages/HabitsPage';
+import { NotificationSettingsPage } from '../pages/NotificationSettingsPage';
 import { SyncPage } from '../pages/SyncPage';
 import { ErrorBoundary } from './ErrorBoundary';
 
@@ -47,6 +51,8 @@ const NAV_ITEMS: { id: ConsolePage; label: string; icon: React.ComponentType<{ c
   { id: 'finance', label: 'Keuangan', icon: Wallet },
   { id: 'habits', label: 'Habit', icon: Flame },
   { id: 'alarms', label: 'Alarm & Jadwal', icon: AlarmClock },
+  { id: 'notifications', label: 'Filter Notifikasi', icon: BellRing },
+  { id: 'ai_tokens', label: 'AI Token', icon: Cpu },
   { id: 'sync', label: 'Sync LAN', icon: Wifi },
 ];
 
@@ -276,6 +282,18 @@ export const FullConsole: React.FC<FullConsoleProps> = ({
               />
             ) : activePage === 'alarms' ? (
               <AlarmsPage
+                snapshot={snapshot}
+                onRefresh={onRefresh}
+                onNotify={onNotify}
+              />
+            ) : activePage === 'notifications' ? (
+              <NotificationSettingsPage
+                snapshot={snapshot}
+                onRefresh={onRefresh}
+                onNotify={onNotify}
+              />
+            ) : activePage === 'ai_tokens' ? (
+              <AiTokensPage
                 snapshot={snapshot}
                 onRefresh={onRefresh}
                 onNotify={onNotify}

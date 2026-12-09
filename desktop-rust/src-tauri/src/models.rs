@@ -261,13 +261,57 @@ pub struct SyncResultDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IslandNotificationItem {
     pub id: String,
-    pub kind: String, // "alarm_ringing" | "sync_activity" | "reminder" | "notification"
+    pub kind: String, // "alarm_ringing" | "sync_activity" | "reminder" | "notification" | "app_notification"
     pub title: String,
     pub subtitle: String,
     pub timestamp: String,
     pub is_read: bool,
     pub alarm: Option<Alarm>,
     pub linked_habit_id: Option<String>,
+    #[serde(default)]
+    pub source_app: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationAppRule {
+    pub app_id: String,
+    pub display_name: String,
+    pub show_in_notch: bool,
+    pub auto_peek: bool,
+    pub allow_windows_banner: bool,
+    pub clear_from_action_center: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationAccessInfo {
+    pub has_package_identity: bool,
+    pub package_family_name: Option<String>,
+    pub access_status: String, // "allowed" | "denied" | "unspecified" | "no_identity" | "unsupported"
+    pub listener_running: bool,
+    pub detail: String,
+}
+
+impl Default for NotificationAccessInfo {
+    fn default() -> Self {
+        Self {
+            has_package_identity: false,
+            package_family_name: None,
+            access_status: "no_identity".to_string(),
+            listener_running: false,
+            detail: "Identitas Sparse MSIX belum diaktifkan.".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotchToastPayload {
+    pub id: String,
+    pub app_id: String,
+    pub app_name: String,
+    pub title: String,
+    pub body: String,
+    pub timestamp: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -313,4 +357,66 @@ pub struct AppSnapshot {
     pub connected_ws_peer_id: Option<String>,
     pub theme_mode: String,
     pub media_privacy: MediaPrivacyStatus,
+    pub notification_rules: Vec<NotificationAppRule>,
+    pub notification_access: NotificationAccessInfo,
+    pub ai_accounts: Vec<AiAccountWithLatest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiProviderAccount {
+    pub id: String,
+    pub provider: String,
+    pub label: String,
+    pub base_url: Option<String>,
+    pub org_or_project_id: Option<String>,
+    pub monthly_budget_usd: Option<f64>,
+    pub token_quota_limit: Option<i64>,
+    pub alert_threshold_pct: f64,
+    pub refresh_interval_sec: i64,
+    pub enabled: bool,
+    pub api_key_masked: String,
+    pub last_alerted_date: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiProviderAccountInput {
+    pub id: Option<String>,
+    pub provider: String,
+    pub label: String,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub org_or_project_id: Option<String>,
+    pub monthly_budget_usd: Option<f64>,
+    pub token_quota_limit: Option<i64>,
+    pub alert_threshold_pct: Option<f64>,
+    pub refresh_interval_sec: Option<i64>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiUsageSnapshot {
+    pub id: String,
+    pub account_id: String,
+    pub fetched_at: String,
+    pub status: String,
+    pub metric_kind: String,
+    pub balance_usd: Option<f64>,
+    pub spent_usd: Option<f64>,
+    pub limit_usd: Option<f64>,
+    pub tokens_used: Option<i64>,
+    pub tokens_remaining: Option<i64>,
+    pub tokens_limit: Option<i64>,
+    pub requests_remaining: Option<i64>,
+    pub requests_limit: Option<i64>,
+    pub remaining_pct: Option<f64>,
+    pub reset_at: Option<String>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiAccountWithLatest {
+    pub account: AiProviderAccount,
+    pub latest: Option<AiUsageSnapshot>,
 }

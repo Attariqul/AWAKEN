@@ -103,6 +103,27 @@ impl AlarmEngine {
     }
 
     pub fn push_notification(&self, kind: &str, title: &str, subtitle: &str, alarm: Option<Alarm>) {
+        self.push_notification_with_source(kind, title, subtitle, alarm, None);
+    }
+
+    pub fn push_app_notification(&self, app_name: &str, title: &str, subtitle: &str) -> IslandNotificationItem {
+        self.push_notification_with_source(
+            "app_notification",
+            title,
+            subtitle,
+            None,
+            Some(app_name.to_string()),
+        )
+    }
+
+    fn push_notification_with_source(
+        &self,
+        kind: &str,
+        title: &str,
+        subtitle: &str,
+        alarm: Option<Alarm>,
+        source_app: Option<String>,
+    ) -> IslandNotificationItem {
         let item = IslandNotificationItem {
             id: Uuid::new_v4().to_string(),
             kind: kind.to_string(),
@@ -112,13 +133,15 @@ impl AlarmEngine {
             is_read: false,
             linked_habit_id: alarm.as_ref().and_then(|a| a.linked_habit_id.clone()),
             alarm,
+            source_app,
         };
         if let Ok(mut g) = self.state.lock() {
             g.notifications.insert(0, item.clone());
-            g.notifications.truncate(30);
+            g.notifications.truncate(40);
         }
         let _ = self.app.emit("awaken://notification", &item);
         self.emit_notifications();
+        item
     }
 
     pub fn dismiss_active_alarm(&self, mark_habit_done: bool, from_remote: bool) -> Result<(), String> {
@@ -373,7 +396,7 @@ pub fn compute_next_trigger(alarm: &Alarm, now: NaiveDateTime, quiet: &QuietHour
     None
 }
 
-fn is_quiet_time(quiet: &QuietHoursConfig, dt: NaiveDateTime) -> bool {
+pub fn is_quiet_time(quiet: &QuietHoursConfig, dt: NaiveDateTime) -> bool {
     if !quiet.enabled {
         return false;
     }

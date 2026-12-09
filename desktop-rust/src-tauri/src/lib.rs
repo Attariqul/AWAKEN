@@ -1,3 +1,4 @@
+mod ai_tokens;
 mod alarm;
 mod crypto;
 mod db;
@@ -9,13 +10,16 @@ mod streak;
 mod sync;
 mod tests;
 mod win32_notch;
+mod win_notifications;
 
+use crate::ai_tokens::AiTokenMonitor;
 use crate::alarm::AlarmEngine;
 use crate::db::AppDatabase;
 use crate::media_privacy::MediaPrivacyMonitor;
 use crate::models::*;
 use crate::sync::SyncManager;
 use crate::win32_notch::NotchController;
+use crate::win_notifications::WinNotificationRouter;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -31,6 +35,8 @@ struct AppState {
     alarm: AlarmEngine,
     notch: NotchController,
     privacy: MediaPrivacyMonitor,
+    notif_router: WinNotificationRouter,
+    ai_tokens: AiTokenMonitor,
 }
 
 #[tauri::command]
@@ -62,6 +68,9 @@ fn get_app_snapshot(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
         .db
         .get_meta("theme_mode")?
         .unwrap_or_else(|| "dark".to_string());
+    let notification_rules = state.db.get_notification_app_rules()?;
+    let notification_access = state.notif_router.access_info();
+    let ai_accounts = state.db.get_ai_accounts()?;
 
     Ok(AppSnapshot {
         device_id: state.db.local_device_id.clone(),
@@ -87,6 +96,9 @@ fn get_app_snapshot(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
         connected_ws_peer_id: state.sync.connected_ws_peer_id(),
         theme_mode,
         media_privacy: state.privacy.current(),
+        notification_rules,
+        notification_access,
+        ai_accounts,
     })
 }
 
@@ -318,6 +330,101 @@ fn dismiss_notification(state: State<'_, AppState>, id: String) {
 #[tauri::command]
 fn clear_notifications(state: State<'_, AppState>) {
     state.alarm.clear_all_notifications();
+}
+
+#[tauri::command]
+fn get_notification_rules(state: State<'_, AppState>) -> Result<Vec<NotificationAppRule>, String> {
+    state.db.get_notification_app_rules()
+}
+
+#[tauri::command]
+fn scan_windows_notification_apps(
+    state: State<'_, AppState>,
+) -> Result<Vec<NotificationAppRule>, String> {
+    state.notif_router.scan_and_sync_registry_apps()
+}
+
+#[tauri::command]
+fn update_notification_app_rule(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rule: NotificationAppRule,
+) -> Result<NotificationAppRule, String> {
+    state.notif_router.save_rule_and_apply_registry(&app, &rule)
+}
+
+#[tauri::command]
+fn get_notification_access_info(state: State<'_, AppState>) -> NotificationAccessInfo {
+    state.notif_router.access_info()
+}
+
+#[tauri::command]
+fn request_notification_access(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<NotificationAccessInfo, String> {
+    state.notif_router.request_access(&app)
+}
+
+#[tauri::command]
+fn register_sparse_package_identity(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    relaunch: bool,
+) -> Result<String, String> {
+    let msg = win_notifications::run_sparse_identity_registration(relaunch)?;
+    if relaunch && win_notifications::has_current_package_identity().is_none() {
+        state.notch.force_exit.store(true, std::sync::atomic::Ordering::SeqCst);
+        state.sync.stop_host();
+        state.sync.disconnect_ws();
+        app.exit(0);
+    } else {
+        state.notif_router.notify_wake();
+        let info = state.notif_router.access_info();
+        let _ = app.emit("awaken://notification-access-changed", &info);
+    }
+    Ok(msg)
+}
+
+#[tauri::command]
+fn open_windows_notification_settings() -> Result<(), String> {
+    win_notifications::open_windows_notification_settings_uri()
+}
+
+#[tauri::command]
+fn simulate_app_notification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    app_id: String,
+) -> Result<String, String> {
+    let existing = state.db.get_notification_app_rule(&app_id)?;
+    let disp = existing
+        .as_ref()
+        .map(|r| r.display_name.clone())
+        .unwrap_or_else(|| win_notifications::friendly_name_from_aumid(&app_id));
+    let (rule, outcome) = state.notif_router.route_incoming_notification(
+        &app,
+        &app_id,
+        Some(&disp),
+        "Pesan Uji Routing",
+        &format!("Simulasi notifikasi masuk dari {} untuk verifikasi Dynamic Notch.", disp),
+    )?;
+    if !outcome.add_to_notch_inbox {
+        Ok(format!(
+            "{} berstatus Notch = OFF -> diabaikan dari Dynamic Notch sesuai aturan.",
+            rule.display_name
+        ))
+    } else if outcome.trigger_auto_peek {
+        Ok(format!(
+            "{} berstatus Notch = ON -> Auto-Peek ditampilkan & disimpan di tab Notifikasi.",
+            rule.display_name
+        ))
+    } else {
+        Ok(format!(
+            "{} berstatus Notch = ON -> disimpan senyap di tab Notifikasi (Auto-Peek nonaktif / Fullscreen / Jam Hening).",
+            rule.display_name
+        ))
+    }
 }
 
 #[tauri::command]
@@ -567,6 +674,60 @@ fn exit_application(app: AppHandle, state: State<'_, AppState>) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn get_ai_accounts(state: State<'_, AppState>) -> Result<Vec<AiAccountWithLatest>, String> {
+    state.db.get_ai_accounts()
+}
+
+#[tauri::command]
+fn get_ai_usage_history(
+    state: State<'_, AppState>,
+    account_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<AiUsageSnapshot>, String> {
+    state.db.get_ai_usage_history(&account_id, limit.unwrap_or(30))
+}
+
+#[tauri::command]
+async fn test_ai_account_connection(
+    state: State<'_, AppState>,
+    input: AiProviderAccountInput,
+) -> Result<AiUsageSnapshot, String> {
+    let monitor = state.ai_tokens.clone();
+    monitor.test_connection(&input).await
+}
+
+#[tauri::command]
+async fn save_ai_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: AiProviderAccountInput,
+) -> Result<AiProviderAccount, String> {
+    let monitor = state.ai_tokens.clone();
+    monitor.save_account(&app, input).await
+}
+
+#[tauri::command]
+fn delete_ai_account(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.ai_tokens.delete_account(&app, &id)
+}
+
+#[tauri::command]
+async fn refresh_ai_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AiUsageSnapshot, String> {
+    let monitor = state.ai_tokens.clone();
+    monitor.refresh_account(&app, &id).await
+}
+
+#[tauri::command]
+async fn refresh_all_ai_accounts(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+    let monitor = state.ai_tokens.clone();
+    monitor.refresh_all(&app).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -578,6 +739,8 @@ pub fn run() {
             let alarm = AlarmEngine::new(db.clone(), sync.clone(), handle.clone());
             let notch = NotchController::new();
             let privacy = MediaPrivacyMonitor::new();
+            let notif_router = WinNotificationRouter::new(db.clone(), alarm.clone());
+            let ai_tokens = AiTokenMonitor::new(db.clone(), alarm.clone());
 
             if let Some(win) = app.get_webview_window("main") {
                 win32_notch::register_main_hwnd(&win);
@@ -588,6 +751,8 @@ pub fn run() {
             notch.start_shortcut_thread(handle.clone());
             alarm.start_background_loops();
             privacy.start(handle.clone(), notch.force_exit.clone());
+            notif_router.start(handle.clone(), notch.force_exit.clone());
+            ai_tokens.start(handle.clone());
 
             setup_tray(&handle)?;
 
@@ -597,6 +762,8 @@ pub fn run() {
                 alarm,
                 notch,
                 privacy,
+                notif_router,
+                ai_tokens,
             });
             Ok(())
         })
@@ -645,6 +812,14 @@ pub fn run() {
             mark_notifications_read,
             dismiss_notification,
             clear_notifications,
+            get_notification_rules,
+            scan_windows_notification_apps,
+            update_notification_app_rule,
+            get_notification_access_info,
+            request_notification_access,
+            register_sparse_package_identity,
+            open_windows_notification_settings,
+            simulate_app_notification,
             create_schedule_item,
             import_schedule_file,
             import_schedule_bytes,
@@ -668,6 +843,13 @@ pub fn run() {
             window_toggle_maximize,
             update_notch_hit_rect,
             exit_application,
+            get_ai_accounts,
+            get_ai_usage_history,
+            test_ai_account_connection,
+            save_ai_account,
+            delete_ai_account,
+            refresh_ai_account,
+            refresh_all_ai_accounts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AWAKEN Desktop");

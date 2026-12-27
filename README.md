@@ -10,13 +10,13 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/Version-v3.1.5-2563EB?style=for-the-badge)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v3.2.0-2563EB?style=for-the-badge)](./CHANGELOG.md)
 [![Desktop](https://img.shields.io/badge/Windows%20Desktop-Pure%20Rust%20%2B%20Win32-EA580C?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust/src-tauri)
 [![UI](https://img.shields.io/badge/Renderer-tiny--skia%20%2B%20fontdue-0EA5E9?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust/src-tauri/src)
 [![Mobile](https://img.shields.io/badge/Android-Flutter%203.47%2B-02569B?style=for-the-badge&logo=flutter&logoColor=white)](./lib)
-[![Database](https://img.shields.io/badge/SQLite-WAL%20Schema%20v3-0F172A?style=for-the-badge&logo=sqlite&logoColor=white)](./lib/core/database/app_database.dart)
+[![Database](https://img.shields.io/badge/SQLite-WAL%20Schema%20v4-0F172A?style=for-the-badge&logo=sqlite&logoColor=white)](./lib/core/database/app_database.dart)
 [![Security](https://img.shields.io/badge/LAN%20Sync-X25519%20%2B%20AES--256--GCM%20%2B%20HMAC-16A34A?style=for-the-badge)](#enkripsi--keamanan-jaringan-threat-model)
-[![Tests](https://img.shields.io/badge/Verified%20Tests-51%20Flutter%20%2B%2030%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
+[![Tests](https://img.shields.io/badge/Verified%20Tests-54%20Flutter%20%2B%2030%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
 
 <br />
 
@@ -35,7 +35,7 @@ Sebagian besar aplikasi produktivitas memaksa data pribadi Anda melewati server 
 | Node Perangkat | Teknologi Inti | Fokus Pengalaman |
 | :--- | :--- | :--- |
 | **Desktop (`desktop-rust/src-tauri/`)** | **Pure Rust + Win32 + `tiny-skia` + `fontdue` (Tanpa Tauri/WebView2/Node)** | **Dynamic Island** (mode *Dynamic Pill* / *Flush Notch* / *Ultra-Mini*) dengan fisika pegas DWM VSync, tema **Obsidian Carbon Monochrome**, **Durasi Penggunaan Layar**, SMTC + lirik sinkron (termasuk deteksi bot Discord Jockie via WASAPI process loopback + Shazam), System HUD, pemilih audio output, Filter Notifikasi per-app, AI Token Tracker, dan gelembung sensor **Mic & Kamera**. |
-| **Mobile (`lib/`)** | **Flutter (Dart) + Riverpod + SQLite WAL + MobileScanner v7** | Antarmuka *Bento Grid* (tanpa Smart Notch di Android), AI Token & Kuota Tracker (6 provider), diagram keuangan interaktif, pemindai QR kamera Android, dan manajemen izin alarm *HyperOS-ready* (*Exact Alarm*, *Autostart*, *Battery Saver*). |
+| **Mobile (`lib/`)** | **Flutter (Dart) + Riverpod + SQLite WAL v4 + MobileScanner v7** | Tema **Obsidian Carbon Monochrome** + ikon **`AwakenMark`** (tanpa Smart Notch di Android), 3 KPI atas + grafik **Durasi Penggunaan Layar** 14 hari native (`UsageStatsManager`), AI Token & Kuota Tracker (6 provider), diagram keuangan interaktif, pemindai QR kamera Android, dan manajemen izin alarm *HyperOS-ready* (*Exact Alarm*, *Autostart*, *Battery Saver*). |
 
 ---
 
@@ -273,14 +273,15 @@ Buka menu **Alarm → Cek Kesehatan Alarm** di dalam aplikasi Android dan pastik
 | Ekosistem | Perintah Uji | Hasil Terverifikasi | Cakupan |
 | :--- | :--- | :--- | :--- |
 | **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **30 / 30 Lulus** | Skema SQLite v2/v3 lokal & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret, parser mic/kamera, routing notifikasi + guard fullscreen/quiet hours, CRUD/vault/non-sync AI Token, durasi layar lokal, animasi pegas, lirik sinkron & Shazam/Discord Jockie loopback, serta validasi SemVer manifest. |
-| **Flutter Mobile** | `flutter test --no-pub` | **51 / 51 Lulus** | Kriptografi X25519/AES-GCM + `SecretStore`, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, SQLite v3 + AI Token parser/CRUD/vault & widget test mobile, widget smoke test, & *Smart Notch controller/widget tests*. |
+| **Flutter Mobile** | `flutter test --no-pub` | **54 / 54 Lulus** | Kriptografi X25519/AES-GCM + `SecretStore`, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, SQLite v4 + *Screen Time* 14 hari (`UsageStatsManager` opt-in & non-sync) + `AwakenMark`, AI Token parser/CRUD/vault & widget test mobile, widget smoke test, & *Smart Notch controller/widget tests*. |
 
 ---
 
-## 🏷️ Ringkasan Rilis Terbaru (`v3.0.2` – `v3.1.5`)
+## 🏷️ Ringkasan Rilis Terbaru (`v3.0.2` – `v3.2.0`)
 
 Riwayat lengkap tersedia di [CHANGELOG.md](./CHANGELOG.md).
 
+- **`v3.2.0`** — Paritas **Android Obsidian Carbon Monochrome** (`#09090B`/`#0E0E11`/`#141417`), ikon brand **`AwakenMark`** & launcher Android baru, splash `#09090B`, SQLite v4 **`screen_time_daily`** (non-sync) + bridge native `UsageStatsManager`, 3 kartu KPI atas Dashboard, & grafik **Durasi Penggunaan Layar** 14 hari interaktif.
 - **`v3.1.5`** — Deteksi lagu bot **Discord Jockie Music** (toast interceptor + all-endpoint WASAPI + isolated `Discord.exe` process loopback + pure-Rust Shazam `0xCAFE2580`), cover art, tombol *re-detect* 1-klik, & CLI `--probe-discord-song`.
 - **`v3.1.4`** — Fisika pegas substepped (`anim.rs`), fade `Canvas::alpha_mul`, animasi *pill-stretch* toggle, *zero-hitch morphs*, & loop VSync `DwmFlush()` di Island & Console.
 - **`v3.1.3`** — Tema **Obsidian Carbon Monochrome** (`#09090B`/`#0E0E11`/`#141417`) & fitur lokal **Durasi Penggunaan Layar** (grafik area 14 hari + 3 KPI).

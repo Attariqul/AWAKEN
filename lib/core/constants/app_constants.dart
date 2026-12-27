@@ -3,7 +3,7 @@ class AppConstants {
   AppConstants._();
 
   static const String appName = 'AWAKEN';
-  static const String appVersion = '3.1.5';
+  static const String appVersion = '3.2.0';
   static const int protocolVersion = 1;
 
   // Parameter jaringan & discovery LAN

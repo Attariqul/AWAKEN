@@ -6,6 +6,18 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-28
+
+### Added
+- **Paritas Tema & Fitur Android `v3.2.0+18` (Tanpa Smart Notch):** menyelaraskan antarmuka **AWAKEN Android** ke tema gelap **Obsidian Carbon Monochrome** (`#09090B` / `#0E0E11` / `#141417`) dan mode terang *zinc*, menambahkan ikon brand vektor **`AwakenMark`** serta pembaruan ikon peluncur Android (`mipmap-mdpi`..`xxxhdpi`) dan splash screen `#09090B`.
+- **Durasi Penggunaan Layar Native Android (`screen_time_daily` SQLite v4):** menambahkan tabel lokal non-sync `screen_time_daily` di SQLite v4, jembatan native `MethodChannel("com.nerium.awaken/screen_time")` ke `UsageStatsManager` (`MainActivity.kt` & `PACKAGE_USAGE_STATS` opt-in), serta pelacakan fallback sesi aktif lokal via `WidgetsBindingObserver`.
+- **Dashboard 3 KPI Atas & Grafik Area 14 Hari Interaktif:** menambahkan 3 kartu KPI sejajar di bagian atas Dashboard (**Saldo Total**, **Konsistensi Habit**, **Sisa Kuota AI / Agenda**) serta kartu centerpiece **Durasi Penggunaan Layar** dengan grafik area gradien monokrom 14 hari yang mendukung tap/drag scrubbing, garis crosshair halus, tooltip tanggal + durasi, dan pill aplikasi teratas.
+- **Pengujian Otomatis (`test/screen_time_test.dart`):** menambahkan unit & widget test untuk `formatDurationId`, agregasi 14 hari `ScreenTimeRepository` (termasuk pengecualian dari `syncTables`), rendering `AwakenMark`, serta interaksi `ScreenTimeChartCard` di tema Gelap/Terang (`390×844` & `1280×800`).
+
+### Changed
+- **Transisi & Kontrol Monokrom Android:** menambahkan gaya `SwitchThemeData` pill monokrom, `CupertinoPageTransitionsBuilder` pada Android/iOS, `AwakenHeroCard` bernuansa Obsidian Carbon, serta default `themeModeProvider` ke `ThemeMode.dark`.
+- **Penyelarasan Versi `v3.2.0+18`:** memutakhirkan seluruh manifest (`pubspec.yaml`, `app_constants.dart`, `Cargo.toml`, `Cargo.lock`, `AppxManifest.xml`, `awaken.manifest`, `README.md`, dan `docs/PRD-NEXT-UPDATE.md`) ke `3.2.0`.
+
 ## [3.1.5] - 2026-12-28
 
 ### Added

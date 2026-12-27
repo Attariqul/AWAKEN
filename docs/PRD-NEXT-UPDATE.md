@@ -1,6 +1,6 @@
 # PRD — AWAKEN Next Update Roadmap (`v2.2.0` → `v2.3.x` → `v3.x.x` → `v4.0.0`)
 
-**Status:** Active Roadmap · `v3.1.5+17` Implemented & Verified  
+**Status:** Active Roadmap · `v3.2.0+18` Implemented & Verified  
 **Tanggal Pembaruan:** 2026-12-09  
 **Repositori:** `d:\laporan antigravity\projects\AWAKEN` (`origin/main` · baseline commit `9a9197d` / `abb6f3c`)  
 
@@ -52,7 +52,7 @@ Semua fitur selanjutnya dikerjakan **berurutan** sesuai keputusan produk yang su
 - **`MINOR` (Angka 2):** Penambahan fitur baru yang kompatibel ke belakang (mereset `PATCH` ke `0`).
 - **`PATCH` (Angka 3):** Perbaikan bug, penambalan keamanan, optimasi performa, & perbaikan konfigurasi build.
 
-### 3.2 Audit Posisi Versi Saat Ini (`v3.1.5`, `versionCode 17`)
+### 3.2 Audit Posisi Versi Saat Ini (`v3.2.0`, `versionCode 18`)
 
 | Versi | Basis Commit / Rilis | Tipe | Cakupan Utama |
 | :--- | :--- | :--- | :--- |
@@ -79,7 +79,8 @@ Semua fitur selanjutnya dikerjakan **berurutan** sesuai keputusan produk yang su
 | `v3.1.2` | `8bbbfef` (2026-12-28) | Patch | Redesign ikon brand `AwakenMark` monokrom (PNG/ICO), 6-bar mint waveform, karaoke wipe, ikon transport double-triangle, & kartu visual pengaturan |
 | `v3.1.3` | `877f735` (2026-12-28) | Patch | Tema **Obsidian Carbon Monochrome** (`#09090B`/`#0E0E11`/`#141417`) & fitur lokal **Durasi Penggunaan Layar** (`screen_time_daily`, grafik 14 hari + 3 KPI) |
 | `v3.1.4` | `4a9cb6d` (2026-12-28) | Patch | Fisika pegas substepped (`anim.rs`), fade `Canvas::alpha_mul`, toggle pill-stretch, zero-hitch DIB/Pixmap morph, & loop VSync `DwmFlush()` Console |
-| **`v3.1.5`** | `322c310`+ (2026-12-28) | **Patch** | **Deteksi Lagu Bot Discord Jockie Music:** toast interceptor + all-endpoint WASAPI + isolated `Discord.exe` process loopback + pure-Rust Shazam `0xCAFE2580`, cover art, 1-klik re-detect, & CLI `--probe-discord-song` |
+| `v3.1.5` | `0526be6` (2026-12-28) | Patch | **Deteksi Lagu Bot Discord Jockie Music:** toast interceptor + all-endpoint WASAPI + isolated `Discord.exe` process loopback + pure-Rust Shazam `0xCAFE2580`, cover art, 1-klik re-detect, & CLI `--probe-discord-song` |
+| **`v3.2.0`** | `HEAD` (2026-12-28) | **Minor** | **Paritas Android `v3.2.0+18`:** tema Obsidian Carbon Monochrome, ikon `AwakenMark` & launcher/splash baru, SQLite v4 `screen_time_daily` + bridge `UsageStatsManager`, 3 KPI atas, & grafik Durasi Penggunaan Layar 14 hari interaktif |
 
 ### 3.3 Spesifikasi Perubahan Milestone 0
 1. Sinkronkan ke **`2.2.0`** pada seluruh manifest:

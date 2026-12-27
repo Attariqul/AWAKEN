@@ -101,7 +101,7 @@ class _AwakenSurfaceCardState extends State<AwakenSurfaceCard> {
   }
 }
 
-/// Kartu Hero bergradien kobalt-slate untuk metrik utama seperti Total Saldo.
+/// Kartu Hero bergradien Obsidian Carbon untuk metrik utama seperti Total Saldo.
 class AwakenHeroCard extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -124,12 +124,12 @@ class AwakenHeroCard extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(AwakenSpace.radiusXl),
         border: Border.all(
-          color: Colors.white.withValues(alpha: t.isDark ? 0.14 : 0.24),
+          color: t.isDark ? t.borderStrong : const Color(0xFF27272A),
         ),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: t.primary.withValues(alpha: t.isDark ? 0.18 : 0.20),
-            blurRadius: 24,
+            color: Colors.black.withValues(alpha: t.isDark ? 0.36 : 0.16),
+            blurRadius: 22,
             offset: const Offset(0, 10),
           ),
         ],
@@ -140,6 +140,102 @@ class AwakenHeroCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Ikon vektor brand monokrom AWAKEN (`AwakenMark`) — paritas dengan Desktop Rust `IconKind::AwakenMark`.
+class AwakenMark extends StatelessWidget {
+  final double size;
+  final bool showTile;
+
+  const AwakenMark({
+    super.key,
+    this.size = 34,
+    this.showTile = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _AwakenMarkPainter(showTile: showTile),
+      ),
+    );
+  }
+}
+
+class _AwakenMarkPainter extends CustomPainter {
+  final bool showTile;
+
+  const _AwakenMarkPainter({required this.showTile});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final f = size.shortestSide;
+    final pad = showTile ? (f * 0.04).clamp(0.5, 4.0) : 0.0;
+    final inner = f - pad * 2.0;
+
+    if (showTile) {
+      final r = inner * 0.235;
+      final rrect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(pad, pad, inner, inner),
+        Radius.circular(r),
+      );
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = const Color(0xFF0A0B0E)
+          ..style = PaintingStyle.fill
+          ..isAntiAlias = true,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(pad + 0.5, pad + 0.5, inner - 1.0, inner - 1.0),
+          Radius.circular((r - 0.5).clamp(1.0, r)),
+        ),
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.14)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (f * 0.02).clamp(0.8, 1.5)
+          ..isAntiAlias = true,
+      );
+    }
+
+    final s = inner * 0.68;
+    final cx = size.width * 0.5;
+    final cy = size.height * 0.51;
+
+    final arch = Path()
+      ..moveTo(cx - s * 0.33, cy + s * 0.31)
+      ..lineTo(cx - s * 0.045, cy - s * 0.24)
+      ..quadraticBezierTo(cx, cy - s * 0.35, cx + s * 0.045, cy - s * 0.24)
+      ..lineTo(cx + s * 0.33, cy + s * 0.31);
+
+    canvas.drawPath(
+      arch,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = s * 0.21
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true,
+    );
+
+    canvas.drawCircle(
+      Offset(cx, cy + s * 0.23),
+      s * 0.092,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _AwakenMarkPainter oldDelegate) =>
+      oldDelegate.showTile != showTile;
 }
 
 /// Pill status semantik dengan ikon vektor + label teks (tidak mengandalkan warna saja).

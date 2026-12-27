@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 /// Token desain semantik AWAKEN untuk mode Gelap dan Terang dengan kontras WCAG AA (>= 4.5:1).
@@ -50,50 +51,50 @@ class AwakenTokens extends ThemeExtension<AwakenTokens> {
   });
 
   static const AwakenTokens dark = AwakenTokens(
-    canvas: Color(0xFF0B1120),
-    surface: Color(0xFF131C31),
-    surfaceElevated: Color(0xFF1B2742),
-    surfaceSubtle: Color(0xFF0F172A),
-    border: Color(0xFF26334D),
-    borderStrong: Color(0xFF334569),
-    primary: Color(0xFF3B82F6),
-    primarySoft: Color(0xFF1E3A8A),
-    onPrimary: Color(0xFFFFFFFF),
-    accent: Color(0xFF10B981),
-    accentSoft: Color(0xFF064E3B),
+    canvas: Color(0xFF0E0E11),
+    surface: Color(0xFF141417),
+    surfaceElevated: Color(0xFF1E1E23),
+    surfaceSubtle: Color(0xFF1A1A1E),
+    border: Color(0xFF232328),
+    borderStrong: Color(0xFF32323A),
+    primary: Color(0xFFFAFAFA),
+    primarySoft: Color(0xFF232328),
+    onPrimary: Color(0xFF09090B),
+    accent: Color(0xFF22C55E),
+    accentSoft: Color(0xFF0E2419),
     warning: Color(0xFFF59E0B),
-    warningSoft: Color(0xFF78350F),
+    warningSoft: Color(0xFF2B200B),
     danger: Color(0xFFEF4444),
-    dangerSoft: Color(0xFF7F1D1D),
-    textPrimary: Color(0xFFF8FAFC),
-    textSecondary: Color(0xFFCBD5E1),
-    textMuted: Color(0xFF94A3B8),
-    heroStart: Color(0xFF1E3A8A),
-    heroEnd: Color(0xFF0F172A),
+    dangerSoft: Color(0xFF2A1416),
+    textPrimary: Color(0xFFFAFAFA),
+    textSecondary: Color(0xFFA1A1AA),
+    textMuted: Color(0xFF71717A),
+    heroStart: Color(0xFF1B1B20),
+    heroEnd: Color(0xFF0E0E11),
     isDark: true,
   );
 
   static const AwakenTokens light = AwakenTokens(
-    canvas: Color(0xFFF3F6FB),
+    canvas: Color(0xFFFAFAFA),
     surface: Color(0xFFFFFFFF),
-    surfaceElevated: Color(0xFFF8FAFC),
-    surfaceSubtle: Color(0xFFEEF2F7),
-    border: Color(0xFFDCE3EE),
-    borderStrong: Color(0xFFC4D0E2),
-    primary: Color(0xFF1D4ED8),
-    primarySoft: Color(0xFFDBEAFE),
+    surfaceElevated: Color(0xFFF4F4F5),
+    surfaceSubtle: Color(0xFFEFEFF1),
+    border: Color(0xFFE4E4E7),
+    borderStrong: Color(0xFFD4D4D8),
+    primary: Color(0xFF09090B),
+    primarySoft: Color(0xFFE4E4E7),
     onPrimary: Color(0xFFFFFFFF),
-    accent: Color(0xFF059669),
-    accentSoft: Color(0xFFD1FAE5),
+    accent: Color(0xFF16A34A),
+    accentSoft: Color(0xFFDCFCE7),
     warning: Color(0xFFD97706),
     warningSoft: Color(0xFFFEF3C7),
     danger: Color(0xFFDC2626),
     dangerSoft: Color(0xFFFEE2E2),
-    textPrimary: Color(0xFF0F172A),
-    textSecondary: Color(0xFF334155),
-    textMuted: Color(0xFF475569),
-    heroStart: Color(0xFF1E40AF),
-    heroEnd: Color(0xFF1D4ED8),
+    textPrimary: Color(0xFF09090B),
+    textSecondary: Color(0xFF52525B),
+    textMuted: Color(0xFF71717A),
+    heroStart: Color(0xFF18181B),
+    heroEnd: Color(0xFF09090B),
     isDark: false,
   );
 
@@ -218,11 +219,12 @@ abstract final class AwakenTheme {
       primary: t.primary,
       onPrimary: t.onPrimary,
       primaryContainer: t.primarySoft,
-      onPrimaryContainer: t.isDark ? t.textPrimary : const Color(0xFF1E3A8A),
+      onPrimaryContainer: t.textPrimary,
       secondary: t.accent,
       onSecondary: const Color(0xFFFFFFFF),
-      secondaryContainer: t.accentSoft,
-      onSecondaryContainer: t.isDark ? t.textPrimary : const Color(0xFF064E3B),
+      secondaryContainer:
+          isDark ? const Color(0xFF1F1F24) : const Color(0xFFE4E4E7),
+      onSecondaryContainer: t.textPrimary,
       tertiary: t.warning,
       onTertiary: const Color(0xFF0F172A),
       tertiaryContainer: t.warningSoft,
@@ -435,7 +437,8 @@ abstract final class AwakenTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: t.surface,
+        backgroundColor:
+            isDark ? const Color(0xFF09090B) : const Color(0xFFF4F4F5),
         indicatorColor: t.primarySoft,
         surfaceTintColor: Colors.transparent,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
@@ -443,17 +446,51 @@ abstract final class AwakenTheme {
           return TextStyle(
             fontSize: 12,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected
-                ? (t.isDark ? t.textPrimary : t.primary)
-                : t.textMuted,
+            color: selected ? t.textPrimary : t.textMuted,
           );
         }),
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return IconThemeData(
+            color: selected ? t.textPrimary : t.textMuted,
+            size: 22,
+          );
+        }),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return isDark ? const Color(0xFF09090B) : const Color(0xFFFFFFFF);
+          }
+          return isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return t.primary;
+          }
+          return isDark ? const Color(0xFF1E1E23) : const Color(0xFFE4E4E7);
+        }),
+        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return Colors.transparent;
+          }
+          return t.borderStrong;
+        }),
+      ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: <TargetPlatform, PageTransitionsBuilder>{
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.macOS: FadeUpwardsPageTransitionsBuilder(),
+        },
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor:
-            isDark ? const Color(0xFF1E293B) : const Color(0xFF0F172A),
-        contentTextStyle: const TextStyle(color: Color(0xFFF8FAFC)),
+            isDark ? const Color(0xFF1E1E23) : const Color(0xFF09090B),
+        contentTextStyle: const TextStyle(color: Color(0xFFFAFAFA)),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AwakenSpace.radiusMd),
         ),

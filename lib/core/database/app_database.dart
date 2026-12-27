@@ -10,7 +10,7 @@ import 'package:uuid/uuid.dart';
 
 /// Pengelola basis data SQLite lokal AWAKEN (Android & Desktop Windows/Linux/macOS).
 class AppDatabase {
-  static const int _schemaVersion = 3;
+  static const int _schemaVersion = 4;
   static const String _dbFileName = 'awaken.db';
   static const String _metaDeviceIdKey = 'local_device_id';
   static const String _metaDeviceNameKey = 'local_device_name';
@@ -329,6 +329,16 @@ class AppDatabase {
       )
     ''');
 
+    // 13. screen_time_daily (lokal, tidak disinkronkan via LAN)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS screen_time_daily (
+        date_ymd TEXT PRIMARY KEY,
+        active_seconds INTEGER NOT NULL DEFAULT 0,
+        app_breakdown_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
     // Indexes
     batch.execute(
       'CREATE INDEX IF NOT EXISTS idx_wallets_updated_at ON wallets(updated_at)',
@@ -437,6 +447,16 @@ class AppDatabase {
       await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_ai_snapshots_acc_time ON ai_usage_snapshots(account_id, fetched_at DESC)',
       );
+    }
+    if (oldVersion < 4) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS screen_time_daily (
+          date_ymd TEXT PRIMARY KEY,
+          active_seconds INTEGER NOT NULL DEFAULT 0,
+          app_breakdown_json TEXT NOT NULL DEFAULT '{}',
+          updated_at TEXT NOT NULL
+        )
+      ''');
     }
   }
 

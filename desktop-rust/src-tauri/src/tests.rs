@@ -1185,6 +1185,7 @@ mod tests {
                 position: None,
                 duration: None,
                 dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
             })
         );
 
@@ -1200,6 +1201,7 @@ mod tests {
                 position: None,
                 duration: Some(178.0),
                 dedup_key: "stand by me::ben e. king".into(),
+                cover_bytes: None,
             })
         );
 
@@ -1212,6 +1214,7 @@ mod tests {
                 position: None,
                 duration: None,
                 dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
             })
         );
 
@@ -1227,6 +1230,7 @@ mod tests {
                 position: Some(84.0),
                 duration: Some(307.0),
                 dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
             })
         );
 
@@ -1239,6 +1243,7 @@ mod tests {
                 position: None,
                 duration: None,
                 dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
             })
         );
 
@@ -1272,6 +1277,7 @@ mod tests {
                 position: None,
                 duration: None,
                 dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
             })
         );
 
@@ -1296,6 +1302,7 @@ mod tests {
             position: None,
             duration: None,
             dedup_key: "nights::frank ocean".into(),
+            cover_bytes: None,
         };
         assert!(sess.apply_event(ev.clone(), t0));
         assert!(sess.active && sess.playing);
@@ -1331,6 +1338,7 @@ mod tests {
             position: Some(90.0),
             duration: Some(307.0),
             dedup_key: "nights::frank ocean".into(),
+            cover_bytes: None,
         };
         assert!(sess.apply_event(resync, t20));
         assert!(sess.playing);
@@ -1391,5 +1399,51 @@ mod tests {
             }
             other => panic!("expected DiscordJockie Started event, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn shazam_fft_signature_crc_and_binary_header_valid() {
+        use crate::shazam::{crc32_ieee, SignatureGenerator, SAMPLE_RATE_HZ};
+        use base64::Engine;
+
+        let n = (SAMPLE_RATE_HZ as usize) * 4;
+        let mut pcm = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f64 / SAMPLE_RATE_HZ as f64;
+            let env = 0.55 + 0.45 * (2.0 * std::f64::consts::PI * 1.8 * t).sin();
+            let sig = 0.35 * (2.0 * std::f64::consts::PI * 440.0 * t).sin()
+                + 0.30 * (2.0 * std::f64::consts::PI * 880.0 * t).sin()
+                + 0.25 * (2.0 * std::f64::consts::PI * 1760.0 * t).sin()
+                + 0.20 * (2.0 * std::f64::consts::PI * 3520.0 * t).sin();
+            pcm.push((sig * env * 12000.0) as i16);
+        }
+
+        let mut gen = SignatureGenerator::new();
+        gen.process_samples(&pcm);
+        let non_empty_bands = gen.bands.iter().filter(|b| !b.is_empty()).count();
+        assert!(
+            non_empty_bands >= 2,
+            "expected >=2 active bands, got {non_empty_bands} ({:?})",
+            gen.bands.iter().map(Vec::len).collect::<Vec<_>>()
+        );
+
+        let bin = gen.encode_binary();
+        let uri = gen.encode_uri();
+        assert!(uri.starts_with("data:audio/vnd.shazam.sig;base64,"));
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(uri.strip_prefix("data:audio/vnd.shazam.sig;base64,").unwrap())
+            .unwrap();
+        assert_eq!(bin, decoded);
+        assert!(bin.len() >= 56);
+
+        let read_u32 = |off: usize| u32::from_le_bytes(bin[off..off + 4].try_into().unwrap());
+        assert_eq!(read_u32(0), 0xCAFE_2580);
+        assert_eq!(read_u32(4), crc32_ieee(&bin[8..]));
+        assert_eq!(read_u32(8), (bin.len() - 48) as u32);
+        assert_eq!(read_u32(12), 0x9411_9C00);
+        assert_eq!(read_u32(28), 3u32 << 27);
+        assert_eq!(read_u32(44), 0x007C_0000);
+        assert_eq!(read_u32(48), 0x4000_0000);
+        assert_eq!(read_u32(52), (bin.len() - 48) as u32);
     }
 }

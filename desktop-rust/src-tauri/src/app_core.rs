@@ -245,9 +245,17 @@ impl AppCore {
         self.screen_time
             .start(self.events.clone(), self.force_exit.clone());
         self.discord_jockie
-            .start(self.events.clone(), self.force_exit.clone());
+            .start(handle.clone(), self.events.clone(), self.force_exit.clone());
         win32_notch::set_hud_osd_enabled(self.settings().hud_osd);
         win32_notch::start_shortcut_thread(self.events.clone(), self.force_exit.clone());
+    }
+
+    pub fn set_smtc_playing(&self, playing: bool) {
+        self.discord_jockie.set_smtc_playing(playing);
+    }
+
+    pub fn request_discord_song_reprobe(&self) {
+        self.discord_jockie.request_reprobe();
     }
 
     pub fn screen_time_summary(&self) -> Result<ScreenTimeSummary, String> {

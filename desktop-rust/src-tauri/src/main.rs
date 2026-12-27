@@ -14,6 +14,8 @@ struct Args {
     render_preview: Option<PathBuf>,
     #[arg(long)]
     generate_icons: Option<PathBuf>,
+    #[arg(long)]
+    probe_discord_song: Option<PathBuf>,
 }
 
 fn install_panic_hook() {
@@ -59,6 +61,7 @@ fn main() {
         args.relaunch,
         args.render_preview,
         args.generate_icons,
+        args.probe_discord_song,
     ) {
         eprintln!("AWAKEN error: {err}");
         std::process::exit(1);

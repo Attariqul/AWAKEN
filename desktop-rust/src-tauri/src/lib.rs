@@ -17,6 +17,7 @@ mod media_privacy;
 mod models;
 mod schedule_import;
 mod screen_time;
+mod shazam;
 mod streak;
 mod sync;
 mod tests;
@@ -33,9 +34,26 @@ pub fn run_app(
     relaunch: bool,
     render_preview: Option<PathBuf>,
     generate_icons: Option<PathBuf>,
+    probe_discord_song: Option<PathBuf>,
 ) -> Result<(), String> {
     if relaunch {
         win_sys::wait_for_previous_instance_exit(5_000);
+    }
+
+    if let Some(out_path) = probe_discord_song {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Tokio init error: {e}"))?;
+        let report = discord_jockie::probe_discord_song_once(&rt)?;
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        std::fs::write(&out_path, report).map_err(|e| e.to_string())?;
+        return Ok(());
     }
 
     if let Some(icons_dir) = generate_icons {

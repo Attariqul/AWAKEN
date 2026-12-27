@@ -105,6 +105,7 @@ pub enum IslandAction {
     MediaPlayPause,
     MediaNext,
     MediaSeekBar,
+    RedetectDiscordSong,
     LyricsOffsetDelta(f64),
     LyricsNextCandidate,
     SelectControlSubTab(ControlSubTab),
@@ -2641,8 +2642,9 @@ impl IslandRenderer {
         c.draw_icon(IconKind::SkipNext, next_x, ctl_y, 20.0, Rgba::hex(0xFFFFFF, 240));
         hits.push(HitRect { x: next_x - 18.0, y: ctl_y - 16.0, w: 36.0, h: 32.0, action: IslandAction::MediaNext });
 
-        // Right: Translation toggle + Candidate version switcher
+        // Right: Translation toggle + Candidate version switcher (+ 1-click Discord re-detect)
         let rx_more = x + w - 18.0;
+        let show_redetect = vm.media.app.contains("Jockie") || !vm.media.available;
         if vm.lyric_candidates_count > 0 {
             c.draw_icon(IconKind::SwitchArrows, rx_more, ctl_y, 15.5, icon_on);
             hits.push(HitRect { x: rx_more - 14.0, y: ctl_y - 14.0, w: 28.0, h: 28.0, action: IslandAction::LyricsNextCandidate });
@@ -2662,6 +2664,12 @@ impl IslandRenderer {
             if vm.settings.lyrics_translate { Rgba::hex(0x5EEAD4, 255) } else { icon_off },
         );
         hits.push(HitRect { x: rx_tr - 14.0, y: ctl_y - 14.0, w: 28.0, h: 28.0, action: IslandAction::ToggleLyricsTranslate });
+
+        if show_redetect {
+            let rx_scan = rx_tr - 30.0;
+            c.draw_icon(IconKind::Refresh, rx_scan, ctl_y, 14.5, Rgba::hex(0xCBD5E1, 230));
+            hits.push(HitRect { x: rx_scan - 14.0, y: ctl_y - 14.0, w: 28.0, h: 28.0, action: IslandAction::RedetectDiscordSong });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

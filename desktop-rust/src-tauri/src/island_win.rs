@@ -25,7 +25,6 @@ mod host {
     use super::*;
     use crate::console_win;
     use crate::events::{AppEvent, ShortcutAction, WM_APP_EVENT};
-    use crate::island_ui::hit_test;
     use crate::win32_notch;
     use std::ffi::c_void;
     use std::ptr;
@@ -396,20 +395,19 @@ mod host {
         }
 
         fn apply_resolved_media(&mut self, snap: MediaSnapshot) {
-            let is_jockie = snap.app.contains("Jockie");
             let new_key = if snap.available && !snap.title.trim().is_empty() {
                 LyricSyncStore::normalize_key(&snap.title, &snap.artist)
             } else {
                 String::new()
             };
             let track_changed = new_key != self.current_track_key;
-            if is_jockie {
-                self.vm.album_cover = None;
-            } else if let Some(ref raw) = snap.thumbnail_raw {
-                if let Some(cover) = win_media::decode_album_cover(snap.thumb_sig, raw) {
-                    self.vm.album_cover = Some(cover);
+            if let Some(ref raw) = snap.thumbnail_raw {
+                if self.vm.album_cover.as_ref().map(|c| c.sig) != Some(snap.thumb_sig) {
+                    if let Some(cover) = win_media::decode_album_cover(snap.thumb_sig, raw) {
+                        self.vm.album_cover = Some(cover);
+                    }
                 }
-            } else if !snap.available {
+            } else if !snap.available || track_changed {
                 self.vm.album_cover = None;
             }
             let now = Instant::now();
@@ -459,6 +457,7 @@ mod host {
                 match msg {
                     Phase2AsyncMsg::Media(snap) => {
                         self.media_poll_inflight = false;
+                        self.core.set_smtc_playing(snap.available && snap.playing);
                         self.smtc_media = snap;
                         self.resolve_and_apply_media();
                     }
@@ -923,6 +922,10 @@ mod host {
                     }
                 }
                 IslandAction::MediaSeekBar => {}
+                IslandAction::RedetectDiscordSong => {
+                    self.core.request_discord_song_reprobe();
+                    self.vm.lyric_loading = true;
+                }
                 IslandAction::LyricsOffsetDelta(delta) => {
                     self.vm.lyric_offset = ((self.vm.lyric_offset + delta) * 10.0).round() / 10.0;
                     self.vm.lyric_offset = self.vm.lyric_offset.clamp(-10.0, 10.0);

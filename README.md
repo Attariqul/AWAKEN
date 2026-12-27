@@ -10,13 +10,13 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/Version-v3.0.1-2563EB?style=for-the-badge)](./CHANGELOG.md)
-[![Desktop](https://img.shields.io/badge/Windows%20Desktop-Rust%20%2B%20Tauri%20v2-EA580C?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust)
-[![UI](https://img.shields.io/badge/Notch%20UI-React%2019%20%2B%20Framer%20Motion-0EA5E9?style=for-the-badge&logo=react&logoColor=white)](./desktop-rust/src)
+[![Version](https://img.shields.io/badge/Version-v3.1.5-2563EB?style=for-the-badge)](./CHANGELOG.md)
+[![Desktop](https://img.shields.io/badge/Windows%20Desktop-Pure%20Rust%20%2B%20Win32-EA580C?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust)
+[![UI](https://img.shields.io/badge/Renderer-tiny--skia%20%2B%20fontdue-0EA5E9?style=for-the-badge&logo=rust&logoColor=white)](./desktop-rust/src-tauri/src)
 [![Mobile](https://img.shields.io/badge/Android-Flutter%203.47%2B-02569B?style=for-the-badge&logo=flutter&logoColor=white)](./lib)
 [![Database](https://img.shields.io/badge/SQLite-WAL%20Schema%20v3-0F172A?style=for-the-badge&logo=sqlite&logoColor=white)](./lib/core/database/app_database.dart)
 [![Security](https://img.shields.io/badge/LAN%20Sync-X25519%20%2B%20AES--256--GCM%20%2B%20HMAC-16A34A?style=for-the-badge)](#enkripsi--keamanan-jaringan-threat-model)
-[![Tests](https://img.shields.io/badge/Verified%20Tests-51%20Flutter%20%2B%2011%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
+[![Tests](https://img.shields.io/badge/Verified%20Tests-51%20Flutter%20%2B%2030%20Rust-22C55E?style=for-the-badge)](#pengujian-otomatis)
 
 <br />
 
@@ -34,7 +34,7 @@ Sebagian besar aplikasi produktivitas memaksa data pribadi Anda melewati server 
 
 | Node Perangkat | Teknologi Inti | Fokus Pengalaman |
 | :--- | :--- | :--- |
-| **Desktop (`desktop-rust/`)** | **Rust + Tauri v2 + React 19 + Tailwind CSS v4 + Framer Motion + Win32 Native** | **Smart Notch** menempel rata di tepi atas layar (`y = 0`), indikator AI aktif glow & sisa kuota di tengah Notch, Filter Notifikasi per-app (Sparse MSIX), tema **Glassmorphism Terang/Gelap**, gelembung sensor **Mic & Kamera**, serta Console penuh. |
+| **Desktop (`desktop-rust/src-tauri/`)** | **Pure Rust + Win32 + `tiny-skia` + `fontdue` (Tanpa Tauri/WebView2/Node)** | **Dynamic Island** (mode *Dynamic Pill* / *Flush Notch* / *Ultra-Mini*) dengan fisika pegas DWM VSync, tema **Obsidian Carbon Monochrome**, **Durasi Penggunaan Layar**, SMTC + lirik sinkron (termasuk deteksi bot Discord Jockie via WASAPI process loopback + Shazam), System HUD, pemilih audio output, Filter Notifikasi per-app, AI Token Tracker, dan gelembung sensor **Mic & Kamera**. |
 | **Mobile (`lib/`)** | **Flutter (Dart) + Riverpod + SQLite WAL + MobileScanner v7** | Antarmuka *Bento Grid* (tanpa Smart Notch di Android), AI Token & Kuota Tracker (6 provider), diagram keuangan interaktif, pemindai QR kamera Android, dan manajemen izin alarm *HyperOS-ready* (*Exact Alarm*, *Autostart*, *Battery Saver*). |
 
 ---
@@ -205,27 +205,20 @@ AWAKEN/
 
 ## 🛠️ Panduan Build & Pengembangan
 
-### 1. AWAKEN Windows Desktop (`desktop-rust/`)
+### 1. AWAKEN Windows Desktop (`desktop-rust/src-tauri/`)
 
 **Prasyarat:**
 - [Rust Toolchain](https://www.rust-lang.org/tools/install) (`rustc` & `cargo`) + MSVC Build Tools (`Desktop development with C++`)
-- [Node.js 20+](https://nodejs.org/) & npm
-- Microsoft Edge WebView2 Runtime (bawaan Windows 10/11)
+- Windows 10/11 SDK
 
 ```powershell
-cd desktop-rust
+cd desktop-rust\src-tauri
 
-# 1. Pasang dependensi frontend
-npm install
-
-# 2. Jalankan unit test backend Rust (database, LWW merge, 4 timeline, kripto, secret store, privacy)
-cd src-tauri
+# 1. Jalankan unit test backend & renderer Rust
 cargo test --lib
-cd ..
 
-# 3. Verifikasi TypeScript + Vite & build binary rilis Windows (.exe)
-npm run build
-npx tauri build --no-bundle
+# 2. Build binary rilis Windows native (.exe) tanpa Node/WebView2
+cargo build --release
 ```
 > Binary rilis dihasilkan di `desktop-rust/src-tauri/target/release/awaken-desktop.exe`.
 
@@ -261,8 +254,7 @@ Buka menu **Alarm → Cek Kesehatan Alarm** di dalam aplikasi Android dan pastik
 
 | Ekosistem | Perintah Uji | Hasil Terverifikasi | Cakupan |
 | :--- | :--- | :--- | :--- |
-| **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **11 / 11 Lulus** | Skema SQLite v2 & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret & padding token WS, parser mic/kamera, routing notifikasi + guard fullscreen/quiet hours, CRUD/vault/non-sync AI Token, parser 6 provider AI + low-quota alert, serta validasi SemVer manifest. |
-| **Frontend UI** | `npm run build` *(`tsc --noEmit && vite build`)* | **Lulus (Exit 0)** | Verifikasi ketat TypeScript & bundling React + Framer Motion + Recharts (`2.412` modul). |
+| **Rust Desktop** | `cargo test --lib` *(di `desktop-rust/src-tauri`)* | **30 / 30 Lulus** | Skema SQLite v2/v3 lokal & LWW merge, agregasi 4 timeline keuangan, streak & batch jadwal, X25519 + AES-GCM + HMAC + PBKDF2 backup, persistensi secret, parser mic/kamera, routing notifikasi + guard fullscreen/quiet hours, CRUD/vault/non-sync AI Token, durasi layar lokal, animasi pegas, lirik sinkron & Shazam/Discord Jockie loopback, serta validasi SemVer manifest. |
 | **Flutter Mobile** | `flutter test --no-pub` | **51 / 51 Lulus** | Kriptografi X25519/AES-GCM + `SecretStore`, *Excel/CSV importer*, kalkulator & chart keuangan, *streak engine*, simulasi *LAN Split-Brain convergence*, SQLite v3 + AI Token parser/CRUD/vault & widget test mobile, widget smoke test, & *Smart Notch controller/widget tests*. |
 
 ### 🗺️ Roadmap Berikutnya (`docs/PRD-NEXT-UPDATE.md`)

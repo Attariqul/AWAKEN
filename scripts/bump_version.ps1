@@ -155,6 +155,13 @@ $rSparse = Update-ManifestPattern `
     -Required $false
 if ($rSparse) { $results.Add($rSparse) }
 
+$rWinManifest = Update-ManifestPattern `
+    -RelativePath 'desktop-rust\src-tauri\assets\awaken.manifest' `
+    -Pattern '(?s)(<assemblyIdentity\b[^>]*?\bversion=")[^"]+(")' `
+    -NewValue "$targetVersion.0" `
+    -Required $false
+if ($rWinManifest) { $results.Add($rWinManifest) }
+
 $lockPath = Join-Path $repoRoot 'desktop-rust\package-lock.json'
 if (Test-Path -LiteralPath $lockPath) {
     $lockContent = [System.IO.File]::ReadAllText($lockPath, $utf8NoBom)

@@ -1,5 +1,6 @@
 use crate::alarm::{self, AlarmEngine};
 use crate::db::AppDatabase;
+use crate::events::{AppEvent, EventBus};
 use crate::models::{NotchToastPayload, NotificationAccessInfo, NotificationAppRule};
 use crate::win32_notch;
 use chrono::Local;
@@ -10,7 +11,6 @@ use std::sync::{
     mpsc, Arc, Mutex,
 };
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
 
 const NOTIF_SETTINGS_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
@@ -199,7 +199,7 @@ impl WinNotificationRouter {
         }
     }
 
-    pub fn start(&self, app: AppHandle, stop_flag: Arc<AtomicBool>) {
+    pub fn start(&self, events: EventBus, stop_flag: Arc<AtomicBool>) {
         // Pindai awal daftar aplikasi dari Registry pada startup
         let _ = self.scan_and_sync_registry_apps();
 
@@ -210,7 +210,7 @@ impl WinNotificationRouter {
 
         let router = self.clone();
         std::thread::spawn(move || {
-            router.run_listener_loop(app, stop_flag, tx, rx);
+            router.run_listener_loop(events, stop_flag, tx, rx);
         });
     }
 
@@ -231,7 +231,7 @@ impl WinNotificationRouter {
         fresh
     }
 
-    pub fn request_access(&self, app: &AppHandle) -> Result<NotificationAccessInfo, String> {
+    pub fn request_access(&self, events: &EventBus) -> Result<NotificationAccessInfo, String> {
         #[cfg(windows)]
         {
             let current = self.access_info();
@@ -270,12 +270,12 @@ impl WinNotificationRouter {
             let _ = status_res;
             self.notify_wake();
             let updated = self.access_info();
-            let _ = app.emit("awaken://notification-access-changed", &updated);
+            events.emit(AppEvent::NotificationAccessChanged(updated.clone()));
             Ok(updated)
         }
         #[cfg(not(windows))]
         {
-            let _ = app;
+            let _ = events;
             Err("UserNotificationListener hanya didukung di Windows 10/11.".into())
         }
     }
@@ -300,22 +300,22 @@ impl WinNotificationRouter {
     /// nilai DWORD `ShowBanner` & `Enabled` di Registry Windows untuk AUMID terkait.
     pub fn save_rule_and_apply_registry(
         &self,
-        app: &AppHandle,
+        events: &EventBus,
         rule: &NotificationAppRule,
     ) -> Result<NotificationAppRule, String> {
         set_registry_app_banner(&rule.app_id, rule.allow_windows_banner, rule.show_in_notch)?;
         let saved = self.db.upsert_notification_app_rule(rule)?;
         if let Ok(all_rules) = self.db.get_notification_app_rules() {
-            let _ = app.emit("awaken://notification-rules-updated", &all_rules);
+            events.emit(AppEvent::NotificationRulesUpdated(all_rules));
         }
-        let _ = app.emit("awaken://data-changed", ());
+        events.emit(AppEvent::DataChanged);
         Ok(saved)
     }
 
     /// Memproses satu notifikasi aplikasi yang masuk (baik dari WinRT Listener maupun tombol Uji Routing).
     pub fn route_incoming_notification(
         &self,
-        app: &AppHandle,
+        events: &EventBus,
         app_id: &str,
         raw_display_name: Option<&str>,
         title: &str,
@@ -334,7 +334,7 @@ impl WinNotificationRouter {
 
         if is_new {
             if let Ok(all_rules) = self.db.get_notification_app_rules() {
-                let _ = app.emit("awaken://notification-rules-updated", &all_rules);
+                events.emit(AppEvent::NotificationRulesUpdated(all_rules));
             }
         }
 
@@ -374,7 +374,7 @@ impl WinNotificationRouter {
                     body: inbox_sub,
                     timestamp: created.timestamp,
                 };
-                let _ = app.emit("awaken://notch-toast", &toast);
+                events.emit(AppEvent::NotchToast(toast));
             }
         }
 
@@ -383,7 +383,7 @@ impl WinNotificationRouter {
 
     fn run_listener_loop(
         &self,
-        app: AppHandle,
+        events: EventBus,
         stop_flag: Arc<AtomicBool>,
         wake_tx: mpsc::Sender<()>,
         wake_rx: mpsc::Receiver<()>,
@@ -417,7 +417,7 @@ impl WinNotificationRouter {
                     let info = self.access_info();
                     if info.access_status != last_access_code {
                         last_access_code = info.access_status.clone();
-                        let _ = app.emit("awaken://notification-access-changed", &info);
+                        events.emit(AppEvent::NotificationAccessChanged(info));
                     }
                     let _ = wake_rx.recv_timeout(Duration::from_millis(2500));
                     continue;
@@ -438,7 +438,7 @@ impl WinNotificationRouter {
                     let info = self.access_info();
                     if info.access_status != last_access_code {
                         last_access_code = info.access_status.clone();
-                        let _ = app.emit("awaken://notification-access-changed", &info);
+                        events.emit(AppEvent::NotificationAccessChanged(info));
                     }
                     let _ = wake_rx.recv_timeout(Duration::from_millis(2000));
                     continue;
@@ -448,7 +448,7 @@ impl WinNotificationRouter {
                 if last_access_code != "allowed" {
                     last_access_code = "allowed".to_string();
                     let info = self.access_info();
-                    let _ = app.emit("awaken://notification-access-changed", &info);
+                    events.emit(AppEvent::NotificationAccessChanged(info));
                 }
 
                 if !event_registered {
@@ -501,7 +501,7 @@ impl WinNotificationRouter {
                             if seen_ids.insert(nid) {
                                 let (title, body) = extract_notif_toast_texts(&notif, &disp_name);
                                 if let Ok((_, outcome)) = self.route_incoming_notification(
-                                    &app,
+                                    &events,
                                     &aumid,
                                     Some(&disp_name),
                                     &title,
@@ -528,7 +528,7 @@ impl WinNotificationRouter {
         }
         #[cfg(not(windows))]
         {
-            let _ = (app, stop_flag, wake_tx, wake_rx);
+            let _ = (events, stop_flag, wake_tx, wake_rx);
         }
     }
 }

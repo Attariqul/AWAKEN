@@ -1,4 +1,5 @@
 use crate::db::AppDatabase;
+use crate::events::{AppEvent, EventBus};
 use crate::finance;
 use crate::models::{Alarm, IslandNotificationItem, QuietHoursConfig};
 use crate::sync::SyncManager;
@@ -8,7 +9,6 @@ use rodio::{Decoder, OutputStream, Sink, Source};
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::{mpsc, Arc, Mutex};
-use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
 enum AudioCmd {
@@ -20,7 +20,7 @@ enum AudioCmd {
 pub struct AlarmEngine {
     db: AppDatabase,
     sync: SyncManager,
-    app: AppHandle,
+    events: EventBus,
     audio_tx: mpsc::Sender<AudioCmd>,
     state: Arc<Mutex<AlarmRuntime>>,
 }
@@ -34,14 +34,14 @@ struct AlarmRuntime {
 }
 
 impl AlarmEngine {
-    pub fn new(db: AppDatabase, sync: SyncManager, app: AppHandle) -> Self {
+    pub fn new(db: AppDatabase, sync: SyncManager, events: EventBus) -> Self {
         let (audio_tx, audio_rx) = mpsc::channel::<AudioCmd>();
         std::thread::spawn(move || run_audio_worker(audio_rx));
 
         Self {
             db,
             sync,
-            app,
+            events,
             audio_tx,
             state: Arc::new(Mutex::new(AlarmRuntime {
                 active_ringing_alarm: None,
@@ -53,9 +53,9 @@ impl AlarmEngine {
         }
     }
 
-    pub fn start_background_loops(&self) {
+    pub fn start_background_loops(&self, rt: &tokio::runtime::Handle) {
         let engine = self.clone();
-        tauri::async_runtime::spawn(async move {
+        rt.spawn(async move {
             let mut reminder_tick = 0u32;
             loop {
                 engine.tick_alarms();
@@ -139,7 +139,7 @@ impl AlarmEngine {
             g.notifications.insert(0, item.clone());
             g.notifications.truncate(40);
         }
-        let _ = self.app.emit("awaken://notification", &item);
+        self.events.emit(AppEvent::NotificationAdded(item.clone()));
         self.emit_notifications();
         item
     }
@@ -182,8 +182,8 @@ impl AlarmEngine {
             if !from_remote && alarm.sync_dismiss {
                 self.sync.broadcast_alarm_dismissed(&alarm.id, &now_iso);
             }
-            let _ = self.app.emit("awaken://alarm-cleared", &alarm.id);
-            let _ = self.app.emit("awaken://data-changed", ());
+            self.events.emit(AppEvent::AlarmCleared(alarm.id.clone()));
+            self.events.emit(AppEvent::DataChanged);
             self.emit_notifications();
         }
         Ok(())
@@ -206,7 +206,7 @@ impl AlarmEngine {
         win32_notch::set_alarm_ringing_flag(false);
 
         if let Some(alarm) = alarm_opt {
-            let _ = self.app.emit("awaken://alarm-cleared", &alarm.id);
+            self.events.emit(AppEvent::AlarmCleared(alarm.id.clone()));
             self.push_notification(
                 "reminder",
                 "Alarm Ditunda",
@@ -234,7 +234,7 @@ impl AlarmEngine {
             },
             Some(alarm.clone()),
         );
-        let _ = self.app.emit("awaken://alarm-ring", &alarm);
+        self.events.emit(AppEvent::AlarmRing(alarm));
     }
 
     fn tick_alarms(&self) {
@@ -360,7 +360,7 @@ impl AlarmEngine {
 
     fn emit_notifications(&self) {
         let list = self.get_notifications();
-        let _ = self.app.emit("awaken://notifications-updated", &list);
+        self.events.emit(AppEvent::NotificationsUpdated(list));
     }
 }
 

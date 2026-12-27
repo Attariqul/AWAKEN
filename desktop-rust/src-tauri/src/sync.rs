@@ -1,5 +1,6 @@
 use crate::crypto::{self, EncryptedEnvelope, EphemeralKeyPair};
 use crate::db::AppDatabase;
+use crate::events::{AppEvent, EventBus};
 use crate::models::{DiscoveredPeer, PairedDevice, PairingSessionInfo, SyncResultDto};
 use axum::{
     extract::{
@@ -23,7 +24,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use tauri::{AppHandle, Emitter};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
@@ -45,7 +45,7 @@ struct ActivePairing {
 #[derive(Clone)]
 pub struct SyncManager {
     pub db: AppDatabase,
-    pub app: AppHandle,
+    pub events: EventBus,
     inner: Arc<Mutex<SyncInner>>,
     host_active: Arc<AtomicBool>,
 }
@@ -61,10 +61,10 @@ struct SyncInner {
 }
 
 impl SyncManager {
-    pub fn new(db: AppDatabase, app: AppHandle) -> Self {
+    pub fn new(db: AppDatabase, events: EventBus) -> Self {
         Self {
             db,
-            app,
+            events,
             inner: Arc::new(Mutex::new(SyncInner {
                 pairing: None,
                 used_nonces: HashMap::new(),
@@ -162,7 +162,7 @@ impl SyncManager {
             .route("/api/v1/ws", get(handle_ws))
             .with_state(self.clone());
 
-        let app_clone = self.app.clone();
+        let events_clone = self.events.clone();
         let active_flag = self.host_active.clone();
         tokio::spawn(async move {
             let svc = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -172,7 +172,7 @@ impl SyncManager {
                 })
                 .await;
             active_flag.store(false, Ordering::SeqCst);
-            let _ = app_clone.emit("awaken://data-changed", ());
+            events_clone.emit(AppEvent::DataChanged);
         });
 
         // Start UDP broadcast responder (port 54322)
@@ -472,7 +472,7 @@ impl SyncManager {
 
         let detail = format!("Sync: +{inserted} / ~{updated} / ={skipped}");
         self.db.add_sync_log(&peer.device_id, pushed_count, pulled_count, "success", &detail)?;
-        let _ = self.app.emit("awaken://data-changed", ());
+        self.events.emit(AppEvent::DataChanged);
 
         Ok(SyncResultDto {
             pushed_count,
@@ -535,7 +535,7 @@ impl SyncManager {
                     g.ws_client_tx = None;
                 }
             }
-            let _ = mgr.app.emit("awaken://data-changed", ());
+            mgr.events.emit(AppEvent::DataChanged);
         });
         Ok(())
     }
@@ -605,11 +605,11 @@ impl SyncManager {
                     .map(str::to_string)
                     .unwrap_or_else(AppDatabase::now_utc_iso);
                 let _ = self.db.mark_alarm_dismissed(alarm_id, &dismissed_at);
-                let _ = self.app.emit("awaken://remote-alarm-dismissed", alarm_id);
-                let _ = self.app.emit("awaken://data-changed", ());
+                self.events.emit(AppEvent::RemoteAlarmDismissed(alarm_id.to_string()));
+                self.events.emit(AppEvent::DataChanged);
             }
         } else if kind == "data_updated" {
-            let _ = self.app.emit("awaken://remote-data-updated", ());
+            self.events.emit(AppEvent::RemoteDataUpdated);
         }
     }
 
@@ -786,7 +786,7 @@ async fn handle_pair(
         last_sync_at: None,
         paired_at: paired_at.clone(),
     });
-    let _ = mgr.app.emit("awaken://data-changed", ());
+    mgr.events.emit(AppEvent::DataChanged);
 
     (
         StatusCode::OK,
@@ -905,7 +905,7 @@ async fn handle_sync(
         &format!("Host merge: +{inserted} / ~{updated} / ={skipped}"),
     );
     if inserted + updated > 0 {
-        let _ = mgr.app.emit("awaken://data-changed", ());
+        mgr.events.emit(AppEvent::DataChanged);
         mgr.broadcast_data_updated();
     }
 

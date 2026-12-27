@@ -1,0 +1,676 @@
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MonitorRect {
+    pub index: usize,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub is_primary: bool,
+}
+
+impl MonitorRect {
+    pub fn width(&self) -> i32 {
+        (self.right - self.left).max(320)
+    }
+
+    #[allow(dead_code)]
+    pub fn height(&self) -> i32 {
+        (self.bottom - self.top).max(240)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct MemoryMetrics {
+    pub private_bytes: u64,
+    pub working_set_bytes: u64,
+    pub private_mb: f64,
+    pub working_set_mb: f64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct SystemGlyph {
+    pub xmin: i32,
+    pub ymin: i32,
+    pub width: usize,
+    pub height: usize,
+    pub advance_width: f32,
+    pub bitmap: Vec<u8>,
+}
+
+pub fn is_windows_shell_overlay_class(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "xamlexplorerhostislandwindow"
+            | "multitaskingviewframe"
+            | "taskswitcherwnd"
+            | "foregroundstaging"
+            | "windows.ui.core.corewindow"
+            | "shell_traywnd"
+            | "shell_secondarytraywnd"
+            | "progman"
+            | "workerw"
+            | "notifyiconoverflowwindow"
+            | "topLevelwindowforoverflowxamlisland"
+            | "toplevelwindowforoverflowxamlisland"
+    )
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::{wide, MemoryMetrics, MonitorRect, SystemGlyph};
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+    use std::ptr;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GlobalFree, HWND, LPARAM, POINT, RECT,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{
+        ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateFontW,
+        DEFAULT_CHARSET, DeleteDC, DeleteObject, EnumDisplayMonitors, FIXED, GDI_ERROR,
+        GGI_MARK_NONEXISTING_GLYPHS, GGO_GRAY8_BITMAP, GLYPHMETRICS, GetGlyphIndicesW,
+        GetGlyphOutlineW, GetMonitorInfoW, HDC, HMONITOR, MAT2, MONITOR_DEFAULTTONEAREST,
+        MONITORINFO, MonitorFromPoint, MonitorFromWindow, OUT_TT_PRECIS, SelectObject,
+    };
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HeapCompact,
+        SetProcessWorkingSetSizeEx,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegCreateKeyExW,
+        RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateMutexW, GetCurrentProcess, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS,
+    };
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, PostMessageW, SW_SHOWNORMAL,
+    };
+
+    const CF_UNICODETEXT: u32 = 13;
+    const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const AUTOSTART_VALUE: &str = "AWAKEN";
+    const SINGLE_INSTANCE_MUTEX: &str = r"Local\AWAKEN_Desktop_SingleInstance";
+    const SYNCHRONIZE_FLAG: SYNCHRONIZATION_ACCESS_RIGHTS = 0x0010_0000;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+
+    static INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+
+    pub fn try_acquire_single_instance() -> bool {
+        unsafe {
+            let name = wide(SINGLE_INSTANCE_MUTEX);
+            let h = CreateMutexW(ptr::null(), 1, name.as_ptr());
+            if h.is_null() {
+                return true;
+            }
+            if windows_sys::Win32::Foundation::GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(h);
+                return false;
+            }
+            INSTANCE_MUTEX.store(h as isize, Ordering::SeqCst);
+            true
+        }
+    }
+
+    pub fn focus_existing_instance(open_console: bool) -> bool {
+        unsafe {
+            let cls = wide("AWAKENNativeIslandClass");
+            let hwnd = FindWindowW(cls.as_ptr(), ptr::null());
+            if !hwnd.is_null() {
+                let msg = if open_console {
+                    0x8000 + 21 // WM_APP_OPEN_CONSOLE
+                } else {
+                    0x8000 + 20 // WM_APP_SHOW_ISLAND
+                };
+                let _ = PostMessageW(hwnd, msg, 0, 0);
+                return true;
+            }
+            false
+        }
+    }
+
+    pub fn wait_for_previous_instance_exit(max_wait_ms: u64) {
+        let start = std::time::Instant::now();
+        let name = wide(SINGLE_INSTANCE_MUTEX);
+        while start.elapsed().as_millis() < max_wait_ms as u128 {
+            unsafe {
+                let h = OpenMutexW(SYNCHRONIZE_FLAG, 0, name.as_ptr());
+                if h.is_null() {
+                    break;
+                }
+                CloseHandle(h);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+    }
+
+    pub fn memory_metrics() -> MemoryMetrics {
+        unsafe {
+            let mut pmc: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            let ok = K32GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                &mut pmc as *mut _ as *mut _,
+                pmc.cb,
+            );
+            if ok == 0 {
+                return MemoryMetrics::default();
+            }
+            let private_bytes = pmc.PrivateUsage as u64;
+            let working_set_bytes = pmc.WorkingSetSize as u64;
+            MemoryMetrics {
+                private_bytes,
+                working_set_bytes,
+                private_mb: private_bytes as f64 / (1024.0 * 1024.0),
+                working_set_mb: working_set_bytes as f64 / (1024.0 * 1024.0),
+            }
+        }
+    }
+
+    pub fn trim_working_set() {
+        unsafe {
+            let proc = GetCurrentProcess();
+            let _ = HeapCompact(GetProcessHeap(), 0);
+            let _ = K32EmptyWorkingSet(proc);
+            let _ = SetProcessWorkingSetSizeEx(proc, usize::MAX, usize::MAX, 0);
+        }
+    }
+
+    unsafe extern "system" fn enum_mon_proc(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        data: LPARAM,
+    ) -> i32 {
+        let out = &mut *(data as *mut Vec<MonitorRect>);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi) != 0 {
+            out.push(MonitorRect {
+                index: out.len() + 1,
+                left: mi.rcMonitor.left,
+                top: mi.rcMonitor.top,
+                right: mi.rcMonitor.right,
+                bottom: mi.rcMonitor.bottom,
+                is_primary: (mi.dwFlags & 1) != 0,
+            });
+        }
+        1
+    }
+
+    pub fn enumerate_monitors() -> Vec<MonitorRect> {
+        let mut list: Vec<MonitorRect> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                ptr::null_mut(),
+                ptr::null(),
+                Some(enum_mon_proc),
+                &mut list as *mut Vec<MonitorRect> as LPARAM,
+            );
+        }
+        if list.is_empty() {
+            list.push(MonitorRect {
+                index: 1,
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+                is_primary: true,
+            });
+        }
+        list
+    }
+
+    pub fn resolve_target_monitor(mode: &str, cursor_pt: Option<(i32, i32)>) -> MonitorRect {
+        let mons = enumerate_monitors();
+        if mode == "cursor" {
+            let pt = if let Some((x, y)) = cursor_pt {
+                POINT { x, y }
+            } else {
+                let mut p = POINT { x: 0, y: 0 };
+                unsafe {
+                    let _ = windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
+                }
+                p
+            };
+            let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+            let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 {
+                return MonitorRect {
+                    index: 1,
+                    left: mi.rcMonitor.left,
+                    top: mi.rcMonitor.top,
+                    right: mi.rcMonitor.right,
+                    bottom: mi.rcMonitor.bottom,
+                    is_primary: (mi.dwFlags & 1) != 0,
+                };
+            }
+        }
+        if let Some(rest) = mode.strip_prefix("monitor_") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(m) = mons.iter().find(|m| m.index == idx) {
+                    return *m;
+                }
+            }
+        }
+        mons.iter()
+            .copied()
+            .find(|m| m.is_primary)
+            .unwrap_or(mons[0])
+    }
+
+    pub fn monitor_dpi_scale(mon: &MonitorRect, fallback_hwnd: HWND) -> f32 {
+        unsafe {
+            let pt = POINT {
+                x: mon.left + mon.width() / 2,
+                y: mon.top + 32,
+            };
+            let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut dx = 96u32;
+            let mut dy = 96u32;
+            if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 && dx >= 72 {
+                return (dx as f32 / 96.0).clamp(1.0, 3.0);
+            }
+            if !fallback_hwnd.is_null() {
+                let d = GetDpiForWindow(fallback_hwnd);
+                if d >= 72 {
+                    return (d as f32 / 96.0).clamp(1.0, 3.0);
+                }
+                let hm = MonitorFromWindow(fallback_hwnd, MONITOR_DEFAULTTONEAREST);
+                if GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 && dx >= 72 {
+                    return (dx as f32 / 96.0).clamp(1.0, 3.0);
+                }
+            }
+            1.0
+        }
+    }
+
+    pub fn shell_open(target: &str) -> bool {
+        let op = wide("open");
+        let wtarget = wide(target);
+        unsafe {
+            let res = ShellExecuteW(
+                ptr::null_mut(),
+                op.as_ptr(),
+                wtarget.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            );
+            (res as isize) > 32
+        }
+    }
+
+    pub fn clipboard_set_text(text: &str) -> bool {
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return false;
+            }
+            let _ = EmptyClipboard();
+            let utf16 = wide(text);
+            let byte_len = utf16.len() * 2;
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if hmem.is_null() {
+                let _ = CloseClipboard();
+                return false;
+            }
+            let dst = GlobalLock(hmem) as *mut u16;
+            if !dst.is_null() {
+                ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
+                let _ = GlobalUnlock(hmem);
+                let ok = !SetClipboardData(CF_UNICODETEXT, hmem).is_null();
+                if !ok {
+                    let _ = GlobalFree(hmem);
+                }
+                let _ = CloseClipboard();
+                return ok;
+            }
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            false
+        }
+    }
+
+    pub fn clipboard_get_text() -> Option<String> {
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return None;
+            }
+            let hdata = GetClipboardData(CF_UNICODETEXT);
+            if hdata.is_null() {
+                let _ = CloseClipboard();
+                return None;
+            }
+            let ptr16 = GlobalLock(hdata) as *const u16;
+            if ptr16.is_null() {
+                let _ = CloseClipboard();
+                return None;
+            }
+            let mut len = 0usize;
+            while len < 65536 && *ptr16.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr16, len);
+            let s = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(hdata);
+            let _ = CloseClipboard();
+            Some(s)
+        }
+    }
+
+    pub fn pick_open_file(owner: isize, title: &str, filter_pairs: &[(&str, &str)]) -> Option<PathBuf> {
+        let mut filter_u16: Vec<u16> = Vec::new();
+        for (label, pattern) in filter_pairs {
+            filter_u16.extend(label.encode_utf16());
+            filter_u16.push(0);
+            filter_u16.extend(pattern.encode_utf16());
+            filter_u16.push(0);
+        }
+        filter_u16.push(0);
+        let title_u16 = wide(title);
+        let mut buf = vec![0u16; 1024];
+
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner as *mut c_void as HWND;
+        ofn.lpstrFilter = filter_u16.as_ptr();
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = title_u16.as_ptr();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+        if ok == 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let path_str = String::from_utf16_lossy(&buf[..end]);
+        (!path_str.is_empty()).then(|| PathBuf::from(path_str))
+    }
+
+    pub fn is_autostart_enabled() -> bool {
+        unsafe {
+            let subkey = wide(RUN_SUBKEY);
+            let val_name = wide(AUTOSTART_VALUE);
+            let mut hkey: HKEY = ptr::null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+                return false;
+            }
+            let mut ty: u32 = 0;
+            let mut sz: u32 = 0;
+            let ok = RegQueryValueExW(
+                hkey,
+                val_name.as_ptr(),
+                ptr::null_mut(),
+                &mut ty,
+                ptr::null_mut(),
+                &mut sz,
+            ) == 0;
+            let _ = RegCloseKey(hkey);
+            ok && ty == REG_SZ && sz > 2
+        }
+    }
+
+    pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+        unsafe {
+            let subkey = wide(RUN_SUBKEY);
+            let val_name = wide(AUTOSTART_VALUE);
+            let mut hkey: HKEY = ptr::null_mut();
+            let rc = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                ptr::null(),
+                0,
+                KEY_SET_VALUE,
+                ptr::null(),
+                &mut hkey,
+                ptr::null_mut(),
+            );
+            if rc != 0 {
+                return Err(format!("Gagal membuka registry autostart (kode {rc})"));
+            }
+            if enabled {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let cmd = format!("\"{}\" --background", exe.to_string_lossy());
+                let cmd_u16 = wide(&cmd);
+                let byte_len = (cmd_u16.len() * 2) as u32;
+                let rc2 = RegSetValueExW(
+                    hkey,
+                    val_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    cmd_u16.as_ptr() as *const u8,
+                    byte_len,
+                );
+                let _ = RegCloseKey(hkey);
+                if rc2 != 0 {
+                    return Err(format!("Gagal menulis nilai autostart (kode {rc2})"));
+                }
+            } else {
+                let _ = RegDeleteValueW(hkey, val_name.as_ptr());
+                let _ = RegCloseKey(hkey);
+            }
+            Ok(())
+        }
+    }
+
+    pub fn rasterize_system_glyph(ch: char, px_size: f32, weight: u16) -> Option<SystemGlyph> {
+        const FALLBACK_FACES: &[&str] = &[
+            "Segoe UI",
+            "Microsoft YaHei UI",
+            "Meiryo UI",
+            "Malgun Gothic",
+            "Segoe UI Symbol",
+        ];
+        let mut buf = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut buf);
+        if encoded.len() != 1 {
+            return None;
+        }
+        let code = encoded[0];
+        let height = -(px_size.round().clamp(8.0, 96.0) as i32);
+        let fw = weight.clamp(300, 900) as i32;
+        let mat = MAT2 {
+            eM11: FIXED { fract: 0, value: 1 },
+            eM12: FIXED { fract: 0, value: 0 },
+            eM21: FIXED { fract: 0, value: 0 },
+            eM22: FIXED { fract: 0, value: 1 },
+        };
+
+        unsafe {
+            let hdc = CreateCompatibleDC(ptr::null_mut());
+            if hdc.is_null() {
+                return None;
+            }
+            for face in FALLBACK_FACES {
+                let face_u16 = wide(face);
+                let hfont = CreateFontW(
+                    height,
+                    0,
+                    0,
+                    0,
+                    fw,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    OUT_TT_PRECIS as u32,
+                    CLIP_DEFAULT_PRECIS as u32,
+                    ANTIALIASED_QUALITY as u32,
+                    0,
+                    face_u16.as_ptr(),
+                );
+                if hfont.is_null() {
+                    continue;
+                }
+                let prev = SelectObject(hdc, hfont);
+                let mut glyph_idx = 0u16;
+                let gok = GetGlyphIndicesW(
+                    hdc,
+                    &code,
+                    1,
+                    &mut glyph_idx,
+                    GGI_MARK_NONEXISTING_GLYPHS,
+                );
+                let gdi_err = GDI_ERROR as u32;
+                if gok == gdi_err || glyph_idx == 0xFFFF {
+                    SelectObject(hdc, prev);
+                    DeleteObject(hfont);
+                    continue;
+                }
+
+                let mut gm: GLYPHMETRICS = std::mem::zeroed();
+                let need = GetGlyphOutlineW(
+                    hdc,
+                    code as u32,
+                    GGO_GRAY8_BITMAP,
+                    &mut gm,
+                    0,
+                    ptr::null_mut(),
+                    &mat,
+                );
+                if need == gdi_err {
+                    SelectObject(hdc, prev);
+                    DeleteObject(hfont);
+                    continue;
+                }
+                let gw = gm.gmBlackBoxX as usize;
+                let gh = gm.gmBlackBoxY as usize;
+                let mut bitmap = Vec::new();
+                if need > 0 && gw > 0 && gh > 0 {
+                    let mut raw = vec![0u8; need as usize];
+                    let got = GetGlyphOutlineW(
+                        hdc,
+                        code as u32,
+                        GGO_GRAY8_BITMAP,
+                        &mut gm,
+                        need,
+                        raw.as_mut_ptr() as *mut c_void,
+                        &mat,
+                    );
+                    if got != gdi_err {
+                        let stride = (gw + 3) & !3;
+                        bitmap.resize(gw * gh, 0);
+                        for row in 0..gh {
+                            let src_off = row * stride;
+                            let dst_off = row * gw;
+                            if src_off + gw <= raw.len() {
+                                for col in 0..gw {
+                                    let v = raw[src_off + col] as u16;
+                                    bitmap[dst_off + col] = ((v * 255 + 32) / 64).min(255) as u8;
+                                }
+                            }
+                        }
+                    }
+                }
+                SelectObject(hdc, prev);
+                DeleteObject(hfont);
+                DeleteDC(hdc);
+                return Some(SystemGlyph {
+                    xmin: gm.gmptGlyphOrigin.x,
+                    ymin: gm.gmptGlyphOrigin.y - gh as i32,
+                    width: gw,
+                    height: gh,
+                    advance_width: gm.gmCellIncX as f32,
+                    bitmap,
+                });
+            }
+            DeleteDC(hdc);
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub use imp::{
+    clipboard_get_text, clipboard_set_text, enumerate_monitors, focus_existing_instance,
+    is_autostart_enabled, memory_metrics, monitor_dpi_scale, pick_open_file,
+    rasterize_system_glyph, resolve_target_monitor, set_autostart_enabled, shell_open,
+    trim_working_set, try_acquire_single_instance, wait_for_previous_instance_exit,
+};
+
+#[cfg(not(windows))]
+pub fn try_acquire_single_instance() -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn focus_existing_instance(_open_console: bool) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn wait_for_previous_instance_exit(_max_wait_ms: u64) {}
+#[cfg(not(windows))]
+pub fn memory_metrics() -> MemoryMetrics {
+    MemoryMetrics::default()
+}
+#[cfg(not(windows))]
+pub fn trim_working_set() {}
+#[cfg(not(windows))]
+pub fn enumerate_monitors() -> Vec<MonitorRect> {
+    vec![MonitorRect {
+        index: 1,
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        is_primary: true,
+    }]
+}
+#[cfg(not(windows))]
+pub fn resolve_target_monitor(_mode: &str, _cursor_pt: Option<(i32, i32)>) -> MonitorRect {
+    enumerate_monitors()[0]
+}
+#[cfg(not(windows))]
+pub fn monitor_dpi_scale(_mon: &MonitorRect, _fallback_hwnd: isize) -> f32 {
+    1.0
+}
+#[cfg(not(windows))]
+pub fn shell_open(_target: &str) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn clipboard_set_text(_text: &str) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn clipboard_get_text() -> Option<String> {
+    None
+}
+#[cfg(not(windows))]
+pub fn pick_open_file(_owner: isize, _title: &str, _filter_pairs: &[(&str, &str)]) -> Option<std::path::PathBuf> {
+    None
+}
+#[cfg(not(windows))]
+pub fn is_autostart_enabled() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn rasterize_system_glyph(_ch: char, _px_size: f32, _weight: u16) -> Option<SystemGlyph> {
+    None
+}

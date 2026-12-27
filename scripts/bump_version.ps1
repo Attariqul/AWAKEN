@@ -131,7 +131,8 @@ if ($r2) { $results.Add($r2) }
 $r3 = Update-ManifestPattern `
     -RelativePath 'desktop-rust\package.json' `
     -Pattern '(?m)(^  "version":\s*")[^"]+(")' `
-    -NewValue $targetVersion
+    -NewValue $targetVersion `
+    -Required $false
 if ($r3) { $results.Add($r3) }
 
 $r4 = Update-ManifestPattern `
@@ -143,7 +144,8 @@ if ($r4) { $results.Add($r4) }
 $r5 = Update-ManifestPattern `
     -RelativePath 'desktop-rust\src-tauri\tauri.conf.json' `
     -Pattern '(?m)(^  "version":\s*")[^"]+(")' `
-    -NewValue $targetVersion
+    -NewValue $targetVersion `
+    -Required $false
 if ($r5) { $results.Add($r5) }
 
 $rSparse = Update-ManifestPattern `

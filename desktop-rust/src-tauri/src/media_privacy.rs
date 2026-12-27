@@ -1,9 +1,9 @@
+use crate::events::{AppEvent, EventBus};
 use crate::models::MediaPrivacyStatus;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use tauri::{AppHandle, Emitter};
 
 #[derive(Clone)]
 pub struct MediaPrivacyMonitor {
@@ -21,7 +21,7 @@ impl MediaPrivacyMonitor {
         self.latest.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    pub fn start(&self, app: AppHandle, stop_flag: Arc<AtomicBool>) {
+    pub fn start(&self, events: EventBus, stop_flag: Arc<AtomicBool>) {
         let monitor = self.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(450));
@@ -42,19 +42,19 @@ impl MediaPrivacyMonitor {
                 }
             };
             if changed {
-                let _ = app.emit("awaken://media-privacy", &next);
+                events.emit(AppEvent::MediaPrivacyChanged(next));
             }
         });
     }
 
-    pub fn toggle_mic_mute(&self, app: &AppHandle) -> Result<MediaPrivacyStatus, String> {
+    pub fn toggle_mic_mute(&self, events: &EventBus) -> Result<MediaPrivacyStatus, String> {
         let current = self.current();
         set_system_mic_mute(!current.mic_muted)?;
         let next = read_media_privacy_status();
         if let Ok(mut guard) = self.latest.lock() {
             *guard = next.clone();
         }
-        let _ = app.emit("awaken://media-privacy", &next);
+        events.emit(AppEvent::MediaPrivacyChanged(next.clone()));
         Ok(next)
     }
 }

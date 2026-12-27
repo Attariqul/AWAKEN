@@ -1,6 +1,7 @@
 use crate::alarm::{is_quiet_time, AlarmEngine};
 use crate::crypto::read_named_secret;
 use crate::db::AppDatabase;
+use crate::events::{AppEvent, EventBus};
 use crate::finance::today_local_ymd;
 use crate::models::{AiProviderAccount, AiProviderAccountInput, AiUsageSnapshot, NotchToastPayload};
 use crate::win32_notch::is_fullscreen_or_busy_active;
@@ -10,7 +11,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
 pub fn default_base_url(provider: &str) -> &'static str {
@@ -815,21 +815,21 @@ impl AiTokenMonitor {
         }
     }
 
-    pub fn start(&self, app: AppHandle) {
+    pub fn start(&self, rt: &tokio::runtime::Handle, events: EventBus) {
         let monitor = self.clone();
-        tauri::async_runtime::spawn(async move {
+        rt.spawn(async move {
             tokio::time::sleep(Duration::from_secs(4)).await;
-            let _ = monitor.poll_due_accounts(&app).await;
+            let _ = monitor.poll_due_accounts(&events).await;
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                let _ = monitor.poll_due_accounts(&app).await;
+                let _ = monitor.poll_due_accounts(&events).await;
             }
         });
     }
 
-    async fn poll_due_accounts(&self, app: &AppHandle) -> Result<(), String> {
+    async fn poll_due_accounts(&self, events: &EventBus) -> Result<(), String> {
         let items = self.db.get_ai_accounts()?;
         for item in items {
             if !item.account.enabled {
@@ -845,7 +845,7 @@ impl AiTokenMonitor {
                 }
             };
             if is_due {
-                let _ = self.refresh_account(app, &item.account.id).await;
+                let _ = self.refresh_account(events, &item.account.id).await;
             }
         }
         Ok(())
@@ -889,30 +889,30 @@ impl AiTokenMonitor {
 
     pub async fn save_account(
         &self,
-        app: &AppHandle,
+        events: &EventBus,
         input: AiProviderAccountInput,
     ) -> Result<AiProviderAccount, String> {
         let saved = self.db.upsert_ai_account(&input)?;
         if saved.enabled {
-            let _ = self.refresh_account(app, &saved.id).await;
+            let _ = self.refresh_account(events, &saved.id).await;
         } else {
-            let _ = app.emit("awaken://ai-tokens-updated", ());
+            events.emit(AppEvent::AiTokensUpdated);
         }
         Ok(saved)
     }
 
-    pub fn delete_account(&self, app: &AppHandle, id: &str) -> Result<(), String> {
+    pub fn delete_account(&self, events: &EventBus, id: &str) -> Result<(), String> {
         self.db.delete_ai_account(id)?;
         if let Ok(mut guard) = self.last_polled.lock() {
             guard.remove(id);
         }
-        let _ = app.emit("awaken://ai-tokens-updated", ());
+        events.emit(AppEvent::AiTokensUpdated);
         Ok(())
     }
 
     pub async fn refresh_account(
         &self,
-        app: &AppHandle,
+        events: &EventBus,
         account_id: &str,
     ) -> Result<AiUsageSnapshot, String> {
         let account = self
@@ -936,17 +936,17 @@ impl AiTokenMonitor {
             guard.insert(account.id.clone(), Instant::now());
         }
 
-        self.maybe_emit_low_quota_alert(app, &account, &snap);
-        let _ = app.emit("awaken://ai-tokens-updated", ());
+        self.maybe_emit_low_quota_alert(events, &account, &snap);
+        events.emit(AppEvent::AiTokensUpdated);
         Ok(snap)
     }
 
-    pub async fn refresh_all(&self, app: &AppHandle) -> Result<usize, String> {
+    pub async fn refresh_all(&self, events: &EventBus) -> Result<usize, String> {
         let accounts = self.db.get_ai_accounts()?;
         let mut refreshed = 0_usize;
         for item in accounts {
             if item.account.enabled {
-                let _ = self.refresh_account(app, &item.account.id).await?;
+                let _ = self.refresh_account(events, &item.account.id).await?;
                 refreshed += 1;
             }
         }
@@ -955,7 +955,7 @@ impl AiTokenMonitor {
 
     fn maybe_emit_low_quota_alert(
         &self,
-        app: &AppHandle,
+        events: &EventBus,
         account: &AiProviderAccount,
         snap: &AiUsageSnapshot,
     ) {
@@ -1005,7 +1005,7 @@ impl AiTokenMonitor {
             body: detail,
             timestamp: item.timestamp,
         };
-        let _ = app.emit("awaken://notch-toast", &toast);
+        events.emit(AppEvent::NotchToast(toast));
         let _ = self.db.mark_ai_account_alerted(&account.id, &today);
     }
 }

@@ -483,4 +483,256 @@ mod tests {
         acc.last_alerted_date = Some("2026-12-09".into());
         assert!(!should_trigger_low_quota_alert(&acc, &or_snap, "2026-12-09"));
     }
+
+    #[test]
+    fn event_bus_delivers_events_to_multiple_subscribers() {
+        use crate::events::{AppEvent, EventBus, ShortcutAction};
+        let bus = EventBus::new();
+        let rx_island = bus.subscribe_island();
+        let rx_console = bus.subscribe_console();
+
+        bus.emit(AppEvent::DataChanged);
+        bus.emit(AppEvent::Shortcut(ShortcutAction::ToggleExpand));
+
+        assert!(matches!(rx_island.try_recv(), Ok(AppEvent::DataChanged)));
+        assert!(matches!(
+            rx_island.try_recv(),
+            Ok(AppEvent::Shortcut(ShortcutAction::ToggleExpand))
+        ));
+        assert!(matches!(rx_console.try_recv(), Ok(AppEvent::DataChanged)));
+        assert!(matches!(
+            rx_console.try_recv(),
+            Ok(AppEvent::Shortcut(ShortcutAction::ToggleExpand))
+        ));
+
+        bus.unsubscribe_console();
+        bus.emit(AppEvent::AiTokensUpdated);
+        assert!(matches!(rx_island.try_recv(), Ok(AppEvent::AiTokensUpdated)));
+        assert!(rx_console.try_recv().is_err());
+    }
+
+    #[test]
+    fn shell_overlay_classes_never_trigger_fullscreen_hide() {
+        use crate::win_sys::is_windows_shell_overlay_class;
+        for cls in [
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "TaskSwitcherWnd",
+            "ForegroundStaging",
+            "Windows.UI.Core.CoreWindow",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Progman",
+            "WorkerW",
+        ] {
+            assert!(is_windows_shell_overlay_class(cls), "expected shell overlay: {cls}");
+        }
+        for app_cls in ["Chrome_WidgetWin_1", "UnrealWindow", "UnityWndClass", "SDL_app"] {
+            assert!(
+                !is_windows_shell_overlay_class(app_cls),
+                "real app must not be treated as shell overlay: {app_cls}"
+            );
+        }
+    }
+
+    #[test]
+    fn island_renderer_all_states_and_ultra_mini_never_panic() {
+        use crate::app_core::IslandSettings;
+        use crate::island_ui::{CanvasMode, IslandRenderer, IslandTab, IslandViewModel};
+        use crate::island_win::mock_snapshot;
+        use crate::models::NotchToastPayload;
+
+        let snap = mock_snapshot();
+        let mut renderer = IslandRenderer::new();
+        let mut hits = Vec::new();
+        let dpi = 1.25f32;
+
+        for notch_mode in [true, false] {
+            let mut vm = IslandViewModel::new(IslandSettings {
+                theme_mode: "dark".into(),
+                notch_mode,
+                monitor_mode: "primary".into(),
+                fullscreen_auto_hide: true,
+                auto_start: false,
+            });
+            vm.snapshot = Some(snap.clone());
+            vm.privacy = snap.media_privacy.clone();
+
+            // Compact, Ultra-Mini, Narrow transition sizes
+            for (w, h) in [(48.0f32, 9.0f32), (78.0, 9.0), (140.0, 28.0), (284.0, 36.0)] {
+                vm.cur_w = w;
+                vm.cur_h = h;
+                vm.cur_r = h * 0.5;
+                let (lw, lh) = IslandViewModel::canvas_logical_size(CanvasMode::Compact);
+                let fb_w = (lw * dpi).round() as u32;
+                let fb_h = (lh * dpi).round() as u32;
+                let mut buf = vec![0u8; (fb_w * fb_h * 4) as usize];
+                renderer.render_to_bgra(&vm, dpi, CanvasMode::Compact, &mut buf, fb_w, fb_h, &mut hits);
+            }
+
+            // Peek, Toast, Alarm
+            vm.hovered = true;
+            vm.cur_w = 360.0; vm.cur_h = 76.0; vm.cur_r = 22.0;
+            let (lw, lh) = IslandViewModel::canvas_logical_size(CanvasMode::Toast);
+            let fb_w = (lw * dpi).round() as u32;
+            let fb_h = (lh * dpi).round() as u32;
+            let mut buf = vec![0u8; (fb_w * fb_h * 4) as usize];
+            renderer.render_to_bgra(&vm, dpi, CanvasMode::Toast, &mut buf, fb_w, fb_h, &mut hits);
+
+            vm.hovered = false;
+            vm.push_toast(NotchToastPayload {
+                id: "t1".into(),
+                app_id: "WhatsApp".into(),
+                app_name: "WhatsApp".into(),
+                title: "Halo".into(),
+                body: "Pesan uji toast native".into(),
+                timestamp: String::new(),
+            });
+            vm.cur_w = 396.0; vm.cur_h = 118.0; vm.cur_r = 24.0;
+            renderer.render_to_bgra(&vm, dpi, CanvasMode::Toast, &mut buf, fb_w, fb_h, &mut hits);
+
+            vm.toast_queue.clear();
+            vm.active_alarm = snap.alarms.first().cloned();
+            vm.cur_w = 414.0; vm.cur_h = 128.0; vm.cur_r = 26.0;
+            renderer.render_to_bgra(&vm, dpi, CanvasMode::Toast, &mut buf, fb_w, fb_h, &mut hits);
+
+            // All 4 Expanded tabs
+            vm.active_alarm = None;
+            vm.expanded = true;
+            vm.cur_w = 544.0; vm.cur_h = 346.0; vm.cur_r = 26.0;
+            let (flw, flh) = IslandViewModel::canvas_logical_size(CanvasMode::Full);
+            let ffw = (flw * dpi).round() as u32;
+            let ffh = (flh * dpi).round() as u32;
+            let mut fbuf = vec![0u8; (ffw * ffh * 4) as usize];
+            for tab in IslandTab::ALL {
+                vm.active_tab = tab;
+                renderer.render_to_bgra(&vm, dpi, CanvasMode::Full, &mut fbuf, ffw, ffh, &mut hits);
+                assert!(!hits.is_empty(), "expanded tab {tab:?} must expose hit targets");
+            }
+        }
+    }
+
+    #[test]
+    fn console_renderer_all_pages_and_charts_never_panic() {
+        use crate::app_core::IslandSettings;
+        use crate::console_ui::{ConsoleRenderer, ConsoleVm, DEFAULT_CONSOLE_H, DEFAULT_CONSOLE_W};
+        use crate::events::ConsoleTab;
+        use crate::island_win::mock_snapshot;
+        use crate::models::{AiUsageSnapshot, FinanceChartBucket, FinanceTimelineSeries, PairingSessionInfo};
+
+        let snap = mock_snapshot();
+        let mut renderer = ConsoleRenderer::new();
+        let mut hits = Vec::new();
+        let lw = DEFAULT_CONSOLE_W;
+        let lh = DEFAULT_CONSOLE_H;
+        let dpi = 1.0f32;
+        let fb_w = lw as u32;
+        let fb_h = lh as u32;
+        let mut buf = vec![0u8; (fb_w * fb_h * 4) as usize];
+
+        let tabs = [
+            ConsoleTab::Dashboard,
+            ConsoleTab::Finance,
+            ConsoleTab::Habits,
+            ConsoleTab::Alarms,
+            ConsoleTab::Notifications,
+            ConsoleTab::AiTokens,
+            ConsoleTab::Sync,
+            ConsoleTab::Settings,
+        ];
+
+        for mode in ["dark", "light"] {
+            let mut vm = ConsoleVm::new(IslandSettings {
+                theme_mode: mode.into(),
+                notch_mode: true,
+                monitor_mode: "primary".into(),
+                fullscreen_auto_hide: true,
+                auto_start: false,
+            });
+            vm.snapshot = Some(snap.clone());
+            vm.finance_series = Some(FinanceTimelineSeries {
+                timeline: "monthly".into(),
+                period_title: "Tahun 2026".into(),
+                range_start_ymd: "2026-01-01".into(),
+                range_end_ymd: "2026-12-31".into(),
+                buckets: (1..=6)
+                    .map(|m| FinanceChartBucket {
+                        key: format!("{m}"),
+                        label: format!("B{m}"),
+                        sub_label: None,
+                        full_label: format!("Bulan {m}"),
+                        start_date_ymd: String::new(),
+                        end_date_ymd: String::new(),
+                        income: 2_000_000,
+                        expense: 1_100_000,
+                        net: 900_000,
+                        transaction_count: 4,
+                    })
+                    .collect(),
+                total_income: 12_000_000,
+                total_expense: 6_600_000,
+                total_net: 5_400_000,
+                expense_by_category: snap.cash_flow.expense_by_category.clone(),
+                active_bucket_index: Some(5),
+            });
+            vm.ai_history = vec![
+                AiUsageSnapshot {
+                    id: "1".into(),
+                    account_id: "ai-1".into(),
+                    fetched_at: String::new(),
+                    status: "ok".into(),
+                    metric_kind: "balance_usd".into(),
+                    balance_usd: Some(20.0),
+                    spent_usd: None,
+                    limit_usd: Some(25.0),
+                    tokens_used: None,
+                    tokens_remaining: None,
+                    tokens_limit: None,
+                    requests_remaining: None,
+                    requests_limit: None,
+                    remaining_pct: Some(80.0),
+                    reset_at: None,
+                    error_message: None,
+                },
+                AiUsageSnapshot {
+                    id: "2".into(),
+                    account_id: "ai-1".into(),
+                    fetched_at: String::new(),
+                    status: "ok".into(),
+                    metric_kind: "balance_usd".into(),
+                    balance_usd: Some(15.0),
+                    spent_usd: None,
+                    limit_usd: Some(25.0),
+                    tokens_used: None,
+                    tokens_remaining: None,
+                    tokens_limit: None,
+                    requests_remaining: None,
+                    requests_limit: None,
+                    remaining_pct: Some(60.0),
+                    reset_at: None,
+                    error_message: None,
+                },
+            ];
+            vm.pairing = Some(PairingSessionInfo {
+                pin: "123456".into(),
+                expires_at: String::new(),
+                remaining_seconds: 40,
+                attempts_used: 0,
+                max_attempts: 3,
+                is_locked: false,
+                host_device_id: "pc".into(),
+                host_device_name: "PC".into(),
+                host_platform: "windows".into(),
+                port: 54321,
+                host_ips: vec!["192.168.1.2".into()],
+                qr_payload: r#"{"v":1,"ip":"192.168.1.2","port":54321,"pin":"123456"}"#.into(),
+            });
+
+            for tab in tabs {
+                vm.tab = tab;
+                renderer.render_to_bgra(&vm, lw, lh, dpi, &mut buf, fb_w, fb_h, &mut hits);
+                assert!(!hits.is_empty(), "console tab {tab:?} ({mode}) must render hits");
+            }
+        }
+    }
 }

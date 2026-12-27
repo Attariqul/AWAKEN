@@ -29,9 +29,14 @@ pub fn run_app(
     background: bool,
     relaunch: bool,
     render_preview: Option<PathBuf>,
+    generate_icons: Option<PathBuf>,
 ) -> Result<(), String> {
     if relaunch {
         win_sys::wait_for_previous_instance_exit(5_000);
+    }
+
+    if let Some(icons_dir) = generate_icons {
+        return gfx::generate_brand_icon_assets(&icons_dir);
     }
 
     if let Some(out_dir) = render_preview {

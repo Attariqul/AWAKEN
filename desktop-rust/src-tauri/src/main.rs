@@ -12,6 +12,8 @@ struct Args {
     relaunch: bool,
     #[arg(long)]
     render_preview: Option<PathBuf>,
+    #[arg(long)]
+    generate_icons: Option<PathBuf>,
 }
 
 fn install_panic_hook() {
@@ -52,7 +54,12 @@ fn install_panic_hook() {
 fn main() {
     install_panic_hook();
     let args = Args::parse();
-    if let Err(err) = awaken_desktop_lib::run_app(args.background, args.relaunch, args.render_preview) {
+    if let Err(err) = awaken_desktop_lib::run_app(
+        args.background,
+        args.relaunch,
+        args.render_preview,
+        args.generate_icons,
+    ) {
         eprintln!("AWAKEN error: {err}");
         std::process::exit(1);
     }

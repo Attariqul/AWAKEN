@@ -450,6 +450,12 @@ mod host {
                     let _ = self.core.update_settings(|s| s.notch_mode = !s.notch_mode);
                     self.vm.settings = self.core.settings();
                 }
+                ConsoleAction::SetNotchMode(is_notch) => {
+                    if self.vm.settings.notch_mode != is_notch {
+                        let _ = self.core.update_settings(|s| s.notch_mode = is_notch);
+                        self.vm.settings = self.core.settings();
+                    }
+                }
                 ConsoleAction::CycleMonitorMode => {
                     let _ = self.core.cycle_monitor_mode();
                     self.vm.settings = self.core.settings();

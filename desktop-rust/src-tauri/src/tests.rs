@@ -1000,4 +1000,20 @@ mod tests {
             assert!(!hits.is_empty());
         }
     }
+
+    #[test]
+    fn generate_brand_icon_assets_writes_valid_png_and_ico() {
+        let dir = std::env::temp_dir().join(format!(
+            "awaken_icon_gen_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        crate::gfx::generate_brand_icon_assets(&dir).expect("generate icons");
+        let png = std::fs::read(dir.join("icon.png")).expect("read icon.png");
+        let ico = std::fs::read(dir.join("icon.ico")).expect("read icon.ico");
+        assert!(png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]), "valid PNG signature");
+        assert_eq!(&ico[0..4], &[0, 0, 1, 0], "valid ICO header");
+        let count = u16::from_le_bytes([ico[4], ico[5]]);
+        assert_eq!(count, 7, "7 multi-resolution frames (16..256)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

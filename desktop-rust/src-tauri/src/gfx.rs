@@ -357,6 +357,12 @@ pub enum IconKind {
     Restart,
     Power,
     Translate,
+    AwakenMark,
+    LyricsBubble,
+    Minus,
+    MoreDots,
+    SwitchArrows,
+    PillShape,
 }
 
 pub fn rrect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -461,6 +467,8 @@ impl<'a> Canvas<'a> {
         if let Some(path) = rrect_path(x * s, y * s, w * s, h * s, r * s) {
             let stroke = Stroke {
                 width: (stroke_w * s).max(0.75),
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
                 ..Default::default()
             };
             self.pm.stroke_path(&path, &color.to_paint(), &stroke, Transform::identity(), None);
@@ -503,9 +511,69 @@ impl<'a> Canvas<'a> {
         if let Some(path) = PathBuilder::from_circle(cx * s, cy * s, r * s) {
             let stroke = Stroke {
                 width: (stroke_w * s).max(0.75),
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
                 ..Default::default()
             };
             self.pm.stroke_path(&path, &color.to_paint(), &stroke, Transform::identity(), None);
+        }
+    }
+
+    pub fn stroke_path_round(&mut self, path: &Path, stroke_w: f32, color: Rgba) {
+        let stroke = Stroke {
+            width: (stroke_w * self.scale).max(0.9),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        self.pm
+            .stroke_path(path, &color.to_paint(), &stroke, Transform::identity(), None);
+    }
+
+    pub fn fill_and_round_path(&mut self, path: &Path, round_w: f32, color: Rgba) {
+        let paint = color.to_paint();
+        self.pm
+            .fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+        self.stroke_path_round(path, round_w, color);
+    }
+
+    pub fn draw_toggle_switch(&mut self, x: f32, y: f32, on: bool, pal: &ThemePalette) {
+        let is_dark = pal.canvas.r < 128;
+        let track = if on {
+            if is_dark {
+                Rgba::hex(0x3B82F6, 255)
+            } else {
+                Rgba::hex(0x0F172A, 255)
+            }
+        } else if is_dark {
+            Rgba::hex(0x334155, 255)
+        } else {
+            Rgba::hex(0xD4D4CC, 255)
+        };
+        let knob = Rgba::hex(0xFFFFFF, 255);
+        self.fill_rrect(x, y, 38.0, 22.0, 11.0, track);
+        let kx = if on { x + 18.0 } else { x + 2.0 };
+        self.fill_circle(kx + 9.0, y + 11.0, 8.2, knob);
+    }
+
+    /// 6-bar rounded mint/teal waveform equalizer modeled directly on Luna Land.
+    pub fn draw_waveform_6(&mut self, x: f32, cy: f32, phase: f32, playing: bool, sc: f32) {
+        let offsets = [0.3f32, 1.4, 2.55, 3.65, 4.8, 5.9];
+        let env = [0.55f32, 0.92, 1.0, 0.78, 0.95, 0.52];
+        let pitch = 3.8 * sc;
+        let bw = (2.1 * sc).max(1.6);
+        let accent = (94.0f32, 234.0f32, 212.0f32); // #5EEAD4 mint/teal
+        for i in 0..6 {
+            let bh = if playing {
+                (2.8 + 13.0 * env[i] * (0.24 + 0.76 * (phase * 1.15 + offsets[i]).sin().abs())) * sc
+            } else {
+                2.8 * sc
+            };
+            let t = i as f32 / 5.0;
+            let r = (accent.0 * (1.0 - 0.14 * t) + 255.0 * 0.14 * t).min(255.0) as u8;
+            let g = (accent.1 * (0.88 + 0.12 * t)).min(255.0) as u8;
+            let b = (accent.2 * (1.0 - 0.16 * (1.0 - t)) + 230.0 * 0.16 * (1.0 - t)).min(255.0) as u8;
+            self.fill_rrect(x + (i as f32) * pitch, cy - bh * 0.5, bw, bh, bw * 0.5, Rgba::new(r, g, b, 248));
         }
     }
 
@@ -677,6 +745,94 @@ impl<'a> Canvas<'a> {
         self.draw_text(fonts, &fitted, x, y_baseline, face, px, color);
     }
 
+    /// Single-pass glyph-by-glyph karaoke text render: bright sung prefix, soft bridge glyph,
+    /// muted upcoming suffix — zero ghosting or double overdraw.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_karaoke_text_ellipsized(
+        &mut self,
+        fonts: &mut FontBook,
+        text: &str,
+        x: f32,
+        y_baseline: f32,
+        face: FontFace,
+        px: f32,
+        max_w: f32,
+        progress: f32,
+        bright: Rgba,
+        mid: Rgba,
+        dim: Rgba,
+    ) {
+        let fitted = fonts.ellipsis(text, face, px, max_w);
+        if fitted.is_empty() {
+            return;
+        }
+        let s = self.scale;
+        let real_px = px * s;
+        let total_w = fonts.measure(&fitted, face, px) * s;
+        let cut_x = x * s + total_w * progress.clamp(0.0, 1.0);
+        let feather = (real_px * 0.65).max(4.0);
+        let mut cursor_x = x * s;
+        let base_y = y_baseline * s;
+        let fb_w = self.pm.width() as i32;
+        let fb_h = self.pm.height() as i32;
+        let pixels = self.pm.data_mut();
+
+        for ch in fitted.chars() {
+            let g = fonts.glyph(face, real_px, ch);
+            let center_x = cursor_x + g.advance * 0.5;
+            let color = if center_x <= cut_x - feather * 0.5 {
+                bright
+            } else if center_x <= cut_x + feather * 0.5 {
+                mid
+            } else {
+                dim
+            };
+            let src_a_norm = color.a as u32;
+            let cr = color.r as u32;
+            let cg = color.g as u32;
+            let cb = color.b as u32;
+            let gx = cursor_x.round() as i32 + g.xmin;
+            let gy = base_y.round() as i32 - g.height as i32 - g.ymin;
+            if g.width > 0 && g.height > 0 {
+                for row in 0..g.height {
+                    let dy = gy + row as i32;
+                    if dy < 0 || dy >= fb_h {
+                        continue;
+                    }
+                    let row_off = row * g.width;
+                    let dst_row = (dy * fb_w) as usize;
+                    for col in 0..g.width {
+                        let dx = gx + col as i32;
+                        if dx < 0 || dx >= fb_w {
+                            continue;
+                        }
+                        let cov = g.bitmap[row_off + col] as u32;
+                        if cov == 0 {
+                            continue;
+                        }
+                        let sa = (cov * src_a_norm + 127) / 255;
+                        if sa == 0 {
+                            continue;
+                        }
+                        let inv_a = 255 - sa;
+                        let di = (dst_row + dx as usize) * 4;
+                        let sr = (cr * sa + 127) / 255;
+                        let sg = (cg * sa + 127) / 255;
+                        let sb = (cb * sa + 127) / 255;
+                        pixels[di] = (sr + (pixels[di] as u32 * inv_a + 127) / 255).min(255) as u8;
+                        pixels[di + 1] =
+                            (sg + (pixels[di + 1] as u32 * inv_a + 127) / 255).min(255) as u8;
+                        pixels[di + 2] =
+                            (sb + (pixels[di + 2] as u32 * inv_a + 127) / 255).min(255) as u8;
+                        pixels[di + 3] =
+                            (sa + (pixels[di + 3] as u32 * inv_a + 127) / 255).min(255) as u8;
+                    }
+                }
+            }
+            cursor_x += g.advance;
+        }
+    }
+
     pub fn draw_text_centered(
         &mut self,
         fonts: &mut FontBook,
@@ -789,7 +945,7 @@ impl<'a> Canvas<'a> {
 
     pub fn draw_icon(&mut self, kind: IconKind, cx: f32, cy: f32, size: f32, color: Rgba) {
         let r = size * 0.42;
-        let sw = (size * 0.11).max(1.1);
+        let sw = (size * 0.125).max(1.25);
         match kind {
             IconKind::Mic => {
                 self.stroke_rrect(cx - r * 0.36, cy - r * 0.9, r * 0.72, r * 1.12, r * 0.36, sw, color);
@@ -815,9 +971,27 @@ impl<'a> Canvas<'a> {
                 }
             }
             IconKind::Bell => {
-                self.stroke_rrect(cx - r * 0.62, cy - r * 0.72, r * 1.24, r * 1.1, r * 0.55, sw, color);
-                self.draw_line(cx - r * 0.82, cy + r * 0.42, cx + r * 0.82, cy + r * 0.42, sw, color);
-                self.fill_circle(cx, cy + r * 0.78, sw * 0.7, color);
+                let s = self.scale;
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx - r * 0.80) * s, (cy + r * 0.42) * s);
+                pb.quad_to((cx - r * 0.62) * s, (cy + r * 0.14) * s, (cx - r * 0.56) * s, (cy - r * 0.18) * s);
+                pb.cubic_to(
+                    (cx - r * 0.50) * s, (cy - r * 0.72) * s,
+                    (cx - r * 0.22) * s, (cy - r * 0.86) * s,
+                    cx * s, (cy - r * 0.86) * s,
+                );
+                pb.cubic_to(
+                    (cx + r * 0.22) * s, (cy - r * 0.86) * s,
+                    (cx + r * 0.50) * s, (cy - r * 0.72) * s,
+                    (cx + r * 0.56) * s, (cy - r * 0.18) * s,
+                );
+                pb.quad_to((cx + r * 0.62) * s, (cy + r * 0.14) * s, (cx + r * 0.80) * s, (cy + r * 0.42) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.stroke_path_round(&p, sw, color);
+                }
+                // Centered clapper arc below bell rim
+                self.fill_arc_ring(cx, cy + r * 0.46, r * 0.26, sw, 0.2, std::f32::consts::PI - 0.2, color);
             }
             IconKind::Wallet => {
                 self.stroke_rrect(cx - r * 0.88, cy - r * 0.62, r * 1.76, r * 1.24, r * 0.22, sw, color);
@@ -827,13 +1001,21 @@ impl<'a> Canvas<'a> {
             IconKind::Flame => {
                 let s = self.scale;
                 let mut pb = PathBuilder::new();
-                pb.move_to(cx * s, (cy - r * 0.95) * s);
-                pb.quad_to((cx + r * 0.92) * s, (cy - r * 0.05) * s, (cx + r * 0.55) * s, (cy + r * 0.72) * s);
-                pb.quad_to(cx * s, (cy + r * 1.1) * s, (cx - r * 0.55) * s, (cy + r * 0.72) * s);
-                pb.quad_to((cx - r * 0.92) * s, (cy - r * 0.05) * s, cx * s, (cy - r * 0.95) * s);
+                pb.move_to(cx * s, (cy - r * 0.90) * s);
+                pb.quad_to((cx + r * 0.88) * s, (cy - r * 0.08) * s, (cx + r * 0.52) * s, (cy + r * 0.64) * s);
+                pb.quad_to(cx * s, (cy + r * 1.00) * s, (cx - r * 0.52) * s, (cy + r * 0.64) * s);
+                pb.quad_to((cx - r * 0.88) * s, (cy - r * 0.08) * s, cx * s, (cy - r * 0.90) * s);
                 pb.close();
                 if let Some(p) = pb.finish() {
-                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                    self.stroke_path_round(&p, sw, color);
+                }
+                // Subtle inner tongue arc for unmistakable flame silhouette
+                let mut inner = PathBuilder::new();
+                inner.move_to(cx * s, (cy - r * 0.06) * s);
+                inner.quad_to((cx + r * 0.32) * s, (cy + r * 0.36) * s, cx * s, (cy + r * 0.66) * s);
+                inner.quad_to((cx - r * 0.32) * s, (cy + r * 0.36) * s, cx * s, (cy - r * 0.06) * s);
+                if let Some(p) = inner.finish() {
+                    self.stroke_path_round(&p, sw * 0.85, color);
                 }
             }
             IconKind::Alarm => {
@@ -948,18 +1130,18 @@ impl<'a> Canvas<'a> {
                 }
             }
             IconKind::Lock => {
-                self.stroke_rrect(cx - r * 0.68, cy - r * 0.08, r * 1.36, r * 0.92, r * 0.18, sw, color);
-                self.stroke_rrect(cx - r * 0.42, cy - r * 0.78, r * 0.84, r * 0.82, r * 0.42, sw, color);
+                self.stroke_rrect(cx - r * 0.62, cy - r * 0.08, r * 1.24, r * 0.96, r * 0.22, sw, color);
+                self.fill_arc_ring(cx, cy - r * 0.12, r * 0.40, sw, std::f32::consts::PI, std::f32::consts::TAU, color);
             }
             IconKind::Sun => {
-                self.stroke_circle(cx, cy, r * 0.42, sw, color);
+                self.fill_circle(cx, cy, r * 0.40, color);
                 for i in 0..8 {
                     let a = (i as f32) * std::f32::consts::FRAC_PI_4;
                     self.draw_line(
-                        cx + a.cos() * r * 0.66,
-                        cy + a.sin() * r * 0.66,
-                        cx + a.cos() * r * 0.95,
-                        cy + a.sin() * r * 0.95,
+                        cx + a.cos() * r * 0.64,
+                        cy + a.sin() * r * 0.64,
+                        cx + a.cos() * r * 0.94,
+                        cy + a.sin() * r * 0.94,
                         sw,
                         color,
                     );
@@ -991,40 +1173,58 @@ impl<'a> Canvas<'a> {
             IconKind::Play => {
                 let s = self.scale;
                 let mut pb = PathBuilder::new();
-                pb.move_to((cx - r * 0.48) * s, (cy - r * 0.72) * s);
-                pb.line_to((cx + r * 0.68) * s, cy * s);
-                pb.line_to((cx - r * 0.48) * s, (cy + r * 0.72) * s);
+                pb.move_to((cx - r * 0.36) * s, (cy - r * 0.60) * s);
+                pb.line_to((cx + r * 0.66) * s, cy * s);
+                pb.line_to((cx - r * 0.36) * s, (cy + r * 0.60) * s);
                 pb.close();
                 if let Some(p) = pb.finish() {
-                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                    self.fill_and_round_path(&p, (r * 0.24).max(1.6), color);
                 }
             }
             IconKind::Pause => {
-                self.fill_rrect(cx - r * 0.56, cy - r * 0.68, r * 0.36, r * 1.36, r * 0.1, color);
-                self.fill_rrect(cx + r * 0.2, cy - r * 0.68, r * 0.36, r * 1.36, r * 0.1, color);
+                let bw = r * 0.40;
+                let bh = r * 1.24;
+                self.fill_rrect(cx - r * 0.56, cy - bh * 0.5, bw, bh, bw * 0.42, color);
+                self.fill_rrect(cx + r * 0.16, cy - bh * 0.5, bw, bh, bw * 0.42, color);
             }
             IconKind::SkipPrev => {
                 let s = self.scale;
-                self.fill_rrect(cx - r * 0.72, cy - r * 0.62, r * 0.22, r * 1.24, r * 0.08, color);
-                let mut pb = PathBuilder::new();
-                pb.move_to((cx + r * 0.66) * s, (cy - r * 0.62) * s);
-                pb.line_to((cx - r * 0.36) * s, cy * s);
-                pb.line_to((cx + r * 0.66) * s, (cy + r * 0.62) * s);
-                pb.close();
-                if let Some(p) = pb.finish() {
-                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                let rw = (r * 0.22).max(1.4);
+                let mut pb1 = PathBuilder::new();
+                pb1.move_to((cx - r * 0.08) * s, (cy - r * 0.48) * s);
+                pb1.line_to((cx - r * 0.82) * s, cy * s);
+                pb1.line_to((cx - r * 0.08) * s, (cy + r * 0.48) * s);
+                pb1.close();
+                if let Some(p) = pb1.finish() {
+                    self.fill_and_round_path(&p, rw, color);
+                }
+                let mut pb2 = PathBuilder::new();
+                pb2.move_to((cx + r * 0.80) * s, (cy - r * 0.48) * s);
+                pb2.line_to((cx + r * 0.06) * s, cy * s);
+                pb2.line_to((cx + r * 0.80) * s, (cy + r * 0.48) * s);
+                pb2.close();
+                if let Some(p) = pb2.finish() {
+                    self.fill_and_round_path(&p, rw, color);
                 }
             }
             IconKind::SkipNext => {
                 let s = self.scale;
-                self.fill_rrect(cx + r * 0.5, cy - r * 0.62, r * 0.22, r * 1.24, r * 0.08, color);
-                let mut pb = PathBuilder::new();
-                pb.move_to((cx - r * 0.66) * s, (cy - r * 0.62) * s);
-                pb.line_to((cx + r * 0.36) * s, cy * s);
-                pb.line_to((cx - r * 0.66) * s, (cy + r * 0.62) * s);
-                pb.close();
-                if let Some(p) = pb.finish() {
-                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                let rw = (r * 0.22).max(1.4);
+                let mut pb1 = PathBuilder::new();
+                pb1.move_to((cx - r * 0.80) * s, (cy - r * 0.48) * s);
+                pb1.line_to((cx - r * 0.06) * s, cy * s);
+                pb1.line_to((cx - r * 0.80) * s, (cy + r * 0.48) * s);
+                pb1.close();
+                if let Some(p) = pb1.finish() {
+                    self.fill_and_round_path(&p, rw, color);
+                }
+                let mut pb2 = PathBuilder::new();
+                pb2.move_to((cx + r * 0.08) * s, (cy - r * 0.48) * s);
+                pb2.line_to((cx + r * 0.82) * s, cy * s);
+                pb2.line_to((cx + r * 0.08) * s, (cy + r * 0.48) * s);
+                pb2.close();
+                if let Some(p) = pb2.finish() {
+                    self.fill_and_round_path(&p, rw, color);
                 }
             }
             IconKind::Volume => {
@@ -1124,6 +1324,48 @@ impl<'a> Canvas<'a> {
                 self.draw_line(cx + r * 0.1, cy + r * 0.78, cx + r * 0.48, cy - r * 0.12, sw, color);
                 self.draw_line(cx + r * 0.48, cy - r * 0.12, cx + r * 0.86, cy + r * 0.78, sw, color);
                 self.draw_line(cx + r * 0.24, cy + r * 0.46, cx + r * 0.72, cy + r * 0.46, sw, color);
+            }
+            IconKind::AwakenMark => {
+                // Chunky monochrome rounded geometric "A" arch cradling a solid circular dot
+                // with clean negative space between dot and inner leg walls at 16px..512px.
+                let s = self.scale;
+                let stroke_w = size * 0.21;
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx - size * 0.33) * s, (cy + size * 0.31) * s);
+                pb.line_to((cx - size * 0.045) * s, (cy - size * 0.24) * s);
+                pb.quad_to(cx * s, (cy - size * 0.35) * s, (cx + size * 0.045) * s, (cy - size * 0.24) * s);
+                pb.line_to((cx + size * 0.33) * s, (cy + size * 0.31) * s);
+                if let Some(p) = pb.finish() {
+                    self.stroke_path_round(&p, stroke_w, color);
+                }
+                self.fill_circle(cx, cy + size * 0.23, size * 0.092, color);
+            }
+            IconKind::LyricsBubble => {
+                self.stroke_rrect(cx - r * 0.82, cy - r * 0.72, r * 1.64, r * 1.22, r * 0.38, sw, color);
+                self.draw_line(cx - r * 0.38, cy - r * 0.24, cx + r * 0.38, cy - r * 0.24, sw * 0.9, color);
+                self.draw_line(cx - r * 0.38, cy + r * 0.1, cx + r * 0.16, cy + r * 0.1, sw * 0.9, color);
+                self.draw_line(cx - r * 0.22, cy + r * 0.5, cx - r * 0.44, cy + r * 0.82, sw, color);
+            }
+            IconKind::Minus => {
+                self.draw_line(cx - r * 0.58, cy, cx + r * 0.58, cy, sw, color);
+            }
+            IconKind::MoreDots => {
+                let dr = (r * 0.22).max(1.3);
+                self.fill_circle(cx - r * 0.62, cy, dr, color);
+                self.fill_circle(cx, cy, dr, color);
+                self.fill_circle(cx + r * 0.62, cy, dr, color);
+            }
+            IconKind::SwitchArrows => {
+                self.draw_line(cx - r * 0.66, cy - r * 0.28, cx + r * 0.66, cy - r * 0.28, sw, color);
+                self.draw_line(cx + r * 0.24, cy - r * 0.66, cx + r * 0.68, cy - r * 0.28, sw, color);
+                self.draw_line(cx + r * 0.24, cy + r * 0.10, cx + r * 0.68, cy - r * 0.28, sw, color);
+                self.draw_line(cx + r * 0.66, cy + r * 0.34, cx - r * 0.66, cy + r * 0.34, sw, color);
+                self.draw_line(cx - r * 0.24, cy - r * 0.04, cx - r * 0.68, cy + r * 0.34, sw, color);
+                self.draw_line(cx - r * 0.24, cy + r * 0.72, cx - r * 0.68, cy + r * 0.34, sw, color);
+            }
+            IconKind::PillShape => {
+                self.stroke_rrect(cx - r * 0.90, cy - r * 0.44, r * 1.80, r * 0.88, r * 0.44, sw, color);
+                self.fill_circle(cx + r * 0.42, cy, r * 0.16, color);
             }
         }
     }
@@ -1358,4 +1600,97 @@ pub fn date_label_id() -> String {
 
 pub fn today_weekday_1_7() -> i64 {
     Local::now().weekday().number_from_monday() as i64
+}
+
+fn render_brand_icon_rgba(size: u32) -> Result<Vec<u8>, String> {
+    let mut pm = Pixmap::new(size, size).ok_or_else(|| "Gagal alokasi pixmap ikon".to_string())?;
+    pm.fill(tiny_skia::Color::TRANSPARENT);
+    let mut c = Canvas::new(&mut pm, 1.0);
+    let f = size as f32;
+    let pad = (f * 0.04).round().max(1.0);
+    let inner = f - pad * 2.0;
+    let r = inner * 0.235;
+    // Deep obsidian squircle tile with subtle 1px sheen border (matches Luna Land aesthetic)
+    c.fill_rrect(pad, pad, inner, inner, r, Rgba::hex(0x0A0B0E, 255));
+    if size >= 24 {
+        c.stroke_rrect(
+            pad + 0.5,
+            pad + 0.5,
+            inner - 1.0,
+            inner - 1.0,
+            (r - 0.5).max(1.0),
+            (f * 0.008).max(1.0),
+            Rgba::hex(0xFFFFFF, 28),
+        );
+    }
+    // Crisp pure-white monochrome AWAKEN geometric mark centered inside squircle
+    c.draw_icon(IconKind::AwakenMark, f * 0.5, f * 0.51, inner * 0.68, Rgba::hex(0xFFFFFF, 255));
+
+    // Un-premultiply RGBA for PNG encoding
+    let src = pm.data();
+    let mut out = vec![0u8; src.len()];
+    for i in (0..src.len()).step_by(4) {
+        let a = src[i + 3] as u32;
+        if a == 0 {
+            continue;
+        }
+        out[i] = ((src[i] as u32 * 255 + a / 2) / a).min(255) as u8;
+        out[i + 1] = ((src[i + 1] as u32 * 255 + a / 2) / a).min(255) as u8;
+        out[i + 2] = ((src[i + 2] as u32 * 255 + a / 2) / a).min(255) as u8;
+        out[i + 3] = a as u8;
+    }
+    Ok(out)
+}
+
+fn encode_png_bytes(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(&mut buf, rgba, w, h, image::ColorType::Rgba8, image::ImageFormat::Png)
+        .map_err(|e| format!("PNG encode error: {e}"))?;
+    Ok(buf.into_inner())
+}
+
+/// Generate monochrome AWAKEN rounded-squircle brand icon assets:
+/// - `icon.png` (512x512 straight RGBA PNG)
+/// - `icon.ico` (multi-resolution PNG-framed ICO: 16, 24, 32, 48, 64, 128, 256)
+pub fn generate_brand_icon_assets(icons_dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(icons_dir).map_err(|e| format!("mkdir icons dir: {e}"))?;
+    let png_512 = render_brand_icon_rgba(512)?;
+    let png_512_bytes = encode_png_bytes(&png_512, 512, 512)?;
+    std::fs::write(icons_dir.join("icon.png"), &png_512_bytes)
+        .map_err(|e| format!("write icon.png: {e}"))?;
+
+    let sizes: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::with_capacity(sizes.len());
+    for sz in sizes {
+        let rgba = render_brand_icon_rgba(sz)?;
+        let png = encode_png_bytes(&rgba, sz, sz)?;
+        frames.push((sz, png));
+    }
+
+    let mut ico = Vec::new();
+    // ICONDIR header (6 bytes)
+    ico.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    ico.extend_from_slice(&1u16.to_le_bytes()); // type: 1 = ICO
+    ico.extend_from_slice(&(frames.len() as u16).to_le_bytes()); // image count
+
+    let mut offset = (6 + frames.len() * 16) as u32;
+    for (sz, png) in &frames {
+        let dim = if *sz >= 256 { 0u8 } else { *sz as u8 };
+        ico.push(dim); // width
+        ico.push(dim); // height
+        ico.push(0); // color count
+        ico.push(0); // reserved
+        ico.extend_from_slice(&1u16.to_le_bytes()); // planes
+        ico.extend_from_slice(&32u16.to_le_bytes()); // bpp
+        ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&offset.to_le_bytes());
+        offset += png.len() as u32;
+    }
+    for (_, png) in &frames {
+        ico.extend_from_slice(png);
+    }
+
+    std::fs::write(icons_dir.join("icon.ico"), &ico)
+        .map_err(|e| format!("write icon.ico: {e}"))?;
+    Ok(())
 }

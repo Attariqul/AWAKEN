@@ -57,6 +57,7 @@ pub enum ConsoleAction {
     SyncAll,
     ToggleTheme,
     ToggleNotchMode,
+    SetNotchMode(bool),
     CycleMonitorMode,
     ToggleFullscreenHide,
     ToggleAutostart,
@@ -288,9 +289,10 @@ impl ConsoleRenderer {
         c.fill_rrect(0.0, 0.0, SIDEBAR_W, h, 0.0, pal.sidebar);
         c.draw_line(SIDEBAR_W, 0.0, SIDEBAR_W, h, 1.0, pal.border);
 
-        // Brand
-        c.fill_rrect(16.0, 16.0, 32.0, 32.0, 9.0, pal.primary);
-        c.draw_icon(IconKind::Sparkles, 32.0, 32.0, 16.0, Rgba::hex(0xFFFFFF, 255));
+        // Brand (monochrome rounded squircle + geometric AWAKEN mark, Luna Land style)
+        c.fill_rrect(16.0, 16.0, 32.0, 32.0, 9.0, pal.surface_elevated);
+        c.stroke_rrect(16.0, 16.0, 32.0, 32.0, 9.0, 1.0, pal.border_strong);
+        c.draw_icon(IconKind::AwakenMark, 32.0, 32.5, 19.0, pal.text_primary);
         c.draw_text(&mut self.fonts, "AWAKEN", 58.0, 32.0, FontFace::GeistSemi, 15.0, pal.text_primary);
         c.draw_text(
             &mut self.fonts,
@@ -1046,43 +1048,149 @@ impl ConsoleRenderer {
         w: f32,
         hits: &mut Vec<ConsoleHit>,
     ) {
-        let rows: [(&str, &str, String, bool, ConsoleAction); 9] = [
-            ("Bentuk Dynamic Island", "Flush Notch menempel tepi atas (y=0) atau Floating Pill", if vm.settings.notch_mode { "Flush Notch".into() } else { "Floating Pill".into() }, vm.settings.notch_mode, ConsoleAction::ToggleNotchMode),
-            ("Tema Antarmuka", "Selaraskan Island & Console dengan palet MASTER.md", if vm.settings.theme_mode == "light" { "Terang".into() } else { "Gelap".into() }, vm.settings.theme_mode == "dark", ConsoleAction::ToggleTheme),
-            ("Monitor Target", "Pilih Primary, Follow Cursor, atau Monitor tertentu", vm.settings.monitor_mode.clone(), true, ConsoleAction::CycleMonitorMode),
-            ("Fullscreen Auto-Hide", "Sembunyikan Island otomatis saat game/video fullscreen", if vm.settings.fullscreen_auto_hide { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.fullscreen_auto_hide, ConsoleAction::ToggleFullscreenHide),
-            ("Auto-Start Windows", "Jalankan di latar belakang saat Windows boot (HKCU Run)", if vm.settings.auto_start { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.auto_start, ConsoleAction::ToggleAutostart),
-            ("Auto Lirik SMTC", "Tampilkan lirik sinkron dari LRCLIB & NetEase di Dynamic Island", if vm.settings.auto_lyrics { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.auto_lyrics, ConsoleAction::ToggleAutoLyrics),
-            ("Terjemahan Lirik", "Terjemahkan lirik aktif otomatis (ID/EN) dengan cache Drive D:", if vm.settings.lyrics_translate { format!("Aktif ({})", vm.settings.lyrics_lang.to_uppercase()) } else { "Nonaktif".into() }, vm.settings.lyrics_translate, ConsoleAction::ToggleLyricsTranslate),
-            ("System HUD & OSD", "Ganti OSD volume/brightness/charger bawaan Windows", if vm.settings.hud_osd { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.hud_osd, ConsoleAction::ToggleHudOsd),
-            ("Downloads Pill", "Tampilkan unduhan browser aktif (.crdownload / .part) di pill", if vm.settings.show_downloads_pill { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.show_downloads_pill, ConsoleAction::ToggleDownloadsPill),
-        ];
+        let is_dark = pal.canvas.r < 128;
+        let top_y = y;
+        let gap = 14.0;
+        let card_w = (w - gap) * 0.5;
+        let card_h = 98.0;
 
-        let mut ry = y - vm.scroll_y;
-        for (title, desc, btn_lbl, on, act) in rows {
-            if ry + 60.0 >= y - 10.0 && ry <= y + 660.0 {
-                self.card(c, pal, x, ry, w, 58.0);
-                c.draw_text(&mut self.fonts, title, x + 18.0, ry + 24.0, FontFace::InterBold, 12.5, pal.text_primary);
-                c.draw_text(&mut self.fonts, desc, x + 18.0, ry + 42.0, FontFace::InterReg, 10.8, pal.text_muted);
-                self.btn(c, vm, pal, x + w - 144.0, ry + 14.0, 124.0, 30.0, &btn_lbl, on, act, hits);
-            }
-            ry += 66.0;
-        }
-
-        if ry + 78.0 >= y - 10.0 {
-            self.card(c, pal, x, ry, w, 78.0);
-            c.draw_text(&mut self.fonts, &format!("AWAKEN Native v{}", env!("CARGO_PKG_VERSION")), x + 18.0, ry + 28.0, FontFace::InterBold, 13.0, pal.text_primary);
-            c.draw_text(
-                &mut self.fonts,
-                &format!("Pure Rust + Win32 + tiny-skia · Private {:.1} MB · Working Set {:.1} MB · Zero WebView2", vm.memory.private_mb, vm.memory.working_set_mb),
-                x + 18.0,
-                ry + 49.0,
-                FontFace::InterReg,
-                11.0,
-                pal.text_muted,
+        // Top side-by-side visual shape preview cards (Dynamic Pill vs Flush Notch)
+        for (i, (is_notch, title, sub)) in [
+            (false, "Dynamic Pill", "Kapsul melayang di tengah atas"),
+            (true, "Flush Notch", "Menempel rata di tepi atas"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sx = x + i as f32 * (card_w + gap);
+            let selected = vm.settings.notch_mode == is_notch;
+            let hov = point_in(vm.hover_pos, sx, top_y, card_w, card_h);
+            c.fill_rrect(
+                sx,
+                top_y,
+                card_w,
+                card_h,
+                12.0,
+                if hov && !selected { pal.surface_elevated } else { pal.surface },
             );
-            self.btn(c, vm, pal, x + w - 144.0, ry + 23.0, 124.0, 32.0, "Keluar AWAKEN", false, ConsoleAction::QuitAll, hits);
+            let active_border = if is_dark { Rgba::hex(0xF8FAFC, 235) } else { Rgba::hex(0x0F172A, 235) };
+            c.stroke_rrect(
+                sx,
+                top_y,
+                card_w,
+                card_h,
+                12.0,
+                if selected { 1.8 } else { 1.0 },
+                if selected { active_border } else { pal.border },
+            );
+
+            // Mini desktop preview bar
+            let mx = sx + 14.0;
+            let my = top_y + 11.0;
+            let mw = card_w - 28.0;
+            let mh = 42.0;
+            let screen_bg = if is_dark { Rgba::hex(0x0F172A, 255) } else { Rgba::hex(0xF2F2ED, 255) };
+            let screen_dot = if is_dark { Rgba::hex(0x334155, 255) } else { Rgba::hex(0xCECEC8, 255) };
+            c.fill_rrect(mx, my, mw, mh, 8.0, screen_bg);
+            c.stroke_rrect(mx, my, mw, mh, 8.0, 1.0, pal.border);
+            c.fill_circle(mx + 12.0, my + 9.0, 2.2, screen_dot);
+            c.fill_circle(mx + 20.0, my + 9.0, 2.2, screen_dot);
+            c.fill_rrect(mx + mw - 30.0, my + 7.0, 20.0, 4.0, 2.0, screen_dot);
+
+            let pill_w = 92.0;
+            let px = mx + (mw - pill_w) * 0.5;
+            let pill_col = Rgba::hex(0x020305, 255);
+            if is_notch {
+                c.fill_rrect(px, my, pill_w, 19.0, 7.0, pill_col);
+                c.fill_rrect(px, my, pill_w, 8.0, 0.0, pill_col);
+                c.fill_circle(px + pill_w - 13.0, my + 9.5, 2.4, Rgba::hex(0x475569, 255));
+            } else {
+                c.fill_rrect(px, my + 6.0, pill_w, 18.0, 9.0, pill_col);
+                c.fill_circle(px + pill_w - 13.0, my + 15.0, 2.4, Rgba::hex(0x475569, 255));
+            }
+
+            c.draw_text(&mut self.fonts, title, sx + 14.0, top_y + 71.0, FontFace::InterBold, 12.5, pal.text_primary);
+            c.draw_text(&mut self.fonts, sub, sx + 14.0, top_y + 87.0, FontFace::InterReg, 10.6, pal.text_muted);
+
+            if selected {
+                let bx = sx + card_w - 24.0;
+                let by = top_y + 76.0;
+                let badge_bg = if is_dark { Rgba::hex(0xF8FAFC, 255) } else { Rgba::hex(0x0F172A, 255) };
+                let badge_fg = if is_dark { Rgba::hex(0x0F172A, 255) } else { Rgba::hex(0xFFFFFF, 255) };
+                c.fill_circle(bx, by, 9.0, badge_bg);
+                c.draw_icon(IconKind::Check, bx, by, 10.5, badge_fg);
+            }
+            hits.push(ConsoleHit {
+                x: sx,
+                y: top_y,
+                w: card_w,
+                h: card_h,
+                action: ConsoleAction::SetNotchMode(is_notch),
+            });
         }
+
+        // Grouped toggle list with sleek monochrome pill switches
+        let gy = top_y + card_h + 14.0;
+        let row_h = 46.0;
+        let toggles: [(&str, &str, bool, ConsoleAction); 6] = [
+            ("HUD Island", "Suara, perangkat audio, charger & kecerahan tanpa popup Windows", vm.settings.hud_osd, ConsoleAction::ToggleHudOsd),
+            ("Lirik Sinkron", "Lirik berjalan multi-versi dengan offset tersimpan tiap lagu", vm.settings.auto_lyrics, ConsoleAction::ToggleAutoLyrics),
+            ("Terjemahan Lirik Asing", "Tampilkan terjemahan halus di bawah lirik asing (cache Drive D:)", vm.settings.lyrics_translate, ConsoleAction::ToggleLyricsTranslate),
+            ("Pantau Unduhan di Pill", "Hanya tampilkan unduhan browser yang sedang aktif berjalan", vm.settings.show_downloads_pill, ConsoleAction::ToggleDownloadsPill),
+            ("Sembunyi saat Fullscreen", "Otomatis hilang (0 FPS) saat game atau video layar penuh", vm.settings.fullscreen_auto_hide, ConsoleAction::ToggleFullscreenHide),
+            ("Jalankan saat Windows Nyala", "Aktif otomatis di latar belakang saat Windows boot (HKCU Run)", vm.settings.auto_start, ConsoleAction::ToggleAutostart),
+        ];
+        let gh = row_h * toggles.len() as f32;
+        self.card(c, pal, x, gy, w, gh);
+        for (i, (title, desc, on, act)) in toggles.into_iter().enumerate() {
+            let ry = gy + i as f32 * row_h;
+            if i > 0 {
+                c.draw_line(x + 16.0, ry, x + w - 16.0, ry, 1.0, pal.border);
+            }
+            c.draw_text(&mut self.fonts, title, x + 16.0, ry + 19.0, FontFace::InterSemi, 12.2, pal.text_primary);
+            c.draw_text(&mut self.fonts, desc, x + 16.0, ry + 35.0, FontFace::InterReg, 10.5, pal.text_muted);
+            c.draw_toggle_switch(x + w - 54.0, ry + 12.0, on, pal);
+            hits.push(ConsoleHit { x, y: ry, w, h: row_h, action: act });
+        }
+
+        // Display, Theme & Version card
+        let fy = gy + gh + 14.0;
+        self.card(c, pal, x, fy, w, 104.0);
+        c.draw_text(&mut self.fonts, "Tema Antarmuka", x + 16.0, fy + 21.0, FontFace::InterSemi, 12.2, pal.text_primary);
+        c.draw_text(&mut self.fonts, "Selaraskan Island & Console dengan palet Gelap/Terang", x + 16.0, fy + 37.0, FontFace::InterReg, 10.5, pal.text_muted);
+        let theme_lbl = if vm.settings.theme_mode == "light" { "Terang" } else { "Gelap" };
+        self.btn(c, vm, pal, x + w - 144.0, fy + 11.0, 128.0, 30.0, theme_lbl, false, ConsoleAction::ToggleTheme, hits);
+
+        c.draw_line(x + 16.0, fy + 52.0, x + w - 16.0, fy + 52.0, 1.0, pal.border);
+        c.draw_text(&mut self.fonts, "Layar Tampilan", x + 16.0, fy + 73.0, FontFace::InterSemi, 12.2, pal.text_primary);
+        c.draw_text(&mut self.fonts, "Penempatan multi-monitor (Utama, Ikuti Kursor, atau Monitor ke-N)", x + 16.0, fy + 89.0, FontFace::InterReg, 10.5, pal.text_muted);
+        let mon_lbl = match vm.settings.monitor_mode.as_str() {
+            "primary" => "Utama".to_string(),
+            "cursor" => "Ikuti Kursor".to_string(),
+            other => {
+                if let Some(n) = other.strip_prefix("monitor_") {
+                    format!("Monitor {n}")
+                } else {
+                    other.to_string()
+                }
+            }
+        };
+        self.btn(c, vm, pal, x + w - 144.0, fy + 63.0, 128.0, 30.0, &mon_lbl, false, ConsoleAction::CycleMonitorMode, hits);
+
+        let ay = fy + 118.0;
+        self.card(c, pal, x, ay, w, 66.0);
+        c.draw_icon(IconKind::AwakenMark, x + 32.0, ay + 33.0, 20.0, pal.text_primary);
+        c.draw_text(&mut self.fonts, &format!("AWAKEN Native v{}", env!("CARGO_PKG_VERSION")), x + 52.0, ay + 28.0, FontFace::InterBold, 12.8, pal.text_primary);
+        c.draw_text(
+            &mut self.fonts,
+            &format!("Pure Rust + Win32 + tiny-skia · Private {:.1} MB · Working Set {:.1} MB · Zero WebView2", vm.memory.private_mb, vm.memory.working_set_mb),
+            x + 52.0,
+            ay + 46.0,
+            FontFace::InterReg,
+            10.5,
+            pal.text_muted,
+        );
+        self.btn(c, vm, pal, x + w - 144.0, ay + 18.0, 128.0, 30.0, "Keluar AWAKEN", false, ConsoleAction::QuitAll, hits);
     }
 
     fn draw_form_overlay(
@@ -1297,6 +1405,7 @@ pub fn render_console_previews(out_dir: &Path, snap: &AppSnapshot) -> Result<(),
         (ConsoleTab::Finance, "12-console-finance.png"),
         (ConsoleTab::AiTokens, "13-console-ai-tokens.png"),
         (ConsoleTab::Sync, "14-console-sync-qr.png"),
+        (ConsoleTab::Settings, "21-console-settings.png"),
     ] {
         vm.tab = tab;
         renderer.render_to_bgra(&vm, lw, lh, dpi, &mut bgra, fb_w, fb_h, &mut hits);

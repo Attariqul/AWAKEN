@@ -322,6 +322,23 @@ impl IslandViewModel {
             active_lyric_index(&self.lyric_lines, self.media_pos + self.lyric_offset);
     }
 
+    pub fn active_lyric_progress(&self) -> f32 {
+        let Some(idx) = self.lyric_active_idx else {
+            return 1.0;
+        };
+        let Some(cur) = self.lyric_lines.get(idx) else {
+            return 1.0;
+        };
+        let span = self
+            .lyric_lines
+            .get(idx + 1)
+            .map(|n| n.seconds - cur.seconds)
+            .unwrap_or(4.0)
+            .clamp(1.2, 8.0);
+        let elapsed = (self.media_pos + self.lyric_offset) - cur.seconds;
+        (elapsed / span).clamp(0.08, 1.0) as f32
+    }
+
     pub fn push_hud(&mut self, hud: HudKind) {
         self.active_hud = Some(hud);
         self.hud_progress = 1.0;
@@ -693,16 +710,18 @@ impl IslandRenderer {
         h: f32,
     ) {
         let cy = y + h * 0.5;
-        let dot_col = if vm.active_alarm.is_some() {
+        let bar_w = 24.0;
+        let bar_h = 2.6;
+        let bar_col = if vm.active_alarm.is_some() {
             Rgba::hex(0xF59E0B, 255)
         } else if vm.unread_count() > 0 {
-            Rgba::hex(0x3B82F6, 255)
-        } else if let Some(ai) = vm.primary_ai_account() {
-            provider_color(&ai.account.provider)
+            Rgba::hex(0x60A5FA, 240)
+        } else if vm.hovered {
+            Rgba::hex(0xFFFFFF, 224)
         } else {
-            Rgba::hex(0x475569, 200)
+            Rgba::hex(0xFFFFFF, 128)
         };
-        c.fill_circle(x + w * 0.5, cy, 2.3, dot_col);
+        c.fill_rrect(x + (w - bar_w) * 0.5, cy - bar_h * 0.5, bar_w, bar_h, bar_h * 0.5, bar_col);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -720,16 +739,15 @@ impl IslandRenderer {
         let cy = y + h * 0.5;
         let text_base = cy + 4.3;
 
-        c.draw_text(
-            &mut self.fonts,
-            &vm.clock_hhmm,
-            x + 15.0,
-            text_base,
-            FontFace::GeistSemi,
-            12.5,
-            Rgba::hex(0xF8FAFC, 255),
-        );
+        // Left: monochrome rounded AWAKEN geometric mark (mirrors Luna Land idle pill)
+        let mark_col = if vm.hovered {
+            Rgba::hex(0xFFFFFF, 255)
+        } else {
+            Rgba::hex(0xFFFFFF, 232)
+        };
+        c.draw_icon(IconKind::AwakenMark, x + 20.0, cy, 17.5, mark_col);
 
+        // Center: compact AI quota pill if available
         let cx = x + w * 0.5;
         if let Some(ai) = vm.primary_ai_account() {
             let pct_text = ai
@@ -738,22 +756,33 @@ impl IslandRenderer {
                 .and_then(|l| l.remaining_pct)
                 .map(|p| format!("{:.0}%", p.clamp(0.0, 100.0)))
                 .unwrap_or_else(|| "AI".to_string());
-            let pct_w = self.fonts.measure(&pct_text, FontFace::InterSemi, 11.5);
-            let group_w = 22.0 + pct_w;
+            let pct_w = self.fonts.measure(&pct_text, FontFace::InterSemi, 11.2);
+            let group_w = 19.0 + pct_w;
             let gx = cx - group_w * 0.5;
-            c.draw_ai_provider_icon(&ai.account.provider, gx + 6.5, cy, 12.0, true);
+            c.draw_ai_provider_icon(&ai.account.provider, gx + 6.0, cy, 11.5, true);
             c.draw_text(
                 &mut self.fonts,
                 &pct_text,
-                gx + 22.0,
+                gx + 19.0,
                 text_base - 0.3,
                 FontFace::InterSemi,
-                11.5,
+                11.2,
                 provider_color(&ai.account.provider),
             );
-        } else {
-            c.draw_icon(IconKind::Sparkles, cx, cy, 12.0, Rgba::hex(0x60A5FA, 210));
         }
+
+        // Right: crisp clock (+ compact unread badge beside it if any)
+        let clk_w = self.fonts.measure(&vm.clock_hhmm, FontFace::GeistSemi, 12.5);
+        let clk_x = x + w - 15.0 - clk_w;
+        c.draw_text(
+            &mut self.fonts,
+            &vm.clock_hhmm,
+            clk_x,
+            text_base,
+            FontFace::GeistSemi,
+            12.5,
+            Rgba::hex(0xFFFFFF, 240),
+        );
 
         let unread = vm.unread_count();
         if unread > 0 {
@@ -762,33 +791,18 @@ impl IslandRenderer {
             } else {
                 unread.to_string()
             };
-            let bw = self.fonts.measure(&badge, FontFace::InterBold, 10.0) + 11.0;
-            let bx = x + w - 12.0 - bw;
-            c.fill_rrect(bx, cy - 8.5, bw, 17.0, 8.5, Rgba::hex(0x2563EB, 255));
+            let bw = self.fonts.measure(&badge, FontFace::InterBold, 9.2) + 9.0;
+            let bx = clk_x - 6.0 - bw;
+            c.fill_rrect(bx, cy - 7.5, bw, 15.0, 7.5, Rgba::hex(0x2563EB, 255));
             c.draw_text_centered(
                 &mut self.fonts,
                 &badge,
                 bx + bw * 0.5,
-                cy + 3.5,
+                cy + 3.1,
                 FontFace::InterBold,
-                10.0,
+                9.2,
                 Rgba::hex(0xFFFFFF, 255),
             );
-        } else if let Some(next_s) = vm.next_schedule_today() {
-            let tw = self
-                .fonts
-                .measure(&next_s.start_time, FontFace::InterMed, 11.0);
-            c.draw_text(
-                &mut self.fonts,
-                &next_s.start_time,
-                x + w - 14.0 - tw,
-                text_base - 0.4,
-                FontFace::InterMed,
-                11.0,
-                Rgba::hex(0xCBD5E1, 255),
-            );
-        } else {
-            c.fill_circle(x + w - 16.0, cy, 3.0, Rgba::hex(0x10B981, 220));
         }
 
         hits.push(HitRect {
@@ -981,18 +995,22 @@ impl IslandRenderer {
         self.draw_cover_or_music(c, vm, x + 12.0, cy - cover_sz * 0.5, cover_sz, 7.0);
 
         let text_x = x + 12.0 + cover_sz + 10.0;
-        let text_w = (w - (text_x - x) - 34.0).max(80.0);
+        let text_w = (w - (text_x - x) - 42.0).max(80.0);
+        let prog = vm.active_lyric_progress();
         if let Some((line, tr)) = vm.active_lyric_pair() {
             if let Some(tr_text) = tr {
-                c.draw_text_ellipsized(
+                c.draw_karaoke_text_ellipsized(
                     &mut self.fonts,
                     line,
                     text_x,
                     cy - 3.0,
                     FontFace::InterSemi,
-                    11.5,
+                    11.6,
                     text_w,
-                    Rgba::hex(0xF8FAFC, 255),
+                    prog,
+                    Rgba::hex(0xFFFFFF, 255),
+                    Rgba::hex(0xCBD5E1, 235),
+                    Rgba::hex(0x6B7280, 215),
                 );
                 c.draw_text_ellipsized(
                     &mut self.fonts,
@@ -1005,7 +1023,7 @@ impl IslandRenderer {
                     Rgba::hex(0x94A3B8, 255),
                 );
             } else {
-                c.draw_text_ellipsized(
+                c.draw_karaoke_text_ellipsized(
                     &mut self.fonts,
                     line,
                     text_x,
@@ -1013,11 +1031,14 @@ impl IslandRenderer {
                     FontFace::InterSemi,
                     11.8,
                     text_w,
-                    Rgba::hex(0xF8FAFC, 255),
+                    prog,
+                    Rgba::hex(0xFFFFFF, 255),
+                    Rgba::hex(0xCBD5E1, 235),
+                    Rgba::hex(0x6B7280, 215),
                 );
             }
         }
-        self.draw_eq_bars(c, x + w - 25.0, cy, vm.anim_phase, Rgba::hex(0x34D399, 255), vm.media.playing);
+        c.draw_waveform_6(x + w - 34.0, cy, vm.anim_phase, vm.media.playing, 0.95);
         hits.push(HitRect {
             x,
             y,
@@ -1064,7 +1085,7 @@ impl IslandRenderer {
             (w - 116.0).max(80.0),
             Rgba::hex(0xF8FAFC, 255),
         );
-        self.draw_eq_bars(c, x + w - 66.0, cy, vm.anim_phase, Rgba::hex(0x34D399, 255), true);
+        c.draw_waveform_6(x + w - 76.0, cy, vm.anim_phase, true, 0.9);
         c.draw_text(
             &mut self.fonts,
             &vm.clock_hhmm,
@@ -2182,23 +2203,23 @@ impl IslandRenderer {
         h: f32,
         hits: &mut Vec<HitRect>,
     ) {
-        // Header player card
-        c.fill_rrect(x, y, w, 92.0, 12.0, Rgba::hex(0x131C31, 240));
-        c.stroke_rrect(x, y, w, 92.0, 12.0, 1.0, Rgba::hex(0x26334D, 180));
-        self.draw_cover_or_music(c, vm, x + 12.0, y + 12.0, 68.0, 12.0);
+        // Pure OLED Luna Land-inspired music panel:
+        // Header (cover + title/artist + 6-bar mint waveform + ID/EN pill)
+        self.draw_cover_or_music(c, vm, x + 2.0, y + 4.0, 58.0, 12.0);
+        c.stroke_rrect(x + 2.0, y + 4.0, 58.0, 58.0, 12.0, 1.2, Rgba::hex(0xFFFFFF, 46));
 
-        let tx = x + 92.0;
-        let info_w = (w - 216.0).max(120.0);
+        let tx = x + 74.0;
+        let info_w = (w - 150.0).max(120.0);
         if vm.media.available {
             c.draw_text_ellipsized(
                 &mut self.fonts,
                 if vm.media.title.is_empty() { "Tanpa Judul" } else { &vm.media.title },
                 tx,
-                y + 30.0,
+                y + 26.0,
                 FontFace::InterBold,
-                14.0,
+                15.0,
                 info_w,
-                Rgba::hex(0xF8FAFC, 255),
+                Rgba::hex(0xFFFFFF, 255),
             );
             let app = crate::win_media::clean_app_name(&vm.media.app);
             let sub = match (vm.media.artist.is_empty(), app.is_empty()) {
@@ -2207,142 +2228,203 @@ impl IslandRenderer {
                 (true, false) => app,
                 (true, true) => "SMTC Aktif".into(),
             };
-            c.draw_text_ellipsized(&mut self.fonts, &sub, tx, y + 48.0, FontFace::InterMed, 11.0, info_w, Rgba::hex(0x94A3B8, 255));
-        } else {
-            c.draw_text(&mut self.fonts, "Tidak Ada Media Diputar", tx, y + 34.0, FontFace::InterBold, 13.0, Rgba::hex(0xCBD5E1, 255));
-            c.draw_text(&mut self.fonts, "Putar musik di Spotify, browser, atau VLC", tx, y + 52.0, FontFace::InterReg, 10.5, Rgba::hex(0x64748B, 255));
-        }
-
-        // Progress bar + timestamps
-        let px = tx;
-        let pw = (w - 110.0).max(140.0);
-        let py = y + 66.0;
-        c.fill_rrect(px, py, pw, 4.0, 2.0, Rgba::hex(0x1E293B, 255));
-        if vm.media.duration > 0.5 {
-            let frac = (vm.media_pos / vm.media.duration).clamp(0.0, 1.0) as f32;
-            c.fill_rrect(px, py, (pw * frac).max(4.0), 4.0, 2.0, Rgba::hex(0x34D399, 255));
-        }
-        c.draw_text(&mut self.fonts, &format_track_time(vm.media_pos), px, py + 15.0, FontFace::GeistSemi, 9.5, Rgba::hex(0x94A3B8, 255));
-        let dur_lbl = format_track_time(vm.media.duration);
-        let dw = self.fonts.measure(&dur_lbl, FontFace::GeistSemi, 9.5);
-        c.draw_text(&mut self.fonts, &dur_lbl, px + pw - dw, py + 15.0, FontFace::GeistSemi, 9.5, Rgba::hex(0x94A3B8, 255));
-
-        // Playback controls on right
-        let by = y + 18.0;
-        let bx_n = x + w - 42.0;
-        let bx_p = bx_n - 36.0;
-        let bx_prev = bx_p - 34.0;
-        self.draw_icon_btn(c, vm.hover_pos, bx_prev, by, 28.0, IconKind::SkipPrev, Rgba::hex(0x1E293B, 235), Rgba::hex(0xF8FAFC, 255));
-        hits.push(HitRect { x: bx_prev, y: by, w: 28.0, h: 28.0, action: IslandAction::MediaPrev });
-        self.draw_icon_btn(
-            c,
-            vm.hover_pos,
-            bx_p,
-            by - 2.0,
-            32.0,
-            if vm.media.playing { IconKind::Pause } else { IconKind::Play },
-            Rgba::hex(0x2563EB, 255),
-            Rgba::hex(0xFFFFFF, 255),
-        );
-        hits.push(HitRect { x: bx_p, y: by - 2.0, w: 32.0, h: 32.0, action: IslandAction::MediaPlayPause });
-        self.draw_icon_btn(c, vm.hover_pos, bx_n, by, 28.0, IconKind::SkipNext, Rgba::hex(0x1E293B, 235), Rgba::hex(0xF8FAFC, 255));
-        hits.push(HitRect { x: bx_n, y: by, w: 28.0, h: 28.0, action: IslandAction::MediaNext });
-
-        // Lyrics toolbar
-        let bar_y = y + 102.0;
-        let mut bx = x;
-        let auto_lbl = if vm.settings.auto_lyrics { "Lirik: ON" } else { "Lirik: OFF" };
-        let auto_w = 72.0;
-        c.fill_rrect(bx, bar_y, auto_w, 24.0, 7.0, if vm.settings.auto_lyrics { Rgba::hex(0x065F46, 235) } else { Rgba::hex(0x1E293B, 220) });
-        c.draw_text_centered(&mut self.fonts, auto_lbl, bx + auto_w * 0.5, bar_y + 15.5, FontFace::InterSemi, 10.0, Rgba::hex(0xF8FAFC, 255));
-        hits.push(HitRect { x: bx, y: bar_y, w: auto_w, h: 24.0, action: IslandAction::ToggleAutoLyrics });
-        bx += auto_w + 6.0;
-
-        let tr_lbl = if vm.settings.lyrics_translate { "Terjemahan: ON" } else { "Terjemahan: OFF" };
-        let tr_w = 104.0;
-        c.fill_rrect(bx, bar_y, tr_w, 24.0, 7.0, if vm.settings.lyrics_translate { Rgba::hex(0x1E3A8A, 240) } else { Rgba::hex(0x1E293B, 220) });
-        c.draw_text_centered(&mut self.fonts, tr_lbl, bx + tr_w * 0.5, bar_y + 15.5, FontFace::InterSemi, 10.0, Rgba::hex(0xF8FAFC, 255));
-        hits.push(HitRect { x: bx, y: bar_y, w: tr_w, h: 24.0, action: IslandAction::ToggleLyricsTranslate });
-        bx += tr_w + 6.0;
-
-        let lang_lbl = if vm.settings.lyrics_lang == "en" { "EN" } else { "ID" };
-        c.fill_rrect(bx, bar_y, 34.0, 24.0, 7.0, Rgba::hex(0x1E293B, 235));
-        c.draw_text_centered(&mut self.fonts, lang_lbl, bx + 17.0, bar_y + 15.5, FontFace::InterBold, 10.0, Rgba::hex(0x93C5FD, 255));
-        hits.push(HitRect { x: bx, y: bar_y, w: 34.0, h: 24.0, action: IslandAction::ToggleLyricsLang });
-        bx += 42.0;
-
-        // Nudge -0.2s / +0.2s
-        c.fill_rrect(bx, bar_y, 38.0, 24.0, 7.0, Rgba::hex(0x1E293B, 235));
-        c.draw_text_centered(&mut self.fonts, "-0.2s", bx + 19.0, bar_y + 15.5, FontFace::GeistSemi, 9.5, Rgba::hex(0xCBD5E1, 255));
-        hits.push(HitRect { x: bx, y: bar_y, w: 38.0, h: 24.0, action: IslandAction::LyricsOffsetDelta(-0.2) });
-        bx += 42.0;
-        let off_txt = format!("{:+.1}s", vm.lyric_offset);
-        c.draw_text_centered(&mut self.fonts, &off_txt, bx + 18.0, bar_y + 15.5, FontFace::GeistSemi, 10.0, Rgba::hex(0x94A3B8, 255));
-        bx += 38.0;
-        c.fill_rrect(bx, bar_y, 38.0, 24.0, 7.0, Rgba::hex(0x1E293B, 235));
-        c.draw_text_centered(&mut self.fonts, "+0.2s", bx + 19.0, bar_y + 15.5, FontFace::GeistSemi, 9.5, Rgba::hex(0xCBD5E1, 255));
-        hits.push(HitRect { x: bx, y: bar_y, w: 38.0, h: 24.0, action: IslandAction::LyricsOffsetDelta(0.2) });
-
-        // Candidate version switcher on right
-        if vm.lyric_candidates_count > 0 {
-            let vw = 74.0;
-            let vx = x + w - vw;
-            let v_lbl = format!(
-                "{} {}/{}",
-                if vm.lyric_source.is_empty() { "Ver" } else { &vm.lyric_source },
-                vm.lyric_candidate_idx + 1,
-                vm.lyric_candidates_count
+            c.draw_text_ellipsized(
+                &mut self.fonts,
+                &sub,
+                tx,
+                y + 46.0,
+                FontFace::InterMed,
+                11.8,
+                info_w,
+                Rgba::hex(0x9CA3AF, 255),
             );
-            c.fill_rrect(vx, bar_y, vw, 24.0, 7.0, Rgba::hex(0x1E293B, 235));
-            c.draw_text_centered(&mut self.fonts, &v_lbl, vx + vw * 0.5, bar_y + 15.5, FontFace::InterSemi, 9.2, Rgba::hex(0x93C5FD, 255));
-            hits.push(HitRect { x: vx, y: bar_y, w: vw, h: 24.0, action: IslandAction::LyricsNextCandidate });
+        } else {
+            c.draw_text(&mut self.fonts, "Tidak Ada Media Diputar", tx, y + 28.0, FontFace::InterBold, 14.0, Rgba::hex(0xCBD5E1, 255));
+            c.draw_text(&mut self.fonts, "Putar musik di Spotify, browser, atau VLC", tx, y + 47.0, FontFace::InterReg, 11.0, Rgba::hex(0x64748B, 255));
         }
 
-        // Scrolling synced lyrics viewport
-        let ly = bar_y + 34.0;
-        let lh = (h - (ly - y)).max(80.0);
-        c.fill_rrect(x, ly, w, lh, 12.0, Rgba::hex(0x0B1220, 240));
-        c.stroke_rrect(x, ly, w, lh, 12.0, 1.0, Rgba::hex(0x1E293B, 220));
+        // Top-right 6-bar mint waveform + compact language badge
+        c.draw_waveform_6(x + w - 34.0, y + 18.0, vm.anim_phase, vm.media.playing, 1.15);
+        let lang_lbl = if vm.settings.lyrics_lang == "en" { "EN" } else { "ID" };
+        let lx = x + w - 42.0;
+        let ly_btn = y + 36.0;
+        c.fill_rrect(lx, ly_btn, 40.0, 22.0, 11.0, Rgba::hex(0xFFFFFF, 28));
+        c.stroke_rrect(lx, ly_btn, 40.0, 22.0, 11.0, 1.0, Rgba::hex(0xFFFFFF, 42));
+        c.draw_text_centered(&mut self.fonts, lang_lbl, lx + 20.0, ly_btn + 14.8, FontFace::InterBold, 10.0, Rgba::hex(0xFFFFFF, 240));
+        hits.push(HitRect { x: lx, y: ly_btn, w: 40.0, h: 22.0, action: IslandAction::ToggleLyricsLang });
 
+        // Synced karaoke lyrics block (matches Luna Land's expanded music panel)
+        let lyr_top = y + 76.0;
+        let lyr_h = (h - 166.0).max(96.0);
         if vm.lyric_loading {
-            c.draw_text_centered(&mut self.fonts, "Mencari lirik sinkron (LRCLIB / NetEase)...", x + w * 0.5, ly + lh * 0.5 + 4.0, FontFace::InterMed, 11.5, Rgba::hex(0x94A3B8, 255));
-            return;
-        }
-        if vm.lyric_lines.is_empty() {
-            c.draw_text_centered(&mut self.fonts, "Belum ada lirik sinkron untuk lagu ini.", x + w * 0.5, ly + lh * 0.5 + 4.0, FontFace::InterMed, 11.5, Rgba::hex(0x64748B, 255));
-            return;
-        }
-
-        let cur = vm.lyric_active_idx.unwrap_or(0) as isize;
-        let row_h = if vm.settings.lyrics_translate { 34.0 } else { 25.0 };
-        let center_row_y = ly + lh * 0.44;
-        for delta in -2isize..=2isize {
-            let idx = cur + delta;
-            if idx < 0 || idx as usize >= vm.lyric_lines.len() {
-                continue;
+            c.draw_text_centered(
+                &mut self.fonts,
+                "Mencari lirik sinkron (LRCLIB / NetEase)...",
+                x + w * 0.5,
+                lyr_top + lyr_h * 0.5,
+                FontFace::InterMed,
+                12.0,
+                Rgba::hex(0x94A3B8, 255),
+            );
+        } else if vm.lyric_lines.is_empty() {
+            c.draw_text_centered(
+                &mut self.fonts,
+                "Belum ada lirik sinkron untuk lagu ini.",
+                x + w * 0.5,
+                lyr_top + lyr_h * 0.5,
+                FontFace::InterMed,
+                12.0,
+                Rgba::hex(0x64748B, 255),
+            );
+        } else {
+            let cur = vm.lyric_active_idx.unwrap_or(0) as isize;
+            let prog = vm.active_lyric_progress();
+            let mid_y = lyr_top + lyr_h * 0.45;
+            if let Some(prev) = (cur >= 1).then(|| &vm.lyric_lines[(cur - 1) as usize]) {
+                c.draw_text_ellipsized(
+                    &mut self.fonts,
+                    &prev.text,
+                    x + 2.0,
+                    mid_y - 26.0,
+                    FontFace::InterMed,
+                    12.0,
+                    w - 4.0,
+                    Rgba::hex(0x9CA3AF, 155),
+                );
             }
-            let row_y = center_row_y + delta as f32 * row_h;
-            if row_y < ly + 12.0 || row_y > ly + lh - 8.0 {
-                continue;
-            }
-            let active = delta == 0;
-            let text = &vm.lyric_lines[idx as usize].text;
-            let col = if active {
-                Rgba::hex(0xF8FAFC, 255)
-            } else if delta.abs() == 1 {
-                Rgba::hex(0x94A3B8, 210)
-            } else {
-                Rgba::hex(0x64748B, 165)
-            };
-            let face = if active { FontFace::InterBold } else { FontFace::InterMed };
-            let px = if active { 12.8 } else { 11.0 };
-            c.draw_text_ellipsized(&mut self.fonts, text, x + 16.0, row_y, face, px, w - 32.0, col);
-            if active && vm.settings.lyrics_translate {
-                if let Some(tr) = vm.lyric_translations.get(idx as usize).filter(|s| !s.trim().is_empty()) {
-                    c.draw_text_ellipsized(&mut self.fonts, tr, x + 16.0, row_y + 14.5, FontFace::InterMed, 10.2, w - 32.0, Rgba::hex(0x60A5FA, 240));
+            if let Some(active_line) = vm.lyric_lines.get(cur as usize) {
+                c.draw_karaoke_text_ellipsized(
+                    &mut self.fonts,
+                    &active_line.text,
+                    x + 2.0,
+                    mid_y,
+                    FontFace::InterBold,
+                    16.5,
+                    w - 4.0,
+                    prog,
+                    Rgba::hex(0xFFFFFF, 255),
+                    Rgba::hex(0xCBD5E1, 230),
+                    Rgba::hex(0x6B7280, 210),
+                );
+                if vm.settings.lyrics_translate {
+                    if let Some(tr) = vm
+                        .lyric_translations
+                        .get(cur as usize)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        c.draw_text_ellipsized(
+                            &mut self.fonts,
+                            tr,
+                            x + 2.0,
+                            mid_y + 19.0,
+                            FontFace::InterMed,
+                            11.5,
+                            w - 4.0,
+                            Rgba::hex(0x5EEAD4, 230),
+                        );
+                    }
                 }
             }
+            let next_y = if vm.settings.lyrics_translate { mid_y + 42.0 } else { mid_y + 26.0 };
+            if let Some(next_line) = vm.lyric_lines.get((cur + 1) as usize) {
+                c.draw_text_ellipsized(
+                    &mut self.fonts,
+                    &next_line.text,
+                    x + 2.0,
+                    next_y,
+                    FontFace::InterMed,
+                    12.0,
+                    w - 4.0,
+                    Rgba::hex(0x9CA3AF, 140),
+                );
+            }
         }
+
+        // Sleek monochrome progress bar (elapsed left, remaining -m:ss right)
+        let prog_y = y + h - 72.0;
+        let elapsed_lbl = format_track_time(vm.media_pos);
+        let rem = (vm.media.duration - vm.media_pos).max(0.0);
+        let rem_lbl = format!("-{}", format_track_time(rem));
+        c.draw_text(&mut self.fonts, &elapsed_lbl, x + 2.0, prog_y + 4.0, FontFace::GeistSemi, 10.5, Rgba::hex(0x9CA3AF, 255));
+        let rem_w = self.fonts.measure(&rem_lbl, FontFace::GeistSemi, 10.5);
+        c.draw_text(&mut self.fonts, &rem_lbl, x + w - 2.0 - rem_w, prog_y + 4.0, FontFace::GeistSemi, 10.5, Rgba::hex(0x9CA3AF, 255));
+
+        let bar_x = x + 46.0;
+        let bar_w = (w - 98.0).max(120.0);
+        c.fill_rrect(bar_x, prog_y - 2.0, bar_w, 5.0, 2.5, Rgba::hex(0xFFFFFF, 46));
+        if vm.media.duration > 0.5 {
+            let frac = (vm.media_pos / vm.media.duration).clamp(0.0, 1.0) as f32;
+            c.fill_rrect(bar_x, prog_y - 2.0, (bar_w * frac).max(5.0), 5.0, 2.5, Rgba::hex(0xFFFFFF, 245));
+        }
+
+        // Bottom monochrome transport & lyrics icon bar (matches Screenshot 2)
+        let ctl_y = y + h - 28.0;
+        let icon_off = Rgba::hex(0x9CA3AF, 225);
+        let icon_on = Rgba::hex(0xFFFFFF, 255);
+
+        // Left: Auto-lyrics bubble + offset minus / readout / plus
+        let bx_lyr = x + 14.0;
+        c.draw_icon(IconKind::LyricsBubble, bx_lyr, ctl_y, 16.0, if vm.settings.auto_lyrics { icon_on } else { icon_off });
+        hits.push(HitRect { x: bx_lyr - 14.0, y: ctl_y - 14.0, w: 28.0, h: 28.0, action: IslandAction::ToggleAutoLyrics });
+
+        let bx_min = bx_lyr + 30.0;
+        c.draw_icon(IconKind::Minus, bx_min, ctl_y, 13.5, icon_off);
+        hits.push(HitRect { x: bx_min - 12.0, y: ctl_y - 14.0, w: 24.0, h: 28.0, action: IslandAction::LyricsOffsetDelta(-0.2) });
+
+        let off_col = if vm.lyric_offset.abs() >= 0.05 {
+            Rgba::hex(0x5EEAD4, 245)
+        } else {
+            Rgba::hex(0x9CA3AF, 220)
+        };
+        let off_lbl = if vm.lyric_offset.abs() < 0.05 {
+            "0.0s".to_string()
+        } else {
+            format!("{:+.1}s", vm.lyric_offset)
+        };
+        c.draw_text_centered(&mut self.fonts, &off_lbl, bx_min + 26.0, ctl_y + 3.5, FontFace::GeistSemi, 9.5, off_col);
+
+        let bx_plus = bx_min + 52.0;
+        c.draw_icon(IconKind::Plus, bx_plus, ctl_y, 13.5, icon_off);
+        hits.push(HitRect { x: bx_plus - 12.0, y: ctl_y - 14.0, w: 24.0, h: 28.0, action: IslandAction::LyricsOffsetDelta(0.2) });
+
+        // Center: crisp Apple/Luna monochrome transport controls (<<  ||  >>)
+        let cx = x + w * 0.5;
+        let prev_x = cx - 54.0;
+        let next_x = cx + 54.0;
+        c.draw_icon(IconKind::SkipPrev, prev_x, ctl_y, 20.0, Rgba::hex(0xFFFFFF, 240));
+        hits.push(HitRect { x: prev_x - 18.0, y: ctl_y - 16.0, w: 36.0, h: 32.0, action: IslandAction::MediaPrev });
+        c.draw_icon(
+            if vm.media.playing { IconKind::Pause } else { IconKind::Play },
+            cx,
+            ctl_y,
+            24.0,
+            Rgba::hex(0xFFFFFF, 255),
+        );
+        hits.push(HitRect { x: cx - 20.0, y: ctl_y - 18.0, w: 40.0, h: 36.0, action: IslandAction::MediaPlayPause });
+        c.draw_icon(IconKind::SkipNext, next_x, ctl_y, 20.0, Rgba::hex(0xFFFFFF, 240));
+        hits.push(HitRect { x: next_x - 18.0, y: ctl_y - 16.0, w: 36.0, h: 32.0, action: IslandAction::MediaNext });
+
+        // Right: Translation toggle + Candidate version switcher
+        let rx_more = x + w - 18.0;
+        if vm.lyric_candidates_count > 0 {
+            c.draw_icon(IconKind::SwitchArrows, rx_more, ctl_y, 15.5, icon_on);
+            hits.push(HitRect { x: rx_more - 14.0, y: ctl_y - 14.0, w: 28.0, h: 28.0, action: IslandAction::LyricsNextCandidate });
+            let tag = format!("{}/{}", vm.lyric_candidate_idx + 1, vm.lyric_candidates_count);
+            let tw = self.fonts.measure(&tag, FontFace::GeistSemi, 9.2);
+            c.draw_text(&mut self.fonts, &tag, rx_more - 18.0 - tw, ctl_y + 3.2, FontFace::GeistSemi, 9.2, Rgba::hex(0x9CA3AF, 230));
+        } else {
+            c.draw_icon(IconKind::MoreDots, rx_more, ctl_y, 16.0, icon_off);
+        }
+
+        let rx_tr = rx_more - 58.0;
+        c.draw_icon(
+            IconKind::Translate,
+            rx_tr,
+            ctl_y,
+            16.0,
+            if vm.settings.lyrics_translate { Rgba::hex(0x5EEAD4, 255) } else { icon_off },
+        );
+        hits.push(HitRect { x: rx_tr - 14.0, y: ctl_y - 14.0, w: 28.0, h: 28.0, action: IslandAction::ToggleLyricsTranslate });
     }
 
     #[allow(clippy::too_many_arguments)]

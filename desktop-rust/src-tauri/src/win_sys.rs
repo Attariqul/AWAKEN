@@ -29,6 +29,125 @@ pub struct MemoryMetrics {
     pub working_set_mb: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemStats {
+    pub cpu_pct: u8,
+    pub ram_pct: u8,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CpuSampler {
+    prev_idle: u64,
+    prev_kernel: u64,
+    prev_user: u64,
+    initialized: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveDownload {
+    pub name: String,
+    pub bytes: u64,
+    pub path: std::path::PathBuf,
+}
+
+/// Only treat a `.crdownload` or `.part` file as an active browser download if it was
+/// modified recently (<= 45s) OR its byte size actually grew since the previous poll.
+/// Prevents stale/abandoned partial files in `Downloads` from hijacking the idle pill.
+pub fn is_active_download_file(
+    name: &str,
+    bytes: u64,
+    prev_bytes: Option<u64>,
+    modified_age_secs: Option<u64>,
+) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if !(lower.ends_with(".crdownload") || lower.ends_with(".part")) {
+        return false;
+    }
+    let growing = prev_bytes.is_some_and(|prev| bytes > prev);
+    if growing {
+        return true;
+    }
+    modified_age_secs.is_some_and(|age| age <= 45)
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut val = bytes as f64;
+    let mut u = 0;
+    while val >= 1024.0 && u + 1 < units.len() {
+        val /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{val:.1} {}", units[u])
+    }
+}
+
+pub fn downloads_dir() -> Option<std::path::PathBuf> {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let p = std::path::PathBuf::from(profile).join("Downloads");
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn scan_active_downloads(
+    prev_sizes: &mut std::collections::HashMap<String, u64>,
+) -> Vec<ActiveDownload> {
+    let Some(dir) = downloads_dir() else {
+        prev_sizes.clear();
+        return Vec::new();
+    };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let now = std::time::SystemTime::now();
+    let mut next_sizes = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".crdownload") || lower.ends_with(".part")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let bytes = meta.len();
+        let age = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .map(|d| d.as_secs());
+        let prev = prev_sizes.get(&name).copied();
+        next_sizes.insert(name.clone(), bytes);
+        if is_active_download_file(&name, bytes, prev, age) {
+            let clean = name
+                .strip_suffix(".crdownload")
+                .or_else(|| name.strip_suffix(".part"))
+                .unwrap_or(&name)
+                .to_string();
+            out.push(ActiveDownload {
+                name: clean,
+                bytes,
+                path: entry.path(),
+            });
+        }
+    }
+    *prev_sizes = next_sizes;
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    out
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct SystemGlyph {
@@ -65,13 +184,15 @@ pub fn wide(s: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 mod imp {
-    use super::{wide, MemoryMetrics, MonitorRect, SystemGlyph};
+    use super::{wide, CpuSampler, MemoryMetrics, MonitorRect, SystemGlyph, SystemStats};
     use std::ffi::c_void;
+    use std::net::{Ipv4Addr, ToSocketAddrs};
+    use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::ptr;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GlobalFree, HWND, LPARAM, POINT, RECT,
+        CloseHandle, FILETIME, GlobalFree, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateFontW,
@@ -80,12 +201,18 @@ mod imp {
         GetGlyphOutlineW, GetMonitorInfoW, HDC, HMONITOR, MAT2, MONITOR_DEFAULTTONEAREST,
         MONITORINFO, MonitorFromPoint, MonitorFromWindow, OUT_TT_PRECIS, SelectObject,
     };
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+    };
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
         GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HeapCompact,
         SetProcessWorkingSetSizeEx,
+    };
+    use windows_sys::Win32::System::Power::{
+        GetSystemPowerStatus, SYSTEM_POWER_STATUS, SetSuspendState,
     };
     use windows_sys::Win32::System::ProcessStatus::{
         K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
@@ -94,16 +221,24 @@ mod imp {
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegCreateKeyExW,
         RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
+    use windows_sys::Win32::System::Shutdown::LockWorkStation;
+    use windows_sys::Win32::System::SystemInformation::{
+        GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    };
     use windows_sys::Win32::System::Threading::{
-        CreateMutexW, GetCurrentProcess, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS,
+        CreateMutexW, GetCurrentProcess, GetSystemTimes, OpenMutexW,
+        SYNCHRONIZATION_ACCESS_RIGHTS,
     };
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, keybd_event};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, PostMessageW, SW_SHOWNORMAL,
+        FindWindowExW, FindWindowW, GetClassNameW, GetSystemMetrics, GetWindowRect,
+        GetWindowTextLengthW, IsWindowVisible, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
+        SW_SHOWNORMAL, ShowWindow,
     };
 
     const CF_UNICODETEXT: u32 = 13;
@@ -600,15 +735,209 @@ mod imp {
             None
         }
     }
+
+    pub fn battery_status() -> (Option<u8>, bool) {
+        unsafe {
+            let mut status: SYSTEM_POWER_STATUS = std::mem::zeroed();
+            if GetSystemPowerStatus(&mut status) != 0 {
+                let pct = (status.BatteryLifePercent <= 100).then_some(status.BatteryLifePercent);
+                return (pct, status.ACLineStatus == 1);
+            }
+        }
+        (None, false)
+    }
+
+    fn ft_to_u64(ft: FILETIME) -> u64 {
+        ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+    }
+
+    pub fn sample_system_stats(sampler: &mut CpuSampler) -> SystemStats {
+        let mut stats = SystemStats::default();
+        unsafe {
+            let mut idle: FILETIME = std::mem::zeroed();
+            let mut kernel: FILETIME = std::mem::zeroed();
+            let mut user: FILETIME = std::mem::zeroed();
+            if GetSystemTimes(&mut idle, &mut kernel, &mut user) != 0 {
+                let i = ft_to_u64(idle);
+                let k = ft_to_u64(kernel);
+                let u = ft_to_u64(user);
+                if sampler.initialized {
+                    let di = i.saturating_sub(sampler.prev_idle);
+                    let dk = k.saturating_sub(sampler.prev_kernel);
+                    let du = u.saturating_sub(sampler.prev_user);
+                    let total = dk.saturating_add(du);
+                    if total > 0 {
+                        let busy = total.saturating_sub(di);
+                        stats.cpu_pct = ((busy.saturating_mul(100)) / total).min(100) as u8;
+                    }
+                }
+                sampler.prev_idle = i;
+                sampler.prev_kernel = k;
+                sampler.prev_user = u;
+                sampler.initialized = true;
+            }
+
+            let mut mem: MEMORYSTATUSEX = std::mem::zeroed();
+            mem.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut mem) != 0 {
+                stats.ram_pct = mem.dwMemoryLoad.min(100) as u8;
+                let gb = 1024.0 * 1024.0 * 1024.0;
+                stats.ram_total_gb = (mem.ullTotalPhys as f64 / gb) as f32;
+                stats.ram_used_gb =
+                    ((mem.ullTotalPhys.saturating_sub(mem.ullAvailPhys)) as f64 / gb) as f32;
+            }
+        }
+        stats
+    }
+
+    pub fn ping_host(host: &str) -> Result<u32, String> {
+        let ipv4: Ipv4Addr = if let Ok(ip) = host.parse() {
+            ip
+        } else {
+            (host, 80)
+                .to_socket_addrs()
+                .map_err(|_| format!("DNS gagal: {host}"))?
+                .find_map(|addr| match addr {
+                    std::net::SocketAddr::V4(v4) => Some(*v4.ip()),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("Tanpa IPv4: {host}"))?
+        };
+        let dest = u32::from_ne_bytes(ipv4.octets());
+        let payload = b"awaken-ping-echo";
+        let mut reply_buf = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + payload.len() + 32];
+        unsafe {
+            let handle = IcmpCreateFile();
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return Err("ICMP tidak tersedia".into());
+            }
+            let count = IcmpSendEcho(
+                handle,
+                dest,
+                payload.as_ptr() as *const c_void,
+                payload.len() as u16,
+                ptr::null(),
+                reply_buf.as_mut_ptr() as *mut c_void,
+                reply_buf.len() as u32,
+                1400,
+            );
+            IcmpCloseHandle(handle);
+            if count == 0 {
+                return Err("Timeout".into());
+            }
+            let reply = &*(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY);
+            if reply.Status != 0 {
+                return Err(format!("ICMP err {}", reply.Status));
+            }
+            Ok(reply.RoundTripTime)
+        }
+    }
+
+    pub fn suppress_osd_hwnd(hwnd_raw: isize) -> bool {
+        let hwnd = hwnd_raw as *mut c_void as HWND;
+        if hwnd.is_null() {
+            return false;
+        }
+        unsafe {
+            if GetWindowTextLengthW(hwnd) != 0 {
+                return false;
+            }
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+            if len <= 0 {
+                return false;
+            }
+            let name = String::from_utf16_lossy(&cls[..len as usize]);
+            let is_win11_osd = name == "XamlExplorerHostIslandWindow";
+            let is_win10_osd = name == "NativeHWNDHost";
+            if !is_win11_osd && !is_win10_osd {
+                return false;
+            }
+            let mut wr: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut wr) == 0 {
+                return false;
+            }
+            let w = wr.right - wr.left;
+            let h = wr.bottom - wr.top;
+            if !(110..=520).contains(&w) || !(32..=180).contains(&h) {
+                return false;
+            }
+            if is_win11_osd {
+                let sw = GetSystemMetrics(SM_CXSCREEN);
+                let sh = GetSystemMetrics(SM_CYSCREEN);
+                let cx = (wr.left + wr.right) / 2;
+                if sw > 0 && sh > 0 && ((cx - sw / 2).abs() > sw / 5 || wr.top < (sh * 55) / 100) {
+                    return false;
+                }
+            }
+            if IsWindowVisible(hwnd) != 0 {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            true
+        }
+    }
+
+    pub fn suppress_legacy_osd_window() -> bool {
+        let mut hid_any = false;
+        for cls_name in ["XamlExplorerHostIslandWindow", "NativeHWNDHost"] {
+            let cls = wide(cls_name);
+            let mut cur: HWND = ptr::null_mut();
+            loop {
+                cur = unsafe { FindWindowExW(ptr::null_mut(), cur, cls.as_ptr(), ptr::null()) };
+                if cur.is_null() {
+                    break;
+                }
+                if suppress_osd_hwnd(cur as isize) {
+                    hid_any = true;
+                }
+            }
+        }
+        hid_any
+    }
+
+    pub fn send_vk(vk: u8) {
+        unsafe {
+            keybd_event(vk, 0, 0, 0);
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+
+    pub fn lock_workstation() {
+        unsafe {
+            let _ = LockWorkStation();
+        }
+    }
+
+    pub fn sleep_system() {
+        unsafe {
+            let _ = SetSuspendState(false, false, false);
+        }
+    }
+
+    pub fn restart_system() {
+        let _ = std::process::Command::new("shutdown.exe")
+            .args(["/r", "/t", "0"])
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+
+    pub fn shutdown_system() {
+        let _ = std::process::Command::new("shutdown.exe")
+            .args(["/s", "/t", "0"])
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
 }
 
 #[cfg(windows)]
 #[allow(unused_imports)]
 pub use imp::{
-    clipboard_get_text, clipboard_set_text, enumerate_monitors, focus_existing_instance,
-    is_autostart_enabled, memory_metrics, monitor_dpi_scale, pick_open_file,
-    rasterize_system_glyph, resolve_target_monitor, set_autostart_enabled, shell_open,
-    trim_working_set, try_acquire_single_instance, wait_for_previous_instance_exit,
+    battery_status, clipboard_get_text, clipboard_set_text, enumerate_monitors,
+    focus_existing_instance, is_autostart_enabled, lock_workstation, memory_metrics,
+    monitor_dpi_scale, pick_open_file, ping_host, rasterize_system_glyph, resolve_target_monitor,
+    restart_system, sample_system_stats, send_vk, set_autostart_enabled, shell_open,
+    shutdown_system, sleep_system, suppress_legacy_osd_window, suppress_osd_hwnd, trim_working_set,
+    try_acquire_single_instance, wait_for_previous_instance_exit,
 };
 
 #[cfg(not(windows))]
@@ -674,3 +1003,33 @@ pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
 pub fn rasterize_system_glyph(_ch: char, _px_size: f32, _weight: u16) -> Option<SystemGlyph> {
     None
 }
+#[cfg(not(windows))]
+pub fn battery_status() -> (Option<u8>, bool) {
+    (None, false)
+}
+#[cfg(not(windows))]
+pub fn sample_system_stats(_sampler: &mut CpuSampler) -> SystemStats {
+    SystemStats::default()
+}
+#[cfg(not(windows))]
+pub fn ping_host(_host: &str) -> Result<u32, String> {
+    Err("Unsupported".into())
+}
+#[cfg(not(windows))]
+pub fn suppress_osd_hwnd(_hwnd_raw: isize) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn suppress_legacy_osd_window() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn send_vk(_vk: u8) {}
+#[cfg(not(windows))]
+pub fn lock_workstation() {}
+#[cfg(not(windows))]
+pub fn sleep_system() {}
+#[cfg(not(windows))]
+pub fn restart_system() {}
+#[cfg(not(windows))]
+pub fn shutdown_system() {}

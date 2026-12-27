@@ -60,6 +60,10 @@ pub enum ConsoleAction {
     CycleMonitorMode,
     ToggleFullscreenHide,
     ToggleAutostart,
+    ToggleAutoLyrics,
+    ToggleLyricsTranslate,
+    ToggleHudOsd,
+    ToggleDownloadsPill,
     QuitAll,
     // Finance
     SetTimeline(&'static str),
@@ -1042,35 +1046,43 @@ impl ConsoleRenderer {
         w: f32,
         hits: &mut Vec<ConsoleHit>,
     ) {
-        let rows: [(&str, &str, String, bool, ConsoleAction); 5] = [
+        let rows: [(&str, &str, String, bool, ConsoleAction); 9] = [
             ("Bentuk Dynamic Island", "Flush Notch menempel tepi atas (y=0) atau Floating Pill", if vm.settings.notch_mode { "Flush Notch".into() } else { "Floating Pill".into() }, vm.settings.notch_mode, ConsoleAction::ToggleNotchMode),
             ("Tema Antarmuka", "Selaraskan Island & Console dengan palet MASTER.md", if vm.settings.theme_mode == "light" { "Terang".into() } else { "Gelap".into() }, vm.settings.theme_mode == "dark", ConsoleAction::ToggleTheme),
             ("Monitor Target", "Pilih Primary, Follow Cursor, atau Monitor tertentu", vm.settings.monitor_mode.clone(), true, ConsoleAction::CycleMonitorMode),
             ("Fullscreen Auto-Hide", "Sembunyikan Island otomatis saat game/video fullscreen", if vm.settings.fullscreen_auto_hide { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.fullscreen_auto_hide, ConsoleAction::ToggleFullscreenHide),
             ("Auto-Start Windows", "Jalankan di latar belakang saat Windows boot (HKCU Run)", if vm.settings.auto_start { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.auto_start, ConsoleAction::ToggleAutostart),
+            ("Auto Lirik SMTC", "Tampilkan lirik sinkron dari LRCLIB & NetEase di Dynamic Island", if vm.settings.auto_lyrics { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.auto_lyrics, ConsoleAction::ToggleAutoLyrics),
+            ("Terjemahan Lirik", "Terjemahkan lirik aktif otomatis (ID/EN) dengan cache Drive D:", if vm.settings.lyrics_translate { format!("Aktif ({})", vm.settings.lyrics_lang.to_uppercase()) } else { "Nonaktif".into() }, vm.settings.lyrics_translate, ConsoleAction::ToggleLyricsTranslate),
+            ("System HUD & OSD", "Ganti OSD volume/brightness/charger bawaan Windows", if vm.settings.hud_osd { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.hud_osd, ConsoleAction::ToggleHudOsd),
+            ("Downloads Pill", "Tampilkan unduhan browser aktif (.crdownload / .part) di pill", if vm.settings.show_downloads_pill { "Aktif".into() } else { "Nonaktif".into() }, vm.settings.show_downloads_pill, ConsoleAction::ToggleDownloadsPill),
         ];
 
-        let mut ry = y;
+        let mut ry = y - vm.scroll_y;
         for (title, desc, btn_lbl, on, act) in rows {
-            self.card(c, pal, x, ry, w, 66.0);
-            c.draw_text(&mut self.fonts, title, x + 18.0, ry + 28.0, FontFace::InterBold, 13.0, pal.text_primary);
-            c.draw_text(&mut self.fonts, desc, x + 18.0, ry + 47.0, FontFace::InterReg, 11.0, pal.text_muted);
-            self.btn(c, vm, pal, x + w - 144.0, ry + 18.0, 124.0, 30.0, &btn_lbl, on, act, hits);
-            ry += 78.0;
+            if ry + 60.0 >= y - 10.0 && ry <= y + 660.0 {
+                self.card(c, pal, x, ry, w, 58.0);
+                c.draw_text(&mut self.fonts, title, x + 18.0, ry + 24.0, FontFace::InterBold, 12.5, pal.text_primary);
+                c.draw_text(&mut self.fonts, desc, x + 18.0, ry + 42.0, FontFace::InterReg, 10.8, pal.text_muted);
+                self.btn(c, vm, pal, x + w - 144.0, ry + 14.0, 124.0, 30.0, &btn_lbl, on, act, hits);
+            }
+            ry += 66.0;
         }
 
-        self.card(c, pal, x, ry, w, 86.0);
-        c.draw_text(&mut self.fonts, &format!("AWAKEN Native v{}", env!("CARGO_PKG_VERSION")), x + 18.0, ry + 30.0, FontFace::InterBold, 13.0, pal.text_primary);
-        c.draw_text(
-            &mut self.fonts,
-            &format!("Pure Rust + Win32 + tiny-skia · Private {:.1} MB · Working Set {:.1} MB · Zero WebView2", vm.memory.private_mb, vm.memory.working_set_mb),
-            x + 18.0,
-            ry + 52.0,
-            FontFace::InterReg,
-            11.0,
-            pal.text_muted,
-        );
-        self.btn(c, vm, pal, x + w - 144.0, ry + 26.0, 124.0, 32.0, "Keluar AWAKEN", false, ConsoleAction::QuitAll, hits);
+        if ry + 78.0 >= y - 10.0 {
+            self.card(c, pal, x, ry, w, 78.0);
+            c.draw_text(&mut self.fonts, &format!("AWAKEN Native v{}", env!("CARGO_PKG_VERSION")), x + 18.0, ry + 28.0, FontFace::InterBold, 13.0, pal.text_primary);
+            c.draw_text(
+                &mut self.fonts,
+                &format!("Pure Rust + Win32 + tiny-skia · Private {:.1} MB · Working Set {:.1} MB · Zero WebView2", vm.memory.private_mb, vm.memory.working_set_mb),
+                x + 18.0,
+                ry + 49.0,
+                FontFace::InterReg,
+                11.0,
+                pal.text_muted,
+            );
+            self.btn(c, vm, pal, x + w - 144.0, ry + 23.0, 124.0, 32.0, "Keluar AWAKEN", false, ConsoleAction::QuitAll, hits);
+        }
     }
 
     fn draw_form_overlay(
@@ -1208,6 +1220,7 @@ pub fn render_console_previews(out_dir: &Path, snap: &AppSnapshot) -> Result<(),
         monitor_mode: "primary".into(),
         fullscreen_auto_hide: true,
         auto_start: false,
+        ..Default::default()
     });
     vm.snapshot = Some(snap.clone());
     vm.memory = MemoryMetrics {

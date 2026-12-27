@@ -554,6 +554,7 @@ mod tests {
                 monitor_mode: "primary".into(),
                 fullscreen_auto_hide: true,
                 auto_start: false,
+                ..Default::default()
             });
             vm.snapshot = Some(snap.clone());
             vm.privacy = snap.media_privacy.clone();
@@ -648,6 +649,7 @@ mod tests {
                 monitor_mode: "primary".into(),
                 fullscreen_auto_hide: true,
                 auto_start: false,
+                ..Default::default()
             });
             vm.snapshot = Some(snap.clone());
             vm.finance_series = Some(FinanceTimelineSeries {
@@ -733,6 +735,269 @@ mod tests {
                 renderer.render_to_bgra(&vm, lw, lh, dpi, &mut buf, fb_w, fb_h, &mut hits);
                 assert!(!hits.is_empty(), "console tab {tab:?} ({mode}) must render hits");
             }
+        }
+    }
+
+    #[test]
+    fn media_clock_anti_timewarp_pause_resume_and_stale_track_change() {
+        use crate::win_media::{MediaClock, MediaSnapshot};
+        use std::time::{Duration, Instant};
+
+        let snap_at = |raw_pos: f64, upd_ticks: i64, now_ticks: i64, playing: bool, sampled_at: Instant| {
+            MediaSnapshot {
+                available: true,
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                album: "Blonde".into(),
+                app: "Spotify.exe".into(),
+                position: raw_pos,
+                duration: 307.0,
+                playing,
+                playback_rate: 1.0,
+                raw_position: raw_pos,
+                last_updated_ticks: upd_ticks,
+                sampled_utc_ticks: now_ticks,
+                has_timeline: true,
+                sampled_at,
+                ..Default::default()
+            }
+        };
+
+        let t0 = Instant::now();
+        let base_ticks: i64 = 134_400_000_000_000_000;
+        let mut clock = MediaClock::default();
+
+        // Start playing at 60.0s
+        let s1 = snap_at(60.0, base_ticks, base_ticks, true, t0);
+        assert!(clock.apply(&s1, true, t0));
+        assert!((clock.position(t0, 307.0) - 60.0).abs() < 0.01);
+
+        // Pause at +2s -> 62.0s
+        let t_pause = t0 + Duration::from_secs(2);
+        let pause_ticks = base_ticks + 20_000_000;
+        let s_pause = snap_at(62.0, pause_ticks, pause_ticks, false, t_pause);
+        assert!(clock.apply(&s_pause, false, t_pause));
+        assert!((clock.position(t_pause + Duration::from_secs(15), 307.0) - 62.0).abs() < 0.01);
+
+        // Resume 15s later with stale pause_ticks -> must NOT warp to 77.0s
+        let t_resume = t_pause + Duration::from_secs(15);
+        let resume_ticks = pause_ticks + 150_000_000;
+        let s_resume_stale = snap_at(62.02, pause_ticks, resume_ticks, true, t_resume);
+        clock.apply(&s_resume_stale, false, t_resume);
+        let pos_after_resume = clock.position(t_resume, 307.0);
+        assert!(
+            (pos_after_resume - 62.02).abs() < 0.1,
+            "pause/resume timewarp detected: {pos_after_resume:.2}s"
+        );
+
+        // Track change carrying previous song's IDENTICAL stale (raw_pos, last_updated_ticks) -> must reset to 0.0s
+        let t_next = t_resume + Duration::from_secs(2);
+        let mut s_next_stale = snap_at(62.02, pause_ticks, resume_ticks + 20_000_000, true, t_next);
+        s_next_stale.title = "Self Control".into();
+        s_next_stale.duration = 249.0;
+        assert!(clock.apply(&s_next_stale, true, t_next));
+        assert!(clock.position(t_next, 249.0) < 0.1);
+    }
+
+    #[test]
+    fn parse_lrc_enhanced_tags_and_multi_timestamps() {
+        use crate::lyrics::{active_lyric_index, parse_lrc};
+
+        let lines = parse_lrc(
+            "[01:02.50]Second\n[00:10.00][00:20.00]<00:10.00>Repeat <00:10.50>word\n",
+        );
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].text, "Repeat word");
+        assert!((lines[0].seconds - 10.0).abs() < 0.01);
+        assert!((lines[1].seconds - 20.0).abs() < 0.01);
+        assert_eq!(lines[2].text, "Second");
+        assert_eq!(active_lyric_index(&lines, 9.0), None);
+        assert_eq!(active_lyric_index(&lines, 10.0), Some(0));
+        assert_eq!(active_lyric_index(&lines, 21.0), Some(1));
+        assert_eq!(active_lyric_index(&lines, 63.0), Some(2));
+    }
+
+    #[test]
+    fn lyric_sync_store_persistence_and_default_cleanup() {
+        use crate::lyrics::LyricSyncStore;
+
+        let dir = std::env::temp_dir().join(format!(
+            "awaken_lyric_sync_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut store = LyricSyncStore::default();
+        store.set("Nights", "Frank Ocean", -1.4, 2);
+        store.save(&dir).expect("save lyric-sync.json");
+
+        let reloaded = LyricSyncStore::load(&dir);
+        let pref = reloaded
+            .get("nights ", " FRANK OCEAN")
+            .expect("case-insensitive lookup");
+        assert!((pref.offset - (-1.4)).abs() < 0.01);
+        assert_eq!(pref.candidate_idx, 2);
+
+        let mut s2 = reloaded;
+        s2.set("Nights", "Frank Ocean", 0.0, 0);
+        assert!(s2.get("Nights", "Frank Ocean").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_track_query_and_lrclib_scoring_rejects_variants_and_overflow() {
+        use crate::lyrics::{clean_track_query, score_lrclib_candidate};
+
+        assert_eq!(
+            clean_track_query("Frank Ocean - Nights (Official Music Video) | 4K"),
+            "Frank Ocean - Nights"
+        );
+        assert_eq!(clean_track_query("Artist - Topic"), "Artist");
+
+        let good_lrc = "[00:10.00]Line one\n[00:30.00]Line two\n[01:50.00]Line three\n";
+        let overflow_lrc = "[00:10.00]One\n[01:00.00]Two\n[05:30.00]Past end\n";
+        let studio = score_lrclib_candidate(
+            "Nights Frank Ocean",
+            "Nights",
+            "Frank Ocean",
+            "Blonde",
+            180.0,
+            "Nights",
+            "Frank Ocean",
+            "Blonde",
+            180.0,
+            good_lrc,
+            0,
+        )
+        .expect("studio candidate must score");
+        let sped_up = score_lrclib_candidate(
+            "Nights Frank Ocean",
+            "Nights",
+            "Frank Ocean",
+            "Blonde",
+            180.0,
+            "Nights (Sped Up)",
+            "Frank Ocean",
+            "",
+            180.0,
+            good_lrc,
+            1,
+        )
+        .expect("sped up still valid but penalized");
+        assert!(studio < sped_up, "studio ({studio}) must beat sped up ({sped_up})");
+        assert!(
+            score_lrclib_candidate(
+                "Nights Frank Ocean",
+                "Nights",
+                "Frank Ocean",
+                "",
+                180.0,
+                "Nights",
+                "Frank Ocean",
+                "",
+                180.0,
+                overflow_lrc,
+                0
+            )
+            .is_none(),
+            "overflowing lyric timestamps must be rejected"
+        );
+    }
+
+    #[test]
+    fn is_active_download_file_ignores_stale_and_accepts_growing() {
+        use crate::win_sys::is_active_download_file;
+
+        assert!(!is_active_download_file("old.exe.crdownload", 4096, Some(4096), Some(7200)));
+        assert!(!is_active_download_file("stale.zip.part", 1024, None, Some(120)));
+        assert!(!is_active_download_file("done.pdf", 9999, None, Some(1)));
+        assert!(is_active_download_file("fresh.zip.crdownload", 500_000, None, Some(5)));
+        assert!(is_active_download_file("growing.mp4.part", 2_000_000, Some(1_500_000), Some(90)));
+    }
+
+    #[test]
+    fn phase2_island_renderer_handles_hud_lyrics_music_and_controls() {
+        use crate::app_core::IslandSettings;
+        use crate::events::HudKind;
+        use crate::island_ui::{CanvasMode, ControlSubTab, IslandRenderer, IslandTab, IslandViewModel};
+        use crate::island_win::mock_snapshot;
+        use crate::lyrics::parse_lrc;
+        use crate::win_audio::AudioOutputDevice;
+        use crate::win_media::{DecodedCover, MediaSnapshot};
+        use crate::win_sys::SystemStats;
+
+        let mut renderer = IslandRenderer::new();
+        let mut hits = Vec::new();
+        let mut vm = IslandViewModel::new(IslandSettings::default());
+        vm.snapshot = Some(mock_snapshot());
+        vm.album_cover = Some(DecodedCover {
+            sig: 1,
+            width: 64,
+            height: 64,
+            premul_rgba: vec![128u8; 64 * 64 * 4],
+        });
+        vm.media = MediaSnapshot {
+            available: true,
+            title: "Nights".into(),
+            artist: "Frank Ocean".into(),
+            app: "Spotify.exe".into(),
+            position: 15.0,
+            duration: 240.0,
+            playing: true,
+            has_timeline: true,
+            ..Default::default()
+        };
+        vm.media_pos = 15.0;
+        vm.lyric_lines = parse_lrc("[00:10.00]Hello\n[00:14.00]World\n[00:20.00]Again\n");
+        vm.lyric_translations = vec!["Halo".into(), "Dunia".into(), "Lagi".into()];
+        vm.settings.lyrics_translate = true;
+        vm.recompute_active_lyric();
+
+        // Lyrics strip
+        let (lw, lh) = IslandViewModel::canvas_logical_size(CanvasMode::LyricsStrip);
+        let mut buf = vec![0u8; (lw as usize) * (lh as usize) * 4];
+        let (tw, th, tr) = vm.target_geometry();
+        vm.cur_w = tw; vm.cur_h = th; vm.cur_r = tr;
+        renderer.render_to_bgra(&vm, 1.0, CanvasMode::LyricsStrip, &mut buf, lw as u32, lh as u32, &mut hits);
+        assert!(!hits.is_empty());
+
+        // HUD variants
+        for hud in [
+            HudKind::Volume { pct: 50, muted: false },
+            HudKind::Brightness { pct: 80 },
+            HudKind::Charger { plugged: true, battery_pct: Some(75) },
+            HudKind::AudioDevice { name: "AirPods Pro".into(), is_bluetooth: true, battery_pct: Some(90) },
+            HudKind::Download { name: "file.zip".into(), bytes: 1_500_000, count: 2 },
+        ] {
+            vm.push_hud(hud);
+            let (tw, th, tr) = vm.target_geometry();
+            vm.cur_w = tw; vm.cur_h = th; vm.cur_r = tr;
+            renderer.render_to_bgra(&vm, 1.0, CanvasMode::LyricsStrip, &mut buf, lw as u32, lh as u32, &mut hits);
+        }
+
+        // Expanded Music & Controls sub-tabs
+        vm.active_hud = None;
+        vm.expanded = true;
+        vm.sys_stats = SystemStats { cpu_pct: 32, ram_pct: 55, ram_used_gb: 8.8, ram_total_gb: 16.0 };
+        vm.audio_devices = vec![AudioOutputDevice {
+            id: "1".into(),
+            name: "Speakers".into(),
+            is_default: true,
+            is_bluetooth: false,
+            battery_pct: None,
+        }];
+        let (tw, th, tr) = vm.target_geometry();
+        vm.cur_w = tw; vm.cur_h = th; vm.cur_r = tr;
+        let (flw, flh) = IslandViewModel::canvas_logical_size(CanvasMode::Full);
+        let mut fbuf = vec![0u8; (flw as usize) * (flh as usize) * 4];
+
+        vm.active_tab = IslandTab::Music;
+        renderer.render_to_bgra(&vm, 1.0, CanvasMode::Full, &mut fbuf, flw as u32, flh as u32, &mut hits);
+        assert!(!hits.is_empty());
+
+        vm.active_tab = IslandTab::Controls;
+        for st in [ControlSubTab::System, ControlSubTab::Audio, ControlSubTab::Downloads] {
+            vm.control_subtab = st;
+            renderer.render_to_bgra(&vm, 1.0, CanvasMode::Full, &mut fbuf, flw as u32, flh as u32, &mut hits);
+            assert!(!hits.is_empty());
         }
     }
 }

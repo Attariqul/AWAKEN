@@ -341,6 +341,22 @@ pub enum IconKind {
     Monitor,
     Home,
     Sparkles,
+    Music,
+    Play,
+    Pause,
+    SkipPrev,
+    SkipNext,
+    Volume,
+    VolumeMute,
+    Brightness,
+    Battery,
+    Bolt,
+    Bluetooth,
+    Speaker,
+    Sleep,
+    Restart,
+    Power,
+    Translate,
 }
 
 pub fn rrect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -965,7 +981,192 @@ impl<'a> Canvas<'a> {
             IconKind::Sparkles => {
                 self.draw_ai_provider_icon("gemini", cx, cy, size, false);
             }
+            IconKind::Music => {
+                self.fill_circle(cx - r * 0.42, cy + r * 0.48, r * 0.28, color);
+                self.fill_circle(cx + r * 0.48, cy + r * 0.34, r * 0.28, color);
+                self.draw_line(cx - r * 0.16, cy + r * 0.42, cx - r * 0.16, cy - r * 0.68, sw, color);
+                self.draw_line(cx + r * 0.74, cy + r * 0.28, cx + r * 0.74, cy - r * 0.82, sw, color);
+                self.draw_line(cx - r * 0.16, cy - r * 0.68, cx + r * 0.74, cy - r * 0.82, sw * 1.4, color);
+            }
+            IconKind::Play => {
+                let s = self.scale;
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx - r * 0.48) * s, (cy - r * 0.72) * s);
+                pb.line_to((cx + r * 0.68) * s, cy * s);
+                pb.line_to((cx - r * 0.48) * s, (cy + r * 0.72) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                }
+            }
+            IconKind::Pause => {
+                self.fill_rrect(cx - r * 0.56, cy - r * 0.68, r * 0.36, r * 1.36, r * 0.1, color);
+                self.fill_rrect(cx + r * 0.2, cy - r * 0.68, r * 0.36, r * 1.36, r * 0.1, color);
+            }
+            IconKind::SkipPrev => {
+                let s = self.scale;
+                self.fill_rrect(cx - r * 0.72, cy - r * 0.62, r * 0.22, r * 1.24, r * 0.08, color);
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx + r * 0.66) * s, (cy - r * 0.62) * s);
+                pb.line_to((cx - r * 0.36) * s, cy * s);
+                pb.line_to((cx + r * 0.66) * s, (cy + r * 0.62) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                }
+            }
+            IconKind::SkipNext => {
+                let s = self.scale;
+                self.fill_rrect(cx + r * 0.5, cy - r * 0.62, r * 0.22, r * 1.24, r * 0.08, color);
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx - r * 0.66) * s, (cy - r * 0.62) * s);
+                pb.line_to((cx + r * 0.36) * s, cy * s);
+                pb.line_to((cx - r * 0.66) * s, (cy + r * 0.62) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                }
+            }
+            IconKind::Volume => {
+                let s = self.scale;
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx - r * 0.85) * s, (cy - r * 0.3) * s);
+                pb.line_to((cx - r * 0.44) * s, (cy - r * 0.3) * s);
+                pb.line_to((cx - r * 0.02) * s, (cy - r * 0.72) * s);
+                pb.line_to((cx - r * 0.02) * s, (cy + r * 0.72) * s);
+                pb.line_to((cx - r * 0.44) * s, (cy + r * 0.3) * s);
+                pb.line_to((cx - r * 0.85) * s, (cy + r * 0.3) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                }
+                self.fill_arc_ring(cx + r * 0.02, cy, r * 0.48, sw, -0.75, 0.75, color);
+                self.fill_arc_ring(cx + r * 0.02, cy, r * 0.82, sw, -0.85, 0.85, color);
+            }
+            IconKind::VolumeMute => {
+                let s = self.scale;
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx - r * 0.85) * s, (cy - r * 0.3) * s);
+                pb.line_to((cx - r * 0.44) * s, (cy - r * 0.3) * s);
+                pb.line_to((cx - r * 0.02) * s, (cy - r * 0.72) * s);
+                pb.line_to((cx - r * 0.02) * s, (cy + r * 0.72) * s);
+                pb.line_to((cx - r * 0.44) * s, (cy + r * 0.3) * s);
+                pb.line_to((cx - r * 0.85) * s, (cy + r * 0.3) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                }
+                self.draw_line(cx + r * 0.28, cy - r * 0.32, cx + r * 0.84, cy + r * 0.32, sw, color);
+                self.draw_line(cx + r * 0.84, cy - r * 0.32, cx + r * 0.28, cy + r * 0.32, sw, color);
+            }
+            IconKind::Brightness => {
+                self.stroke_circle(cx, cy, r * 0.4, sw, color);
+                for i in 0..8 {
+                    let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+                    self.draw_line(
+                        cx + a.cos() * r * 0.64,
+                        cy + a.sin() * r * 0.64,
+                        cx + a.cos() * r * 0.92,
+                        cy + a.sin() * r * 0.92,
+                        sw,
+                        color,
+                    );
+                }
+            }
+            IconKind::Battery => {
+                self.stroke_rrect(cx - r * 0.88, cy - r * 0.48, r * 1.56, r * 0.96, r * 0.18, sw, color);
+                self.fill_rrect(cx + r * 0.72, cy - r * 0.22, r * 0.2, r * 0.44, r * 0.08, color);
+                self.fill_rrect(cx - r * 0.66, cy - r * 0.26, r * 0.96, r * 0.52, r * 0.08, color);
+            }
+            IconKind::Bolt => {
+                let s = self.scale;
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx + r * 0.18) * s, (cy - r * 0.92) * s);
+                pb.line_to((cx - r * 0.58) * s, (cy + r * 0.08) * s);
+                pb.line_to((cx - r * 0.02) * s, (cy + r * 0.08) * s);
+                pb.line_to((cx - r * 0.2) * s, (cy + r * 0.92) * s);
+                pb.line_to((cx + r * 0.58) * s, (cy - r * 0.1) * s);
+                pb.line_to((cx + r * 0.02) * s, (cy - r * 0.1) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                }
+            }
+            IconKind::Bluetooth => {
+                self.draw_line(cx, cy - r * 0.85, cx, cy + r * 0.85, sw, color);
+                self.draw_line(cx, cy - r * 0.85, cx + r * 0.56, cy - r * 0.36, sw, color);
+                self.draw_line(cx + r * 0.56, cy - r * 0.36, cx - r * 0.48, cy + r * 0.38, sw, color);
+                self.draw_line(cx, cy + r * 0.85, cx + r * 0.56, cy + r * 0.36, sw, color);
+                self.draw_line(cx + r * 0.56, cy + r * 0.36, cx - r * 0.48, cy - r * 0.38, sw, color);
+            }
+            IconKind::Speaker => {
+                self.stroke_rrect(cx - r * 0.6, cy - r * 0.84, r * 1.2, r * 1.68, r * 0.2, sw, color);
+                self.fill_circle(cx, cy - r * 0.4, r * 0.14, color);
+                self.stroke_circle(cx, cy + r * 0.26, r * 0.32, sw, color);
+            }
+            IconKind::Sleep => {
+                self.fill_arc_ring(cx + r * 0.18, cy, r * 0.72, sw * 1.35, 0.85, 5.15, color);
+            }
+            IconKind::Restart => {
+                self.fill_arc_ring(cx, cy, r * 0.7, sw, -2.3, 1.9, color);
+                self.draw_line(cx - r * 0.52, cy - r * 0.58, cx - r * 0.12, cy - r * 0.58, sw, color);
+                self.draw_line(cx - r * 0.52, cy - r * 0.58, cx - r * 0.52, cy - r * 0.18, sw, color);
+            }
+            IconKind::Power => {
+                self.fill_arc_ring(cx, cy + r * 0.08, r * 0.68, sw, -0.95, 4.09, color);
+                self.draw_line(cx, cy - r * 0.82, cx, cy - r * 0.02, sw, color);
+            }
+            IconKind::Translate => {
+                self.draw_line(cx - r * 0.82, cy - r * 0.48, cx + r * 0.08, cy - r * 0.48, sw, color);
+                self.draw_line(cx - r * 0.37, cy - r * 0.78, cx - r * 0.37, cy - r * 0.48, sw, color);
+                self.draw_line(cx - r * 0.08, cy - r * 0.48, cx - r * 0.72, cy + r * 0.32, sw, color);
+                self.draw_line(cx - r * 0.62, cy - r * 0.12, cx - r * 0.12, cy + r * 0.32, sw, color);
+                self.draw_line(cx + r * 0.1, cy + r * 0.78, cx + r * 0.48, cy - r * 0.12, sw, color);
+                self.draw_line(cx + r * 0.48, cy - r * 0.12, cx + r * 0.86, cy + r * 0.78, sw, color);
+                self.draw_line(cx + r * 0.24, cy + r * 0.46, cx + r * 0.72, cy + r * 0.46, sw, color);
+            }
         }
+    }
+
+    pub fn draw_rounded_premul_rgba(
+        &mut self,
+        premul_rgba: &[u8],
+        img_w: u32,
+        img_h: u32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+    ) {
+        if img_w == 0 || img_h == 0 || premul_rgba.len() != (img_w * img_h * 4) as usize {
+            return;
+        }
+        let Some(src_pm) = tiny_skia::PixmapRef::from_bytes(premul_rgba, img_w, img_h) else {
+            return;
+        };
+        let s = self.scale;
+        let Some(path) = rrect_path(x * s, y * s, w * s, h * s, r * s) else {
+            return;
+        };
+        let sx = (w * s) / img_w as f32;
+        let sy = (h * s) / img_h as f32;
+        let tx = x * s;
+        let ty = y * s;
+        let pattern = tiny_skia::Pattern::new(
+            src_pm,
+            tiny_skia::SpreadMode::Pad,
+            tiny_skia::FilterQuality::Bilinear,
+            1.0,
+            Transform::from_row(sx, 0.0, 0.0, sy, tx, ty),
+        );
+        let paint = Paint {
+            shader: pattern,
+            anti_alias: true,
+            ..Default::default()
+        };
+        self.pm
+            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
     pub fn draw_qr_code(&mut self, payload: &str, x: f32, y: f32, size: f32) {

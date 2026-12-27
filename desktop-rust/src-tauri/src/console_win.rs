@@ -462,6 +462,22 @@ mod host {
                     let _ = self.core.update_settings(|s| s.auto_start = !s.auto_start);
                     self.vm.settings = self.core.settings();
                 }
+                ConsoleAction::ToggleAutoLyrics => {
+                    let _ = self.core.update_settings(|s| s.auto_lyrics = !s.auto_lyrics);
+                    self.vm.settings = self.core.settings();
+                }
+                ConsoleAction::ToggleLyricsTranslate => {
+                    let _ = self.core.update_settings(|s| s.lyrics_translate = !s.lyrics_translate);
+                    self.vm.settings = self.core.settings();
+                }
+                ConsoleAction::ToggleHudOsd => {
+                    let _ = self.core.update_settings(|s| s.hud_osd = !s.hud_osd);
+                    self.vm.settings = self.core.settings();
+                }
+                ConsoleAction::ToggleDownloadsPill => {
+                    let _ = self.core.update_settings(|s| s.show_downloads_pill = !s.show_downloads_pill);
+                    self.vm.settings = self.core.settings();
+                }
                 ConsoleAction::QuitAll => {
                     self.core.request_exit();
                     unsafe {

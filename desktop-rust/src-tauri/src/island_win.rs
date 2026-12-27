@@ -1,13 +1,20 @@
 use crate::app_core::AppCore;
 use crate::console_ui;
+use crate::events::HudKind;
 use crate::gfx::{date_label_id, hhmm_now, hhmmss_now};
-use crate::island_ui::{CanvasMode, HitRect, IslandAction, IslandRenderer, IslandTab, IslandViewModel};
+use crate::island_ui::{
+    CanvasMode, ControlSubTab, HitRect, IslandAction, IslandRenderer, IslandTab, IslandViewModel,
+    PING_HOSTS,
+};
+use crate::lyrics::{self, LyricCandidate, LyricSyncStore};
 use crate::models::{
     AiAccountWithLatest, AiProviderAccount, AiUsageSnapshot, Alarm, AppSnapshot, BudgetProgress,
     CashFlowSummary, Habit, HabitStreakReport, MediaPrivacyStatus, NotchToastPayload,
     NotificationAccessInfo, NotificationAppRule, ScheduleItem,
 };
-use crate::win_sys;
+use crate::win_audio::{self, AudioOutputDevice};
+use crate::win_media::{self, DecodedCover, MediaClock, MediaSnapshot};
+use crate::win_sys::{self, CpuSampler};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,15 +28,22 @@ mod host {
     use crate::win32_notch;
     use std::ffi::c_void;
     use std::ptr;
-    use std::sync::mpsc::Receiver;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Instant;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+    use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
         CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
         HBITMAP, HDC, ReleaseDC, SelectObject,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Power::{
+        RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
+    };
+    use windows_sys::Win32::UI::Accessibility::{
+        HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent,
+    };
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
@@ -43,17 +57,51 @@ mod host {
         AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
         DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW,
         GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, LoadIconW, MF_CHECKED,
-        MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW,
-        SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow, SetTimer,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow,
+        SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
         TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, ULW_ALPHA,
         UpdateLayeredWindow, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN,
-        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-        WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_POPUP,
+        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER,
+        WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
+    use windows_sys::core::GUID;
 
     const WM_MOUSELEAVE: u32 = 0x02A3;
+    const WM_POWERBROADCAST: u32 = 0x0218;
+    const PBT_APMPOWERSTATUSCHANGE: usize = 0x000A;
+    const PBT_POWERSETTINGCHANGE: usize = 0x8013;
+
+    // GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS = {ADED5E82-B909-4619-9949-F5D71DAC0BCB}
+    const GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS: GUID =
+        GUID::from_u128(0xaded5e82_b909_4619_9949_f5d71dac0bcb);
+
+    fn guid_eq(a: &GUID, b: &GUID) -> bool {
+        a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+    }
+
+    #[repr(C)]
+    struct PowerBroadcastSetting {
+        power_setting: GUID,
+        data_length: u32,
+        data: [u8; 4],
+    }
+
+    static OSD_SUPPRESS_ACTIVE: AtomicBool = AtomicBool::new(true);
+
+    unsafe extern "system" fn osd_win_event_proc(
+        _hook: HWINEVENTHOOK,
+        event: u32,
+        hwnd: HWND,
+        id_object: i32,
+        _id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        if event == 0x8002 && id_object == 0 && OSD_SUPPRESS_ACTIVE.load(Ordering::Relaxed) {
+            let _ = win_sys::suppress_osd_hwnd(hwnd as isize);
+        }
+    }
 
     #[link(name = "dwmapi")]
     unsafe extern "system" {
@@ -63,8 +111,34 @@ mod host {
     const WM_TRAY_ICON: u32 = 0x8000 + 18;
     const WM_APP_SHOW_ISLAND: u32 = 0x8000 + 20;
     const WM_APP_OPEN_CONSOLE: u32 = 0x8000 + 21;
+    const WM_APP_MEDIA_WAKE: u32 = 0x8000 + 22;
+    const WM_APP_PHASE2_ASYNC: u32 = 0x8000 + 23;
     const TIMER_CLOCK_FS: usize = 1;
     const TIMER_HOVER_LEAVE: usize = 2;
+    const TIMER_HUD_CHECK: usize = 3;
+    const TIMER_DOWNLOADS_AUDIO: usize = 4;
+
+    enum Phase2AsyncMsg {
+        Media(MediaSnapshot),
+        Lyrics {
+            track_key: String,
+            candidates: Vec<LyricCandidate>,
+        },
+        Translations {
+            track_key: String,
+            candidate_idx: usize,
+            lang: String,
+            lines: Vec<String>,
+        },
+        PingResult {
+            host_idx: usize,
+            res: Result<u32, String>,
+        },
+        AudioList {
+            devices: Vec<AudioOutputDevice>,
+            vol: Option<(f32, bool)>,
+        },
+    }
 
     const MENU_CONSOLE: usize = 1001;
     const MENU_SHAPE: usize = 1002;
@@ -144,6 +218,8 @@ mod host {
     struct IslandHost {
         core: Arc<AppCore>,
         rx: Receiver<AppEvent>,
+        p2_tx: Sender<Phase2AsyncMsg>,
+        p2_rx: Receiver<Phase2AsyncMsg>,
         hwnd: HWND,
         vm: IslandViewModel,
         renderer: IslandRenderer,
@@ -152,12 +228,285 @@ mod host {
         dpi: f32,
         last_mode: CanvasMode,
         last_frame: Instant,
+        started_at: Instant,
         tray_added: bool,
         hidden_by_fs: bool,
         tracking_mouse: bool,
+        // Phase 2 runtime state
+        media_clock: MediaClock,
+        media_poll_inflight: bool,
+        current_track_key: String,
+        lyric_candidates: Vec<LyricCandidate>,
+        lyric_sync_store: LyricSyncStore,
+        cpu_sampler: CpuSampler,
+        prev_download_sizes: HashMap<String, u64>,
+        last_default_audio_id: String,
+        last_ac_plugged: Option<bool>,
+        last_brightness_pct: Option<u8>,
+        power_notify: isize,
+        win_event_hook: HWINEVENTHOOK,
     }
 
     impl IslandHost {
+        fn send_p2(tx: &Sender<Phase2AsyncMsg>, hwnd_raw: isize, msg: Phase2AsyncMsg) {
+            if tx.send(msg).is_ok() && hwnd_raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(hwnd_raw as *mut c_void as HWND, WM_APP_PHASE2_ASYNC, 0, 0);
+                }
+            }
+        }
+
+        fn trigger_media_poll(&mut self) {
+            if self.media_poll_inflight {
+                return;
+            }
+            self.media_poll_inflight = true;
+            let cached_sig = self.vm.album_cover.as_ref().map(|c| c.sig);
+            let tx = self.p2_tx.clone();
+            let hwnd_raw = self.hwnd as isize;
+            let sent = win_media::request_media_poll(cached_sig, move |snap| {
+                Self::send_p2(&tx, hwnd_raw, Phase2AsyncMsg::Media(snap));
+            });
+            if !sent {
+                self.media_poll_inflight = false;
+            }
+        }
+
+        fn apply_selected_lyric_candidate(&mut self, spawn_translate: bool) {
+            let Some(cand) = self.lyric_candidates.get(self.vm.lyric_candidate_idx) else {
+                self.vm.lyric_lines.clear();
+                self.vm.lyric_translations.clear();
+                self.vm.lyric_source.clear();
+                self.vm.lyric_active_idx = None;
+                return;
+            };
+            self.vm.lyric_lines = lyrics::parse_lrc(&cand.lrc);
+            self.vm.lyric_source = cand.source.clone();
+            self.vm.lyric_translations = vec![String::new(); self.vm.lyric_lines.len()];
+            self.vm.recompute_active_lyric();
+            if spawn_translate && self.vm.settings.lyrics_translate && !self.vm.lyric_lines.is_empty() {
+                self.spawn_lyric_translation();
+            }
+        }
+
+        fn spawn_lyric_translation(&self) {
+            if self.vm.lyric_lines.is_empty() {
+                return;
+            }
+            let lines: Vec<String> = self.vm.lyric_lines.iter().map(|l| l.text.clone()).collect();
+            let lang = self.vm.settings.lyrics_lang.clone();
+            let cache_dir = self.core.db.data_dir.clone();
+            let track_key = self.current_track_key.clone();
+            let cand_idx = self.vm.lyric_candidate_idx;
+            let cache_key = format!("{track_key}::v{cand_idx}");
+            let tx = self.p2_tx.clone();
+            let hwnd_raw = self.hwnd as isize;
+            self.core.rt.spawn(async move {
+                let translated =
+                    lyrics::translate_lrc_lines(&lines, &lang, Some(&cache_dir), &cache_key).await;
+                Self::send_p2(
+                    &tx,
+                    hwnd_raw,
+                    Phase2AsyncMsg::Translations {
+                        track_key,
+                        candidate_idx: cand_idx,
+                        lang,
+                        lines: translated,
+                    },
+                );
+            });
+        }
+
+        fn spawn_lyrics_fetch(&mut self) {
+            if !self.vm.settings.auto_lyrics || !self.vm.media.available || self.vm.media.title.trim().is_empty() {
+                self.vm.lyric_loading = false;
+                return;
+            }
+            self.vm.lyric_loading = true;
+            let title = self.vm.media.title.clone();
+            let artist = self.vm.media.artist.clone();
+            let album = self.vm.media.album.clone();
+            let dur = self.vm.media.duration;
+            let track_key = self.current_track_key.clone();
+            let tx = self.p2_tx.clone();
+            let hwnd_raw = self.hwnd as isize;
+            self.core.rt.spawn(async move {
+                let candidates =
+                    lyrics::fetch_auto_lyrics_candidates(&title, &artist, &album, dur).await;
+                Self::send_p2(
+                    &tx,
+                    hwnd_raw,
+                    Phase2AsyncMsg::Lyrics {
+                        track_key,
+                        candidates,
+                    },
+                );
+            });
+        }
+
+        fn spawn_audio_refresh(&self) {
+            let tx = self.p2_tx.clone();
+            let hwnd_raw = self.hwnd as isize;
+            std::thread::spawn(move || {
+                let devices = win_audio::list_audio_outputs();
+                let vol = win_audio::get_master_volume();
+                Self::send_p2(&tx, hwnd_raw, Phase2AsyncMsg::AudioList { devices, vol });
+            });
+        }
+
+        fn spawn_ping(&mut self) {
+            if self.vm.ping_busy {
+                return;
+            }
+            self.vm.ping_busy = true;
+            let host_idx = self.vm.ping_host_idx % PING_HOSTS.len();
+            let host = PING_HOSTS[host_idx];
+            let tx = self.p2_tx.clone();
+            let hwnd_raw = self.hwnd as isize;
+            std::thread::spawn(move || {
+                let res = win_sys::ping_host(host);
+                Self::send_p2(&tx, hwnd_raw, Phase2AsyncMsg::PingResult { host_idx, res });
+            });
+        }
+
+        fn drain_phase2_async(&mut self) {
+            let mut dirty = false;
+            while let Ok(msg) = self.p2_rx.try_recv() {
+                dirty = true;
+                match msg {
+                    Phase2AsyncMsg::Media(snap) => {
+                        self.media_poll_inflight = false;
+                        let new_key = if snap.available && !snap.title.trim().is_empty() {
+                            LyricSyncStore::normalize_key(&snap.title, &snap.artist)
+                        } else {
+                            String::new()
+                        };
+                        let track_changed = new_key != self.current_track_key;
+                        if let Some(ref raw) = snap.thumbnail_raw {
+                            if let Some(cover) = win_media::decode_album_cover(snap.thumb_sig, raw) {
+                                self.vm.album_cover = Some(cover);
+                            }
+                        } else if !snap.available {
+                            self.vm.album_cover = None;
+                        }
+                        let now = Instant::now();
+                        if !snap.available {
+                            self.media_clock.reset(now);
+                            self.vm.media_pos = 0.0;
+                        } else {
+                            self.media_clock.apply(&snap, track_changed, now);
+                            self.vm.media_pos = self.media_clock.position(now, snap.duration);
+                        }
+                        self.vm.media = snap;
+
+                        if track_changed {
+                            self.current_track_key = new_key.clone();
+                            self.lyric_candidates.clear();
+                            self.vm.lyric_lines.clear();
+                            self.vm.lyric_translations.clear();
+                            self.vm.lyric_active_idx = None;
+                            self.vm.lyric_candidates_count = 0;
+                            self.vm.lyric_candidate_idx = 0;
+                            self.vm.lyric_source.clear();
+                            if !new_key.is_empty() {
+                                if let Some(pref) = self
+                                    .lyric_sync_store
+                                    .get(&self.vm.media.title, &self.vm.media.artist)
+                                {
+                                    self.vm.lyric_offset = pref.offset;
+                                    self.vm.lyric_candidate_idx = pref.candidate_idx;
+                                } else {
+                                    self.vm.lyric_offset = 0.0;
+                                    self.vm.lyric_candidate_idx = 0;
+                                }
+                                self.spawn_lyrics_fetch();
+                            } else {
+                                self.vm.lyric_offset = 0.0;
+                                self.vm.lyric_loading = false;
+                            }
+                        } else {
+                            self.vm.recompute_active_lyric();
+                        }
+                    }
+                    Phase2AsyncMsg::Lyrics {
+                        track_key,
+                        candidates,
+                    } => {
+                        if track_key != self.current_track_key {
+                            continue;
+                        }
+                        self.vm.lyric_loading = false;
+                        self.vm.lyric_candidates_count = candidates.len();
+                        if !candidates.is_empty() {
+                            self.vm.lyric_candidate_idx =
+                                self.vm.lyric_candidate_idx.min(candidates.len() - 1);
+                        } else {
+                            self.vm.lyric_candidate_idx = 0;
+                        }
+                        self.lyric_candidates = candidates;
+                        self.apply_selected_lyric_candidate(true);
+                    }
+                    Phase2AsyncMsg::Translations {
+                        track_key,
+                        candidate_idx,
+                        lang,
+                        lines,
+                    } => {
+                        if track_key == self.current_track_key
+                            && candidate_idx == self.vm.lyric_candidate_idx
+                            && lang == self.vm.settings.lyrics_lang
+                            && lines.len() == self.vm.lyric_lines.len()
+                        {
+                            self.vm.lyric_translations = lines;
+                            self.vm.recompute_active_lyric();
+                        }
+                    }
+                    Phase2AsyncMsg::PingResult { host_idx, res } => {
+                        if host_idx == self.vm.ping_host_idx {
+                            self.vm.ping_busy = false;
+                            self.vm.ping_ms = Some(res);
+                        }
+                    }
+                    Phase2AsyncMsg::AudioList { devices, vol } => {
+                        if let Some(def) = devices.iter().find(|d| d.is_default) {
+                            if !self.last_default_audio_id.is_empty()
+                                && self.last_default_audio_id != def.id
+                                && self.vm.settings.hud_osd
+                            {
+                                self.vm.push_hud(HudKind::AudioDevice {
+                                    name: def.name.clone(),
+                                    is_bluetooth: def.is_bluetooth,
+                                    battery_pct: def.battery_pct,
+                                });
+                            }
+                            self.last_default_audio_id = def.id.clone();
+                        }
+                        self.vm.audio_devices = devices;
+                        if let Some((lvl, muted)) = vol {
+                            self.vm.master_vol_pct = Some((lvl * 100.0).round() as u8);
+                            self.vm.master_muted = muted;
+                        }
+                    }
+                }
+            }
+            if dirty {
+                self.reposition_and_render();
+            }
+        }
+
+        fn save_lyric_sync_pref(&mut self) {
+            if self.vm.media.title.trim().is_empty() {
+                return;
+            }
+            self.lyric_sync_store.set(
+                &self.vm.media.title,
+                &self.vm.media.artist,
+                self.vm.lyric_offset,
+                self.vm.lyric_candidate_idx,
+            );
+            let _ = self.lyric_sync_store.save(&self.core.db.data_dir);
+        }
+
         fn sync_snapshot(&mut self) {
             if let Ok(snap) = self.core.snapshot() {
                 self.vm.snapshot = Some(snap);
@@ -165,7 +514,11 @@ mod host {
             self.vm.notifications = self.core.alarm.get_notifications();
             self.vm.privacy = self.core.privacy.current();
             self.vm.settings = self.core.settings();
+            OSD_SUPPRESS_ACTIVE.store(self.vm.settings.hud_osd, Ordering::Relaxed);
             self.vm.memory = win_sys::memory_metrics();
+            let (bat, ac) = win_sys::battery_status();
+            self.vm.battery_pct = bat;
+            self.vm.ac_plugged = ac;
         }
 
         fn reposition_and_render(&mut self) {
@@ -330,21 +683,38 @@ mod host {
         fn perform_action(&mut self, action: IslandAction) {
             match action {
                 IslandAction::SelectTab(tab) => {
+                    self.vm.ultra_mini = false;
+                    self.vm.expanded = true;
                     self.vm.active_tab = tab;
                     self.vm.scroll_y = 0.0;
+                    self.vm.confirm_power = None;
                     if tab == IslandTab::Notifications {
                         self.core.alarm.mark_all_notifications_read();
+                    } else if tab == IslandTab::Controls {
+                        self.vm.sys_stats = win_sys::sample_system_stats(&mut self.cpu_sampler);
+                        let (bat, ac) = win_sys::battery_status();
+                        self.vm.battery_pct = bat;
+                        self.vm.ac_plugged = ac;
+                        if self.vm.control_subtab == ControlSubTab::Audio {
+                            self.spawn_audio_refresh();
+                        }
+                    } else if tab == IslandTab::Music {
+                        self.trigger_media_poll();
                     }
                 }
                 IslandAction::Expand => {
                     self.vm.ultra_mini = false;
                     self.vm.expanded = true;
                     self.vm.memory = win_sys::memory_metrics();
+                    if self.vm.active_tab == IslandTab::Controls {
+                        self.vm.sys_stats = win_sys::sample_system_stats(&mut self.cpu_sampler);
+                    }
                 }
                 IslandAction::Collapse => {
                     self.vm.expanded = false;
                     self.vm.hovered = false;
                     self.vm.scroll_y = 0.0;
+                    self.vm.confirm_power = None;
                 }
                 IslandAction::OpenConsole(tab) => {
                     self.vm.expanded = false;
@@ -427,6 +797,133 @@ mod host {
                     let _ = self.core.update_settings(|s| s.auto_start = !s.auto_start);
                     self.vm.settings = self.core.settings();
                 }
+                IslandAction::ToggleAutoLyrics => {
+                    let _ = self.core.update_settings(|s| s.auto_lyrics = !s.auto_lyrics);
+                    self.vm.settings = self.core.settings();
+                    if self.vm.settings.auto_lyrics && self.vm.lyric_lines.is_empty() && !self.current_track_key.is_empty() {
+                        self.spawn_lyrics_fetch();
+                    }
+                }
+                IslandAction::ToggleLyricsTranslate => {
+                    let _ = self.core.update_settings(|s| s.lyrics_translate = !s.lyrics_translate);
+                    self.vm.settings = self.core.settings();
+                    if self.vm.settings.lyrics_translate && !self.vm.lyric_lines.is_empty() {
+                        self.spawn_lyric_translation();
+                    }
+                }
+                IslandAction::ToggleLyricsLang => {
+                    let _ = self.core.update_settings(|s| {
+                        s.lyrics_lang = if s.lyrics_lang == "en" { "id" } else { "en" }.into();
+                    });
+                    self.vm.settings = self.core.settings();
+                    if self.vm.settings.lyrics_translate && !self.vm.lyric_lines.is_empty() {
+                        self.vm.lyric_translations = vec![String::new(); self.vm.lyric_lines.len()];
+                        self.spawn_lyric_translation();
+                    }
+                }
+                IslandAction::ToggleHudOsd => {
+                    let _ = self.core.update_settings(|s| s.hud_osd = !s.hud_osd);
+                    self.vm.settings = self.core.settings();
+                    OSD_SUPPRESS_ACTIVE.store(self.vm.settings.hud_osd, Ordering::Relaxed);
+                }
+                IslandAction::ToggleDownloadsPill => {
+                    let _ = self.core.update_settings(|s| s.show_downloads_pill = !s.show_downloads_pill);
+                    self.vm.settings = self.core.settings();
+                }
+                IslandAction::MediaPrev => {
+                    win_media::media_prev();
+                }
+                IslandAction::MediaPlayPause => {
+                    win_media::media_play_pause();
+                }
+                IslandAction::MediaNext => {
+                    win_media::media_next();
+                }
+                IslandAction::LyricsOffsetDelta(delta) => {
+                    self.vm.lyric_offset = ((self.vm.lyric_offset + delta) * 10.0).round() / 10.0;
+                    self.vm.lyric_offset = self.vm.lyric_offset.clamp(-10.0, 10.0);
+                    self.vm.recompute_active_lyric();
+                    self.save_lyric_sync_pref();
+                }
+                IslandAction::LyricsNextCandidate => {
+                    if !self.lyric_candidates.is_empty() {
+                        self.vm.lyric_candidate_idx =
+                            (self.vm.lyric_candidate_idx + 1) % self.lyric_candidates.len();
+                        self.apply_selected_lyric_candidate(true);
+                        self.save_lyric_sync_pref();
+                    }
+                }
+                IslandAction::SelectControlSubTab(st) => {
+                    self.vm.control_subtab = st;
+                    self.vm.confirm_power = None;
+                    if st == ControlSubTab::Audio {
+                        self.spawn_audio_refresh();
+                    } else if st == ControlSubTab::System {
+                        self.vm.sys_stats = win_sys::sample_system_stats(&mut self.cpu_sampler);
+                    }
+                }
+                IslandAction::CyclePingHost => {
+                    self.vm.ping_host_idx = (self.vm.ping_host_idx + 1) % PING_HOSTS.len();
+                    self.vm.ping_ms = None;
+                    self.spawn_ping();
+                }
+                IslandAction::RunPingNow => {
+                    self.spawn_ping();
+                }
+                IslandAction::SelectAudioOutput(id) => {
+                    if win_audio::set_default_audio_output(&id) {
+                        self.spawn_audio_refresh();
+                    }
+                }
+                IslandAction::RefreshAudioOutputs => {
+                    self.spawn_audio_refresh();
+                }
+                IslandAction::VolumeStep(delta) => {
+                    if let Some((lvl, muted)) = win_audio::step_master_volume(delta) {
+                        let pct = (lvl * 100.0).round() as u8;
+                        self.vm.master_vol_pct = Some(pct);
+                        self.vm.master_muted = muted;
+                    }
+                }
+                IslandAction::ToggleMasterMute => {
+                    if let Some((lvl, muted)) = win_audio::toggle_master_mute() {
+                        let pct = (lvl * 100.0).round() as u8;
+                        self.vm.master_vol_pct = Some(pct);
+                        self.vm.master_muted = muted;
+                    }
+                }
+                IslandAction::OpenDownloadsFolder => {
+                    if let Some(dir) = win_sys::downloads_dir() {
+                        let _ = win_sys::shell_open(&dir.to_string_lossy());
+                    }
+                }
+                IslandAction::PowerLock => {
+                    self.vm.expanded = false;
+                    win_sys::lock_workstation();
+                }
+                IslandAction::PowerSleep => {
+                    self.vm.expanded = false;
+                    win_sys::sleep_system();
+                }
+                IslandAction::PowerRestart => {
+                    if self.vm.confirm_power == Some("restart") {
+                        self.vm.confirm_power = None;
+                        win_sys::restart_system();
+                    } else {
+                        self.vm.confirm_power = Some("restart");
+                    }
+                }
+                IslandAction::PowerShutdown => {
+                    if self.vm.confirm_power == Some("shutdown") {
+                        self.vm.confirm_power = None;
+                        win_sys::shutdown_system();
+                    } else {
+                        self.vm.confirm_power = Some("shutdown");
+                    }
+                }
+                IslandAction::CancelPowerConfirm => {
+                    self.vm.confirm_power = None;
+                }
                 IslandAction::SyncNow => {
                     self.core.sync_all_peers_async(|_| {});
                 }
@@ -447,6 +944,19 @@ mod host {
                     }
                     AppEvent::SettingsChanged => {
                         self.vm.settings = self.core.settings();
+                        OSD_SUPPRESS_ACTIVE.store(self.vm.settings.hud_osd, Ordering::Relaxed);
+                    }
+                    AppEvent::VolumeKeyPressed(_) => {
+                        if self.vm.settings.hud_osd {
+                            unsafe {
+                                let _ = SetTimer(self.hwnd, TIMER_HUD_CHECK, 45, None);
+                            }
+                        }
+                    }
+                    AppEvent::Hud(kind) => {
+                        if self.vm.settings.hud_osd {
+                            self.vm.push_hud(kind);
+                        }
                     }
                     AppEvent::MediaPrivacyChanged(p) => {
                         self.vm.privacy = p;
@@ -563,6 +1073,44 @@ mod host {
                 host.drain_events();
                 return 0;
             }
+            WM_APP_MEDIA_WAKE => {
+                host.trigger_media_poll();
+                return 0;
+            }
+            WM_APP_PHASE2_ASYNC => {
+                host.drain_phase2_async();
+                return 0;
+            }
+            WM_POWERBROADCAST => {
+                if host.vm.settings.hud_osd && host.started_at.elapsed().as_millis() > 600 {
+                    if wparam == PBT_APMPOWERSTATUSCHANGE {
+                        let (bat, ac) = win_sys::battery_status();
+                        host.vm.battery_pct = bat;
+                        host.vm.ac_plugged = ac;
+                        if host.last_ac_plugged != Some(ac) {
+                            host.last_ac_plugged = Some(ac);
+                            host.vm.push_hud(HudKind::Charger {
+                                plugged: ac,
+                                battery_pct: bat,
+                            });
+                            host.reposition_and_render();
+                        }
+                    } else if wparam == PBT_POWERSETTINGCHANGE && lparam != 0 {
+                        let pbs = &*(lparam as *const PowerBroadcastSetting);
+                        if guid_eq(&pbs.power_setting, &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS)
+                            && pbs.data_length >= 1
+                        {
+                            let pct = pbs.data[0].min(100);
+                            if host.last_brightness_pct != Some(pct) {
+                                host.last_brightness_pct = Some(pct);
+                                host.vm.push_hud(HudKind::Brightness { pct });
+                                host.reposition_and_render();
+                            }
+                        }
+                    }
+                }
+                return 1;
+            }
             WM_APP_SHOW_ISLAND => {
                 host.show_window();
                 host.reposition_and_render();
@@ -573,7 +1121,49 @@ mod host {
                 return 0;
             }
             WM_TIMER => {
-                if wparam == TIMER_CLOCK_FS {
+                if wparam == TIMER_HUD_CHECK {
+                    KillTimer(hwnd, TIMER_HUD_CHECK);
+                    if let Some((lvl, muted)) = win_audio::get_master_volume() {
+                        let pct = (lvl * 100.0).round() as u8;
+                        host.vm.master_vol_pct = Some(pct);
+                        host.vm.master_muted = muted;
+                        if host.vm.settings.hud_osd {
+                            let _ = win_sys::suppress_legacy_osd_window();
+                            host.vm.push_hud(HudKind::Volume { pct, muted });
+                            host.reposition_and_render();
+                        }
+                    }
+                } else if wparam == TIMER_DOWNLOADS_AUDIO {
+                    let prev_count = host.vm.active_downloads.len();
+                    host.vm.active_downloads =
+                        win_sys::scan_active_downloads(&mut host.prev_download_sizes);
+                    let changed_dl = host.vm.active_downloads.len() != prev_count
+                        || !host.vm.active_downloads.is_empty();
+                    if host.vm.expanded && host.vm.active_tab == IslandTab::Controls {
+                        host.vm.sys_stats = win_sys::sample_system_stats(&mut host.cpu_sampler);
+                    }
+                    // Detect default audio device switch cleanly
+                    if let Some(def) = win_audio::current_default_audio_output() {
+                        if !host.last_default_audio_id.is_empty()
+                            && host.last_default_audio_id != def.id
+                        {
+                            host.last_default_audio_id = def.id.clone();
+                            host.spawn_audio_refresh();
+                            if host.vm.settings.hud_osd {
+                                host.vm.push_hud(HudKind::AudioDevice {
+                                    name: def.name,
+                                    is_bluetooth: def.is_bluetooth,
+                                    battery_pct: def.battery_pct,
+                                });
+                            }
+                        } else if host.last_default_audio_id.is_empty() {
+                            host.last_default_audio_id = def.id;
+                        }
+                    }
+                    if changed_dl || (host.vm.expanded && host.vm.active_tab == IslandTab::Controls) {
+                        host.reposition_and_render();
+                    }
+                } else if wparam == TIMER_CLOCK_FS {
                     let prev_min = host.vm.clock_hhmm.clone();
                     host.vm.refresh_clock();
                     host.update_fullscreen_visibility();
@@ -694,6 +1284,16 @@ mod host {
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER_CLOCK_FS);
                 KillTimer(hwnd, TIMER_HOVER_LEAVE);
+                KillTimer(hwnd, TIMER_HUD_CHECK);
+                KillTimer(hwnd, TIMER_DOWNLOADS_AUDIO);
+                if host.power_notify != 0 {
+                    let _ = UnregisterPowerSettingNotification(host.power_notify);
+                    host.power_notify = 0;
+                }
+                if !host.win_event_hook.is_null() {
+                    let _ = UnhookWinEvent(host.win_event_hook);
+                    host.win_event_hook = ptr::null_mut();
+                }
                 host.remove_tray();
                 PostQuitMessage(0);
                 return 0;
@@ -743,23 +1343,53 @@ mod host {
             }
 
             let rx = core.events.subscribe_island();
+            let (p2_tx, p2_rx) = mpsc::channel();
             core.events.set_island_hwnd(hwnd as isize);
             win32_notch::register_main_hwnd(hwnd as isize);
+            win_media::set_media_wakeup(hwnd as usize, WM_APP_MEDIA_WAKE);
+
+            let power_notify = RegisterPowerSettingNotification(
+                hwnd as HANDLE,
+                &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS,
+                0,
+            );
+            let win_event_hook =
+                SetWinEventHook(0x8002, 0x8002, ptr::null_mut(), Some(osd_win_event_proc), 0, 0, 0);
+            let (_, init_ac) = win_sys::battery_status();
+            let init_audio_id = win_audio::current_default_audio_output()
+                .map(|d| d.id)
+                .unwrap_or_default();
+            let lyric_sync_store = LyricSyncStore::load(&core.db.data_dir);
 
             let mut host = Box::new(IslandHost {
                 core: core.clone(),
                 rx,
+                p2_tx,
+                p2_rx,
                 hwnd,
                 vm: IslandViewModel::new(core.settings()),
                 renderer: IslandRenderer::new(),
                 dib: None,
-                hits: Vec::with_capacity(32),
+                hits: Vec::with_capacity(48),
                 dpi: 1.0,
                 last_mode: CanvasMode::Compact,
                 last_frame: Instant::now(),
+                started_at: Instant::now(),
                 tray_added: false,
                 hidden_by_fs: false,
                 tracking_mouse: false,
+                media_clock: MediaClock::default(),
+                media_poll_inflight: false,
+                current_track_key: String::new(),
+                lyric_candidates: Vec::new(),
+                lyric_sync_store,
+                cpu_sampler: CpuSampler::default(),
+                prev_download_sizes: HashMap::new(),
+                last_default_audio_id: init_audio_id,
+                last_ac_plugged: Some(init_ac),
+                last_brightness_pct: None,
+                power_notify,
+                win_event_hook,
             });
             host.sync_snapshot();
             host.add_tray();
@@ -767,6 +1397,9 @@ mod host {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *host) as *mut IslandHost as isize);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(hwnd, TIMER_CLOCK_FS, 1000, None);
+            SetTimer(hwnd, TIMER_DOWNLOADS_AUDIO, 1500, None);
+            host.trigger_media_poll();
+            host.spawn_audio_refresh();
             win_sys::trim_working_set();
 
             if open_console_on_start {
@@ -775,7 +1408,7 @@ mod host {
 
             let mut msg: MSG = std::mem::zeroed();
             loop {
-                if host.vm.is_animating() {
+                if !host.hidden_by_fs && host.vm.is_animating() {
                     while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                         if msg.message == 0x0012 {
                             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -787,6 +1420,12 @@ mod host {
                     let now = Instant::now();
                     let dt = now.duration_since(host.last_frame).as_secs_f32();
                     host.last_frame = now;
+                    if host.vm.media.playing {
+                        host.vm.media_pos = host
+                            .media_clock
+                            .position(now, host.vm.media.duration);
+                        host.vm.recompute_active_lyric();
+                    }
                     host.vm.step_animation(dt);
                     host.reposition_and_render();
                     let _ = DwmFlush();
@@ -1122,6 +1761,7 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
         monitor_mode: "primary".into(),
         fullscreen_auto_hide: true,
         auto_start: false,
+        ..Default::default()
     });
     vm.snapshot = Some(snap.clone());
     vm.clock_hhmm = hhmm_now();
@@ -1206,6 +1846,132 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
         vm.active_tab = tab;
         save(&mut renderer, &vm, &mut hits, file)?;
     }
+
+    // Phase 2 preview fixtures (deterministic offline album cover, lyrics, HUD, controls)
+    let mut cover_px = vec![0u8; 64 * 64 * 4];
+    for yy in 0..64u32 {
+        for xx in 0..64u32 {
+            let idx = ((yy * 64 + xx) * 4) as usize;
+            let r = (30 + xx * 3).min(255) as u8;
+            let g = (95 + yy * 2).min(255) as u8;
+            let b = (180 + (63 - xx)).min(255) as u8;
+            cover_px[idx] = r;
+            cover_px[idx + 1] = g;
+            cover_px[idx + 2] = b;
+            cover_px[idx + 3] = 255;
+        }
+    }
+    vm.album_cover = Some(DecodedCover {
+        sig: 42,
+        width: 64,
+        height: 64,
+        premul_rgba: cover_px,
+    });
+    vm.media = MediaSnapshot {
+        available: true,
+        title: "Nights".into(),
+        artist: "Frank Ocean".into(),
+        album: "Blonde".into(),
+        app: "Spotify.exe".into(),
+        position: 94.0,
+        duration: 307.0,
+        playing: true,
+        playback_rate: 1.0,
+        has_timeline: true,
+        ..Default::default()
+    };
+    vm.media_pos = 94.0;
+    vm.lyric_lines = lyrics::parse_lrc(
+        "[01:28.00]Round your city, round the clock\n[01:32.00]Everybody needs you\n[01:36.00]No, you can't make everybody equal\n[01:41.00]Although you got beaucoup family\n",
+    );
+    vm.lyric_translations = vec![
+        "Mengelilingi kotamu, sepanjang waktu".into(),
+        "Semua orang membutuhkanmu".into(),
+        "Tidak, kau tak bisa menyamakan semua orang".into(),
+        "Meski kau punya banyak keluarga".into(),
+    ];
+    vm.settings.auto_lyrics = true;
+    vm.settings.lyrics_translate = true;
+    vm.settings.lyrics_lang = "id".into();
+    vm.lyric_source = "LRCLIB".into();
+    vm.lyric_candidates_count = 3;
+    vm.lyric_candidate_idx = 0;
+    vm.recompute_active_lyric();
+    vm.anim_phase = 0.9;
+
+    // 15: Live synced lyrics strip with translation
+    vm.expanded = false;
+    vm.hovered = false;
+    vm.active_hud = None;
+    let (w, h, r) = vm.target_geometry();
+    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    save(&mut renderer, &vm, &mut hits, "15-island-media-lyrics.png")?;
+
+    // 16: Volume HUD
+    vm.push_hud(HudKind::Volume { pct: 68, muted: false });
+    let (w, h, r) = vm.target_geometry();
+    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    save(&mut renderer, &vm, &mut hits, "16-island-hud-volume.png")?;
+
+    // 17: Audio Device Bluetooth HUD
+    vm.push_hud(HudKind::AudioDevice {
+        name: "Sony WH-1000XM5".into(),
+        is_bluetooth: true,
+        battery_pct: Some(82),
+    });
+    let (w, h, r) = vm.target_geometry();
+    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    save(&mut renderer, &vm, &mut hits, "17-island-hud-audio-bt.png")?;
+
+    // 18: Expanded Music Tab with synced lyrics + translation
+    vm.active_hud = None;
+    vm.expanded = true;
+    vm.active_tab = IslandTab::Music;
+    let (w, h, r) = vm.target_geometry();
+    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    save(&mut renderer, &vm, &mut hits, "18-island-tab-music.png")?;
+
+    // 19: Expanded Controls -> System sub-tab
+    vm.active_tab = IslandTab::Controls;
+    vm.control_subtab = ControlSubTab::System;
+    vm.sys_stats = win_sys::SystemStats {
+        cpu_pct: 24,
+        ram_pct: 58,
+        ram_used_gb: 9.3,
+        ram_total_gb: 16.0,
+    };
+    vm.battery_pct = Some(86);
+    vm.ac_plugged = true;
+    vm.ping_ms = Some(Ok(18));
+    vm.master_vol_pct = Some(68);
+    save(&mut renderer, &vm, &mut hits, "19-island-tab-controls-system.png")?;
+
+    // 20: Expanded Controls -> Audio sub-tab
+    vm.control_subtab = ControlSubTab::Audio;
+    vm.audio_devices = vec![
+        AudioOutputDevice {
+            id: "dev-1".into(),
+            name: "Sony WH-1000XM5".into(),
+            is_default: true,
+            is_bluetooth: true,
+            battery_pct: Some(82),
+        },
+        AudioOutputDevice {
+            id: "dev-2".into(),
+            name: "Realtek(R) Audio Speakers".into(),
+            is_default: false,
+            is_bluetooth: false,
+            battery_pct: None,
+        },
+        AudioOutputDevice {
+            id: "dev-3".into(),
+            name: "LG UltraGear HDMI Audio".into(),
+            is_default: false,
+            is_bluetooth: false,
+            battery_pct: None,
+        },
+    ];
+    save(&mut renderer, &vm, &mut hits, "20-island-tab-controls-audio.png")?;
 
     console_ui::render_console_previews(out_dir, &snap)?;
     Ok(())

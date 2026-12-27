@@ -10,6 +10,7 @@ mod finance;
 mod gfx;
 mod island_ui;
 mod island_win;
+mod lyrics;
 mod media_privacy;
 mod models;
 mod schedule_import;
@@ -17,6 +18,8 @@ mod streak;
 mod sync;
 mod tests;
 mod win32_notch;
+mod win_audio;
+mod win_media;
 mod win_notifications;
 mod win_sys;
 

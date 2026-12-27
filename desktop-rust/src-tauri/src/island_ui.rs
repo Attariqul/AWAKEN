@@ -1,20 +1,24 @@
 use crate::app_core::IslandSettings;
-use crate::events::ConsoleTab;
+use crate::events::{ConsoleTab, HudKind};
 use crate::gfx::{
     copy_premul_rgba_to_bgra, date_label_id, format_compact_rupiah, format_usd, hhmm_now,
     hhmmss_now, provider_color, provider_short_label, today_weekday_1_7, weekday_short_id, Canvas,
     FontBook, FontFace, IconKind, Rgba, ThemePalette,
 };
+use crate::lyrics::{active_lyric_index, LyricLine};
 use crate::models::{
     AiAccountWithLatest, Alarm, AppSnapshot, IslandNotificationItem, MediaPrivacyStatus,
     NotchToastPayload, ScheduleItem,
 };
-use crate::win_sys::MemoryMetrics;
+use crate::win_audio::AudioOutputDevice;
+use crate::win_media::{format_track_time, DecodedCover, MediaSnapshot};
+use crate::win_sys::{format_bytes, ActiveDownload, MemoryMetrics, SystemStats};
 use tiny_skia::Pixmap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanvasMode {
     Compact,
+    LyricsStrip,
     Toast,
     Full,
 }
@@ -22,24 +26,30 @@ pub enum CanvasMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandTab {
     Overview = 0,
-    Notifications = 1,
-    Upcoming = 2,
-    QuickSettings = 3,
+    Music = 1,
+    Notifications = 2,
+    Upcoming = 3,
+    Controls = 4,
+    QuickSettings = 5,
 }
 
 impl IslandTab {
-    pub const ALL: [IslandTab; 4] = [
+    pub const ALL: [IslandTab; 6] = [
         IslandTab::Overview,
+        IslandTab::Music,
         IslandTab::Notifications,
         IslandTab::Upcoming,
+        IslandTab::Controls,
         IslandTab::QuickSettings,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             IslandTab::Overview => "Ikhtisar",
+            IslandTab::Music => "Musik",
             IslandTab::Notifications => "Notifikasi",
             IslandTab::Upcoming => "Mendatang",
+            IslandTab::Controls => "Kontrol",
             IslandTab::QuickSettings => "Cepat",
         }
     }
@@ -51,7 +61,16 @@ impl IslandTab {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlSubTab {
+    System,
+    Audio,
+    Downloads,
+}
+
+pub const PING_HOSTS: [&str; 3] = ["1.1.1.1", "8.8.8.8", "github.com"];
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum IslandAction {
     SelectTab(IslandTab),
     Expand,
@@ -73,6 +92,29 @@ pub enum IslandAction {
     ToggleTheme,
     ToggleFullscreenHide,
     ToggleAutostart,
+    ToggleAutoLyrics,
+    ToggleLyricsTranslate,
+    ToggleLyricsLang,
+    ToggleHudOsd,
+    ToggleDownloadsPill,
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
+    LyricsOffsetDelta(f64),
+    LyricsNextCandidate,
+    SelectControlSubTab(ControlSubTab),
+    CyclePingHost,
+    RunPingNow,
+    SelectAudioOutput(String),
+    RefreshAudioOutputs,
+    VolumeStep(f32),
+    ToggleMasterMute,
+    OpenDownloadsFolder,
+    PowerLock,
+    PowerSleep,
+    PowerRestart,
+    PowerShutdown,
+    CancelPowerConfirm,
     SyncNow,
     Quit,
 }
@@ -111,6 +153,33 @@ pub struct IslandViewModel {
     pub cur_h: f32,
     pub cur_r: f32,
     pub anim_phase: f32,
+    // Phase 2: Media SMTC + Lyrics + Translation
+    pub media: MediaSnapshot,
+    pub media_pos: f64,
+    pub album_cover: Option<DecodedCover>,
+    pub lyric_lines: Vec<LyricLine>,
+    pub lyric_translations: Vec<String>,
+    pub lyric_active_idx: Option<usize>,
+    pub lyric_candidates_count: usize,
+    pub lyric_candidate_idx: usize,
+    pub lyric_source: String,
+    pub lyric_offset: f64,
+    pub lyric_loading: bool,
+    // Phase 2: HUD & Controls
+    pub active_hud: Option<HudKind>,
+    pub hud_progress: f32,
+    pub control_subtab: ControlSubTab,
+    pub sys_stats: SystemStats,
+    pub battery_pct: Option<u8>,
+    pub ac_plugged: bool,
+    pub ping_host_idx: usize,
+    pub ping_ms: Option<Result<u32, String>>,
+    pub ping_busy: bool,
+    pub audio_devices: Vec<AudioOutputDevice>,
+    pub master_vol_pct: Option<u8>,
+    pub master_muted: bool,
+    pub active_downloads: Vec<ActiveDownload>,
+    pub confirm_power: Option<&'static str>,
 }
 
 impl Default for IslandViewModel {
@@ -145,6 +214,31 @@ impl IslandViewModel {
             cur_h: 36.0,
             cur_r: 18.0,
             anim_phase: 0.0,
+            media: MediaSnapshot::default(),
+            media_pos: 0.0,
+            album_cover: None,
+            lyric_lines: Vec::new(),
+            lyric_translations: Vec::new(),
+            lyric_active_idx: None,
+            lyric_candidates_count: 0,
+            lyric_candidate_idx: 0,
+            lyric_source: String::new(),
+            lyric_offset: 0.0,
+            lyric_loading: false,
+            active_hud: None,
+            hud_progress: 0.0,
+            control_subtab: ControlSubTab::System,
+            sys_stats: SystemStats::default(),
+            battery_pct: None,
+            ac_plugged: false,
+            ping_host_idx: 0,
+            ping_ms: None,
+            ping_busy: false,
+            audio_devices: Vec::new(),
+            master_vol_pct: None,
+            master_muted: false,
+            active_downloads: Vec::new(),
+            confirm_power: None,
         };
         let (w, h, r) = vm.target_geometry();
         vm.cur_w = w;
@@ -205,17 +299,69 @@ impl IslandViewModel {
             .min_by(|a, b| a.start_time.cmp(&b.start_time))
     }
 
+    pub fn active_lyric_pair(&self) -> Option<(&str, Option<&str>)> {
+        let idx = self.lyric_active_idx?;
+        let line = self.lyric_lines.get(idx)?;
+        let text = line.text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let tr = if self.settings.lyrics_translate {
+            self.lyric_translations
+                .get(idx)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        Some((text, tr))
+    }
+
+    pub fn recompute_active_lyric(&mut self) {
+        self.lyric_active_idx =
+            active_lyric_index(&self.lyric_lines, self.media_pos + self.lyric_offset);
+    }
+
+    pub fn push_hud(&mut self, hud: HudKind) {
+        self.active_hud = Some(hud);
+        self.hud_progress = 1.0;
+    }
+
+    pub fn shows_lyrics_strip(&self) -> bool {
+        !self.expanded
+            && self.active_alarm.is_none()
+            && self.active_toast().is_none()
+            && self.active_hud.is_none()
+            && !self.hovered
+            && !self.ultra_mini
+            && self.media.playing
+            && self.settings.auto_lyrics
+            && self.active_lyric_pair().is_some()
+    }
+
     pub fn target_geometry(&self) -> (f32, f32, f32) {
         if self.active_alarm.is_some() {
             (414.0, 128.0, 26.0)
         } else if self.expanded {
-            (544.0, 346.0, 26.0)
+            (560.0, 366.0, 26.0)
         } else if self.active_toast().is_some() {
             (396.0, 118.0, 24.0)
+        } else if self.active_hud.is_some() {
+            (336.0, 48.0, 22.0)
         } else if self.hovered {
-            (360.0, 76.0, 22.0)
+            (368.0, 82.0, 22.0)
         } else if self.ultra_mini {
             (78.0, 9.0, 4.5)
+        } else if let Some((_, tr)) = self.shows_lyrics_strip().then(|| self.active_lyric_pair()).flatten() {
+            if tr.is_some() {
+                (464.0, 56.0, 22.0)
+            } else {
+                (464.0, 40.0, 20.0)
+            }
+        } else if self.media.playing {
+            (316.0, 36.0, 18.0)
+        } else if self.settings.show_downloads_pill && !self.active_downloads.is_empty() {
+            (306.0, 36.0, 18.0)
         } else {
             (284.0, 36.0, 18.0)
         }
@@ -227,9 +373,15 @@ impl IslandViewModel {
         } else if self.active_alarm.is_some()
             || self.active_toast().is_some()
             || self.hovered
-            || self.cur_h > 50.0
+            || self.cur_h > 64.0
         {
             CanvasMode::Toast
+        } else if self.shows_lyrics_strip()
+            || self.active_hud.is_some()
+            || self.cur_w > 330.0
+            || self.cur_h > 39.0
+        {
+            CanvasMode::LyricsStrip
         } else {
             CanvasMode::Compact
         }
@@ -238,8 +390,9 @@ impl IslandViewModel {
     pub fn canvas_logical_size(mode: CanvasMode) -> (f32, f32) {
         match mode {
             CanvasMode::Compact => (440.0, 56.0),
+            CanvasMode::LyricsStrip => (520.0, 76.0),
             CanvasMode::Toast => (480.0, 152.0),
-            CanvasMode::Full => (600.0, 380.0),
+            CanvasMode::Full => (616.0, 400.0),
         }
     }
 
@@ -249,6 +402,8 @@ impl IslandViewModel {
             || (self.cur_h - th).abs() > 0.35
             || (self.cur_r - tr).abs() > 0.35
             || self.active_alarm.is_some()
+            || self.active_hud.is_some()
+            || (self.media.playing && !self.ultra_mini)
             || (!self.toast_paused && self.active_toast().is_some())
     }
 
@@ -269,6 +424,13 @@ impl IslandViewModel {
             self.cur_r = tr;
         }
         self.anim_phase = (self.anim_phase + dt * 5.0) % (std::f32::consts::TAU * 10.0);
+        if self.active_hud.is_some() && self.active_alarm.is_none() && !self.expanded {
+            self.hud_progress -= dt / 2.5;
+            if self.hud_progress <= 0.0 {
+                self.active_hud = None;
+                self.hud_progress = 0.0;
+            }
+        }
         if self.active_alarm.is_none()
             && !self.expanded
             && !self.toast_paused
@@ -425,10 +587,22 @@ impl IslandRenderer {
             self.draw_expanded(&mut c, vm, &pal, x, y, w, h, hits);
         } else if vm.active_toast().is_some() && w >= 280.0 && h >= 86.0 {
             self.draw_toast(&mut c, vm, &pal, x, y, w, h, hits);
+        } else if vm.active_hud.is_some() && w >= 220.0 && h >= 34.0 {
+            self.draw_hud(&mut c, vm, x, y, w, h);
         } else if vm.hovered && w >= 280.0 && h >= 58.0 {
             self.draw_peek(&mut c, vm, &pal, x, y, w, h, hits);
         } else if h <= 16.0 || vm.ultra_mini {
             self.draw_ultra_mini(&mut c, vm, x, y, w, h);
+        } else if vm.shows_lyrics_strip() && w >= 300.0 && h >= 32.0 {
+            self.draw_lyrics_strip(&mut c, vm, x, y, w, h, hits);
+        } else if vm.media.playing && w >= 220.0 && h >= 26.0 {
+            self.draw_now_playing_compact(&mut c, vm, x, y, w, h, hits);
+        } else if vm.settings.show_downloads_pill
+            && !vm.active_downloads.is_empty()
+            && w >= 220.0
+            && h >= 26.0
+        {
+            self.draw_download_compact(&mut c, vm, x, y, w, h, hits);
         } else if w >= 180.0 && h >= 26.0 {
             self.draw_compact(&mut c, vm, &pal, x, y, w, h, hits);
         }
@@ -626,6 +800,332 @@ impl IslandRenderer {
         });
     }
 
+    fn draw_eq_bars(&self, c: &mut Canvas<'_>, x: f32, cy: f32, phase: f32, color: Rgba, playing: bool) {
+        for i in 0..3 {
+            let amp = if playing {
+                0.35 + 0.65 * ((phase * 1.15 + i as f32 * 1.7).sin() * 0.5 + 0.5)
+            } else {
+                0.28
+            };
+            let bh = (4.0 + amp * 9.0).clamp(3.0, 13.0);
+            c.fill_rrect(x + i as f32 * 4.2, cy - bh * 0.5, 2.6, bh, 1.3, color);
+        }
+    }
+
+    fn draw_cover_or_music(
+        &self,
+        c: &mut Canvas<'_>,
+        vm: &IslandViewModel,
+        x: f32,
+        y: f32,
+        size: f32,
+        r: f32,
+    ) {
+        if let Some(ref cover) = vm.album_cover {
+            c.draw_rounded_premul_rgba(
+                &cover.premul_rgba,
+                cover.width,
+                cover.height,
+                x,
+                y,
+                size,
+                size,
+                r,
+            );
+            c.stroke_rrect(x, y, size, size, r, 0.8, Rgba::hex(0xFFFFFF, 35));
+        } else {
+            c.fill_rrect(x, y, size, size, r, Rgba::hex(0x1E293B, 240));
+            c.draw_icon(
+                IconKind::Music,
+                x + size * 0.5,
+                y + size * 0.5,
+                size * 0.5,
+                Rgba::hex(0x34D399, 255),
+            );
+        }
+    }
+
+    fn draw_hud(
+        &mut self,
+        c: &mut Canvas<'_>,
+        vm: &IslandViewModel,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) {
+        let Some(ref hud) = vm.active_hud else {
+            return;
+        };
+        let cy = y + h * 0.5;
+        match hud {
+            HudKind::Volume { pct, muted } => {
+                let col = if *muted || *pct == 0 {
+                    Rgba::hex(0xF87171, 255)
+                } else {
+                    Rgba::hex(0x38BDF8, 255)
+                };
+                c.draw_icon(
+                    if *muted || *pct == 0 {
+                        IconKind::VolumeMute
+                    } else {
+                        IconKind::Volume
+                    },
+                    x + 24.0,
+                    cy,
+                    16.0,
+                    col,
+                );
+                let bx = x + 46.0;
+                let bw = (w - 108.0).max(80.0);
+                c.fill_rrect(bx, cy - 3.5, bw, 7.0, 3.5, Rgba::hex(0x1E293B, 255));
+                let fill = if *muted { 0.0 } else { (*pct as f32 / 100.0).clamp(0.0, 1.0) };
+                if fill > 0.01 {
+                    c.fill_rrect(bx, cy - 3.5, (bw * fill).max(6.0), 7.0, 3.5, col);
+                }
+                let lbl = if *muted {
+                    "Mute".to_string()
+                } else {
+                    format!("{pct}%")
+                };
+                c.draw_text_centered(&mut self.fonts, &lbl, x + w - 34.0, cy + 4.0, FontFace::GeistSemi, 12.0, Rgba::hex(0xF8FAFC, 255));
+            }
+            HudKind::Brightness { pct } => {
+                let col = Rgba::hex(0xFBBF24, 255);
+                c.draw_icon(IconKind::Brightness, x + 24.0, cy, 16.0, col);
+                let bx = x + 46.0;
+                let bw = (w - 108.0).max(80.0);
+                c.fill_rrect(bx, cy - 3.5, bw, 7.0, 3.5, Rgba::hex(0x1E293B, 255));
+                let fill = (*pct as f32 / 100.0).clamp(0.0, 1.0);
+                if fill > 0.01 {
+                    c.fill_rrect(bx, cy - 3.5, (bw * fill).max(6.0), 7.0, 3.5, col);
+                }
+                c.draw_text_centered(&mut self.fonts, &format!("{pct}%"), x + w - 34.0, cy + 4.0, FontFace::GeistSemi, 12.0, Rgba::hex(0xF8FAFC, 255));
+            }
+            HudKind::Charger { plugged, battery_pct } => {
+                let col = if *plugged {
+                    Rgba::hex(0x34D399, 255)
+                } else {
+                    Rgba::hex(0xF59E0B, 255)
+                };
+                c.draw_icon(
+                    if *plugged { IconKind::Bolt } else { IconKind::Battery },
+                    x + 24.0,
+                    cy,
+                    16.0,
+                    col,
+                );
+                let title = if *plugged {
+                    "Mengisi Daya"
+                } else {
+                    "Mode Baterai"
+                };
+                c.draw_text(&mut self.fonts, title, x + 46.0, cy + 4.0, FontFace::InterSemi, 12.0, Rgba::hex(0xF8FAFC, 255));
+                if let Some(p) = battery_pct {
+                    c.draw_text_centered(&mut self.fonts, &format!("{p}%"), x + w - 36.0, cy + 4.0, FontFace::GeistSemi, 12.0, col);
+                }
+            }
+            HudKind::AudioDevice { name, is_bluetooth, battery_pct } => {
+                let col = if *is_bluetooth {
+                    Rgba::hex(0x60A5FA, 255)
+                } else {
+                    Rgba::hex(0x34D399, 255)
+                };
+                c.fill_circle(x + 25.0, cy, 12.0, col.with_alpha(45));
+                c.draw_icon(
+                    if *is_bluetooth { IconKind::Bluetooth } else { IconKind::Speaker },
+                    x + 25.0,
+                    cy,
+                    14.0,
+                    col,
+                );
+                c.draw_text_ellipsized(&mut self.fonts, name, x + 46.0, cy + 0.5, FontFace::InterSemi, 11.5, w - 108.0, Rgba::hex(0xF8FAFC, 255));
+                let sub = if *is_bluetooth {
+                    "Bluetooth Terhubung"
+                } else {
+                    "Output Audio Aktif"
+                };
+                c.draw_text(&mut self.fonts, sub, x + 46.0, cy + 13.5, FontFace::InterReg, 9.5, Rgba::hex(0x94A3B8, 255));
+                if let Some(p) = battery_pct {
+                    c.fill_rrect(x + w - 54.0, cy - 9.0, 40.0, 18.0, 9.0, Rgba::hex(0x1E293B, 255));
+                    c.draw_text_centered(&mut self.fonts, &format!("{p}%"), x + w - 34.0, cy + 3.5, FontFace::GeistSemi, 10.0, col);
+                }
+            }
+            HudKind::Download { name, bytes, count } => {
+                let col = Rgba::hex(0x38BDF8, 255);
+                c.draw_icon(IconKind::Download, x + 24.0, cy, 15.0, col);
+                let label = if *count > 1 {
+                    format!("{name} (+{})", count - 1)
+                } else {
+                    name.clone()
+                };
+                c.draw_text_ellipsized(&mut self.fonts, &label, x + 44.0, cy + 4.0, FontFace::InterSemi, 11.5, w - 122.0, Rgba::hex(0xF8FAFC, 255));
+                c.draw_text_centered(&mut self.fonts, &format_bytes(*bytes), x + w - 42.0, cy + 4.0, FontFace::GeistSemi, 10.5, col);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_lyrics_strip(
+        &mut self,
+        c: &mut Canvas<'_>,
+        vm: &IslandViewModel,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        hits: &mut Vec<HitRect>,
+    ) {
+        let cy = y + h * 0.5;
+        let cover_sz = 26.0f32.min(h - 12.0);
+        self.draw_cover_or_music(c, vm, x + 12.0, cy - cover_sz * 0.5, cover_sz, 7.0);
+
+        let text_x = x + 12.0 + cover_sz + 10.0;
+        let text_w = (w - (text_x - x) - 34.0).max(80.0);
+        if let Some((line, tr)) = vm.active_lyric_pair() {
+            if let Some(tr_text) = tr {
+                c.draw_text_ellipsized(
+                    &mut self.fonts,
+                    line,
+                    text_x,
+                    cy - 3.0,
+                    FontFace::InterSemi,
+                    11.5,
+                    text_w,
+                    Rgba::hex(0xF8FAFC, 255),
+                );
+                c.draw_text_ellipsized(
+                    &mut self.fonts,
+                    tr_text,
+                    text_x,
+                    cy + 12.5,
+                    FontFace::InterMed,
+                    10.0,
+                    text_w,
+                    Rgba::hex(0x94A3B8, 255),
+                );
+            } else {
+                c.draw_text_ellipsized(
+                    &mut self.fonts,
+                    line,
+                    text_x,
+                    cy + 4.0,
+                    FontFace::InterSemi,
+                    11.8,
+                    text_w,
+                    Rgba::hex(0xF8FAFC, 255),
+                );
+            }
+        }
+        self.draw_eq_bars(c, x + w - 25.0, cy, vm.anim_phase, Rgba::hex(0x34D399, 255), vm.media.playing);
+        hits.push(HitRect {
+            x,
+            y,
+            w,
+            h,
+            action: IslandAction::SelectTab(IslandTab::Music),
+        });
+        hits.push(HitRect {
+            x,
+            y,
+            w,
+            h,
+            action: IslandAction::Expand,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_now_playing_compact(
+        &mut self,
+        c: &mut Canvas<'_>,
+        vm: &IslandViewModel,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        hits: &mut Vec<HitRect>,
+    ) {
+        let cy = y + h * 0.5;
+        self.draw_cover_or_music(c, vm, x + 10.0, cy - 11.0, 22.0, 6.0);
+        let label = if vm.media.title.is_empty() {
+            "Media Diputar".to_string()
+        } else if vm.media.artist.is_empty() {
+            vm.media.title.clone()
+        } else {
+            format!("{} · {}", vm.media.title, vm.media.artist)
+        };
+        c.draw_text_ellipsized(
+            &mut self.fonts,
+            &label,
+            x + 40.0,
+            cy + 4.0,
+            FontFace::InterSemi,
+            11.0,
+            (w - 116.0).max(80.0),
+            Rgba::hex(0xF8FAFC, 255),
+        );
+        self.draw_eq_bars(c, x + w - 66.0, cy, vm.anim_phase, Rgba::hex(0x34D399, 255), true);
+        c.draw_text(
+            &mut self.fonts,
+            &vm.clock_hhmm,
+            x + w - 46.0,
+            cy + 4.0,
+            FontFace::GeistSemi,
+            11.0,
+            Rgba::hex(0xCBD5E1, 255),
+        );
+        hits.push(HitRect {
+            x,
+            y,
+            w,
+            h,
+            action: IslandAction::Expand,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_download_compact(
+        &mut self,
+        c: &mut Canvas<'_>,
+        vm: &IslandViewModel,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        hits: &mut Vec<HitRect>,
+    ) {
+        let cy = y + h * 0.5;
+        if let Some(dl) = vm.active_downloads.first() {
+            c.draw_icon(IconKind::Download, x + 19.0, cy, 13.5, Rgba::hex(0x38BDF8, 255));
+            c.draw_text_ellipsized(
+                &mut self.fonts,
+                &dl.name,
+                x + 34.0,
+                cy + 4.0,
+                FontFace::InterMed,
+                11.0,
+                (w - 110.0).max(80.0),
+                Rgba::hex(0xF8FAFC, 255),
+            );
+            c.draw_text_centered(
+                &mut self.fonts,
+                &format_bytes(dl.bytes),
+                x + w - 40.0,
+                cy + 4.0,
+                FontFace::GeistSemi,
+                10.5,
+                Rgba::hex(0x38BDF8, 255),
+            );
+        }
+        hits.push(HitRect {
+            x,
+            y,
+            w,
+            h,
+            action: IslandAction::OpenDownloadsFolder,
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_peek(
         &mut self,
@@ -638,6 +1138,68 @@ impl IslandRenderer {
         h: f32,
         hits: &mut Vec<HitRect>,
     ) {
+        if vm.media.available {
+            let cy = y + h * 0.5;
+            self.draw_cover_or_music(c, vm, x + 16.0, cy - 22.0, 44.0, 10.0);
+            let tx = x + 70.0;
+            let max_w = (w - 188.0).max(60.0);
+            c.draw_text_ellipsized(
+                &mut self.fonts,
+                if vm.media.title.is_empty() { "Media" } else { &vm.media.title },
+                tx,
+                y + 30.0,
+                FontFace::InterBold,
+                12.0,
+                max_w,
+                Rgba::hex(0xF8FAFC, 255),
+            );
+            let sub = if vm.media.artist.is_empty() {
+                crate::win_media::clean_app_name(&vm.media.app)
+            } else {
+                vm.media.artist.clone()
+            };
+            c.draw_text_ellipsized(
+                &mut self.fonts,
+                &sub,
+                tx,
+                y + 46.0,
+                FontFace::InterReg,
+                10.5,
+                max_w,
+                Rgba::hex(0x94A3B8, 255),
+            );
+            // Thin progress bar
+            let px = tx;
+            let pw = max_w;
+            let py = y + 58.0;
+            c.fill_rrect(px, py, pw, 3.0, 1.5, Rgba::hex(0x1E293B, 255));
+            if vm.media.duration > 0.5 {
+                let frac = (vm.media_pos / vm.media.duration).clamp(0.0, 1.0) as f32;
+                c.fill_rrect(px, py, (pw * frac).max(3.0), 3.0, 1.5, Rgba::hex(0x34D399, 255));
+            }
+            // Prev / Play-Pause / Next buttons
+            let by = cy - 13.0;
+            let bx_next = x + w - 40.0;
+            let bx_pp = bx_next - 32.0;
+            let bx_prev = bx_pp - 32.0;
+            self.draw_icon_btn(c, vm.hover_pos, bx_prev, by, 26.0, IconKind::SkipPrev, Rgba::hex(0x1E293B, 220), Rgba::hex(0xE2E8F0, 255));
+            hits.push(HitRect { x: bx_prev, y: by, w: 26.0, h: 26.0, action: IslandAction::MediaPrev });
+            self.draw_icon_btn(
+                c,
+                vm.hover_pos,
+                bx_pp,
+                by,
+                26.0,
+                if vm.media.playing { IconKind::Pause } else { IconKind::Play },
+                Rgba::hex(0x2563EB, 240),
+                Rgba::hex(0xFFFFFF, 255),
+            );
+            hits.push(HitRect { x: bx_pp, y: by, w: 26.0, h: 26.0, action: IslandAction::MediaPlayPause });
+            self.draw_icon_btn(c, vm.hover_pos, bx_next, by, 26.0, IconKind::SkipNext, Rgba::hex(0x1E293B, 220), Rgba::hex(0xE2E8F0, 255));
+            hits.push(HitRect { x: bx_next, y: by, w: 26.0, h: 26.0, action: IslandAction::MediaNext });
+            hits.push(HitRect { x, y, w: w - 116.0, h, action: IslandAction::Expand });
+            return;
+        }
         c.draw_text(
             &mut self.fonts,
             &vm.date_label,
@@ -1081,11 +1643,11 @@ impl IslandRenderer {
             let active = tab == vm.active_tab;
             let lbl = tab.label();
             let extra = if tab == IslandTab::Notifications && unread > 0 {
-                16.0
+                15.0
             } else {
                 0.0
             };
-            let tw = self.fonts.measure(lbl, FontFace::InterSemi, 11.0) + 20.0 + extra;
+            let tw = self.fonts.measure(lbl, FontFace::InterSemi, 10.5) + 15.0 + extra;
             let hov = point_in(vm.hover_pos, tx, top_y, tw, 26.0);
             let bg = if active {
                 Rgba::hex(0x2563EB, 240)
@@ -1098,10 +1660,10 @@ impl IslandRenderer {
             c.draw_text(
                 &mut self.fonts,
                 lbl,
-                tx + 10.0,
-                top_y + 17.0,
+                tx + 7.5,
+                top_y + 16.5,
                 FontFace::InterSemi,
-                11.0,
+                10.5,
                 if active {
                     Rgba::hex(0xFFFFFF, 255)
                 } else {
@@ -1109,14 +1671,14 @@ impl IslandRenderer {
                 },
             );
             if tab == IslandTab::Notifications && unread > 0 {
-                c.fill_circle(tx + tw - 11.0, top_y + 13.0, 5.5, Rgba::hex(0xEF4444, 255));
+                c.fill_circle(tx + tw - 9.5, top_y + 13.0, 5.2, Rgba::hex(0xEF4444, 255));
                 c.draw_text_centered(
                     &mut self.fonts,
                     &unread.min(9).to_string(),
-                    tx + tw - 11.0,
-                    top_y + 16.2,
+                    tx + tw - 9.5,
+                    top_y + 16.0,
                     FontFace::InterBold,
-                    8.5,
+                    8.0,
                     Rgba::hex(0xFFFFFF, 255),
                 );
             }
@@ -1127,7 +1689,7 @@ impl IslandRenderer {
                 h: 26.0,
                 action: IslandAction::SelectTab(tab),
             });
-            tx += tw + 6.0;
+            tx += tw + 5.0;
         }
 
         let col_x = x + w - pad - 26.0;
@@ -1184,8 +1746,10 @@ impl IslandRenderer {
 
         match vm.active_tab {
             IslandTab::Overview => self.draw_tab_overview(c, vm, cx, cy, cw, ch, hits),
+            IslandTab::Music => self.draw_tab_music(c, vm, cx, cy, cw, ch, hits),
             IslandTab::Notifications => self.draw_tab_notifications(c, vm, cx, cy, cw, ch, hits),
             IslandTab::Upcoming => self.draw_tab_upcoming(c, vm, cx, cy, cw, ch, hits),
+            IslandTab::Controls => self.draw_tab_controls(c, vm, cx, cy, cw, ch, hits),
             IslandTab::QuickSettings => self.draw_tab_quick_settings(c, vm, cx, cy, cw, ch, hits),
         }
     }
@@ -1608,6 +2172,443 @@ impl IslandRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn draw_tab_music(
+        &mut self,
+        c: &mut Canvas<'_>,
+        vm: &IslandViewModel,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        hits: &mut Vec<HitRect>,
+    ) {
+        // Header player card
+        c.fill_rrect(x, y, w, 92.0, 12.0, Rgba::hex(0x131C31, 240));
+        c.stroke_rrect(x, y, w, 92.0, 12.0, 1.0, Rgba::hex(0x26334D, 180));
+        self.draw_cover_or_music(c, vm, x + 12.0, y + 12.0, 68.0, 12.0);
+
+        let tx = x + 92.0;
+        let info_w = (w - 216.0).max(120.0);
+        if vm.media.available {
+            c.draw_text_ellipsized(
+                &mut self.fonts,
+                if vm.media.title.is_empty() { "Tanpa Judul" } else { &vm.media.title },
+                tx,
+                y + 30.0,
+                FontFace::InterBold,
+                14.0,
+                info_w,
+                Rgba::hex(0xF8FAFC, 255),
+            );
+            let app = crate::win_media::clean_app_name(&vm.media.app);
+            let sub = match (vm.media.artist.is_empty(), app.is_empty()) {
+                (false, false) => format!("{} · {}", vm.media.artist, app),
+                (false, true) => vm.media.artist.clone(),
+                (true, false) => app,
+                (true, true) => "SMTC Aktif".into(),
+            };
+            c.draw_text_ellipsized(&mut self.fonts, &sub, tx, y + 48.0, FontFace::InterMed, 11.0, info_w, Rgba::hex(0x94A3B8, 255));
+        } else {
+            c.draw_text(&mut self.fonts, "Tidak Ada Media Diputar", tx, y + 34.0, FontFace::InterBold, 13.0, Rgba::hex(0xCBD5E1, 255));
+            c.draw_text(&mut self.fonts, "Putar musik di Spotify, browser, atau VLC", tx, y + 52.0, FontFace::InterReg, 10.5, Rgba::hex(0x64748B, 255));
+        }
+
+        // Progress bar + timestamps
+        let px = tx;
+        let pw = (w - 110.0).max(140.0);
+        let py = y + 66.0;
+        c.fill_rrect(px, py, pw, 4.0, 2.0, Rgba::hex(0x1E293B, 255));
+        if vm.media.duration > 0.5 {
+            let frac = (vm.media_pos / vm.media.duration).clamp(0.0, 1.0) as f32;
+            c.fill_rrect(px, py, (pw * frac).max(4.0), 4.0, 2.0, Rgba::hex(0x34D399, 255));
+        }
+        c.draw_text(&mut self.fonts, &format_track_time(vm.media_pos), px, py + 15.0, FontFace::GeistSemi, 9.5, Rgba::hex(0x94A3B8, 255));
+        let dur_lbl = format_track_time(vm.media.duration);
+        let dw = self.fonts.measure(&dur_lbl, FontFace::GeistSemi, 9.5);
+        c.draw_text(&mut self.fonts, &dur_lbl, px + pw - dw, py + 15.0, FontFace::GeistSemi, 9.5, Rgba::hex(0x94A3B8, 255));
+
+        // Playback controls on right
+        let by = y + 18.0;
+        let bx_n = x + w - 42.0;
+        let bx_p = bx_n - 36.0;
+        let bx_prev = bx_p - 34.0;
+        self.draw_icon_btn(c, vm.hover_pos, bx_prev, by, 28.0, IconKind::SkipPrev, Rgba::hex(0x1E293B, 235), Rgba::hex(0xF8FAFC, 255));
+        hits.push(HitRect { x: bx_prev, y: by, w: 28.0, h: 28.0, action: IslandAction::MediaPrev });
+        self.draw_icon_btn(
+            c,
+            vm.hover_pos,
+            bx_p,
+            by - 2.0,
+            32.0,
+            if vm.media.playing { IconKind::Pause } else { IconKind::Play },
+            Rgba::hex(0x2563EB, 255),
+            Rgba::hex(0xFFFFFF, 255),
+        );
+        hits.push(HitRect { x: bx_p, y: by - 2.0, w: 32.0, h: 32.0, action: IslandAction::MediaPlayPause });
+        self.draw_icon_btn(c, vm.hover_pos, bx_n, by, 28.0, IconKind::SkipNext, Rgba::hex(0x1E293B, 235), Rgba::hex(0xF8FAFC, 255));
+        hits.push(HitRect { x: bx_n, y: by, w: 28.0, h: 28.0, action: IslandAction::MediaNext });
+
+        // Lyrics toolbar
+        let bar_y = y + 102.0;
+        let mut bx = x;
+        let auto_lbl = if vm.settings.auto_lyrics { "Lirik: ON" } else { "Lirik: OFF" };
+        let auto_w = 72.0;
+        c.fill_rrect(bx, bar_y, auto_w, 24.0, 7.0, if vm.settings.auto_lyrics { Rgba::hex(0x065F46, 235) } else { Rgba::hex(0x1E293B, 220) });
+        c.draw_text_centered(&mut self.fonts, auto_lbl, bx + auto_w * 0.5, bar_y + 15.5, FontFace::InterSemi, 10.0, Rgba::hex(0xF8FAFC, 255));
+        hits.push(HitRect { x: bx, y: bar_y, w: auto_w, h: 24.0, action: IslandAction::ToggleAutoLyrics });
+        bx += auto_w + 6.0;
+
+        let tr_lbl = if vm.settings.lyrics_translate { "Terjemahan: ON" } else { "Terjemahan: OFF" };
+        let tr_w = 104.0;
+        c.fill_rrect(bx, bar_y, tr_w, 24.0, 7.0, if vm.settings.lyrics_translate { Rgba::hex(0x1E3A8A, 240) } else { Rgba::hex(0x1E293B, 220) });
+        c.draw_text_centered(&mut self.fonts, tr_lbl, bx + tr_w * 0.5, bar_y + 15.5, FontFace::InterSemi, 10.0, Rgba::hex(0xF8FAFC, 255));
+        hits.push(HitRect { x: bx, y: bar_y, w: tr_w, h: 24.0, action: IslandAction::ToggleLyricsTranslate });
+        bx += tr_w + 6.0;
+
+        let lang_lbl = if vm.settings.lyrics_lang == "en" { "EN" } else { "ID" };
+        c.fill_rrect(bx, bar_y, 34.0, 24.0, 7.0, Rgba::hex(0x1E293B, 235));
+        c.draw_text_centered(&mut self.fonts, lang_lbl, bx + 17.0, bar_y + 15.5, FontFace::InterBold, 10.0, Rgba::hex(0x93C5FD, 255));
+        hits.push(HitRect { x: bx, y: bar_y, w: 34.0, h: 24.0, action: IslandAction::ToggleLyricsLang });
+        bx += 42.0;
+
+        // Nudge -0.2s / +0.2s
+        c.fill_rrect(bx, bar_y, 38.0, 24.0, 7.0, Rgba::hex(0x1E293B, 235));
+        c.draw_text_centered(&mut self.fonts, "-0.2s", bx + 19.0, bar_y + 15.5, FontFace::GeistSemi, 9.5, Rgba::hex(0xCBD5E1, 255));
+        hits.push(HitRect { x: bx, y: bar_y, w: 38.0, h: 24.0, action: IslandAction::LyricsOffsetDelta(-0.2) });
+        bx += 42.0;
+        let off_txt = format!("{:+.1}s", vm.lyric_offset);
+        c.draw_text_centered(&mut self.fonts, &off_txt, bx + 18.0, bar_y + 15.5, FontFace::GeistSemi, 10.0, Rgba::hex(0x94A3B8, 255));
+        bx += 38.0;
+        c.fill_rrect(bx, bar_y, 38.0, 24.0, 7.0, Rgba::hex(0x1E293B, 235));
+        c.draw_text_centered(&mut self.fonts, "+0.2s", bx + 19.0, bar_y + 15.5, FontFace::GeistSemi, 9.5, Rgba::hex(0xCBD5E1, 255));
+        hits.push(HitRect { x: bx, y: bar_y, w: 38.0, h: 24.0, action: IslandAction::LyricsOffsetDelta(0.2) });
+
+        // Candidate version switcher on right
+        if vm.lyric_candidates_count > 0 {
+            let vw = 74.0;
+            let vx = x + w - vw;
+            let v_lbl = format!(
+                "{} {}/{}",
+                if vm.lyric_source.is_empty() { "Ver" } else { &vm.lyric_source },
+                vm.lyric_candidate_idx + 1,
+                vm.lyric_candidates_count
+            );
+            c.fill_rrect(vx, bar_y, vw, 24.0, 7.0, Rgba::hex(0x1E293B, 235));
+            c.draw_text_centered(&mut self.fonts, &v_lbl, vx + vw * 0.5, bar_y + 15.5, FontFace::InterSemi, 9.2, Rgba::hex(0x93C5FD, 255));
+            hits.push(HitRect { x: vx, y: bar_y, w: vw, h: 24.0, action: IslandAction::LyricsNextCandidate });
+        }
+
+        // Scrolling synced lyrics viewport
+        let ly = bar_y + 34.0;
+        let lh = (h - (ly - y)).max(80.0);
+        c.fill_rrect(x, ly, w, lh, 12.0, Rgba::hex(0x0B1220, 240));
+        c.stroke_rrect(x, ly, w, lh, 12.0, 1.0, Rgba::hex(0x1E293B, 220));
+
+        if vm.lyric_loading {
+            c.draw_text_centered(&mut self.fonts, "Mencari lirik sinkron (LRCLIB / NetEase)...", x + w * 0.5, ly + lh * 0.5 + 4.0, FontFace::InterMed, 11.5, Rgba::hex(0x94A3B8, 255));
+            return;
+        }
+        if vm.lyric_lines.is_empty() {
+            c.draw_text_centered(&mut self.fonts, "Belum ada lirik sinkron untuk lagu ini.", x + w * 0.5, ly + lh * 0.5 + 4.0, FontFace::InterMed, 11.5, Rgba::hex(0x64748B, 255));
+            return;
+        }
+
+        let cur = vm.lyric_active_idx.unwrap_or(0) as isize;
+        let row_h = if vm.settings.lyrics_translate { 34.0 } else { 25.0 };
+        let center_row_y = ly + lh * 0.44;
+        for delta in -2isize..=2isize {
+            let idx = cur + delta;
+            if idx < 0 || idx as usize >= vm.lyric_lines.len() {
+                continue;
+            }
+            let row_y = center_row_y + delta as f32 * row_h;
+            if row_y < ly + 12.0 || row_y > ly + lh - 8.0 {
+                continue;
+            }
+            let active = delta == 0;
+            let text = &vm.lyric_lines[idx as usize].text;
+            let col = if active {
+                Rgba::hex(0xF8FAFC, 255)
+            } else if delta.abs() == 1 {
+                Rgba::hex(0x94A3B8, 210)
+            } else {
+                Rgba::hex(0x64748B, 165)
+            };
+            let face = if active { FontFace::InterBold } else { FontFace::InterMed };
+            let px = if active { 12.8 } else { 11.0 };
+            c.draw_text_ellipsized(&mut self.fonts, text, x + 16.0, row_y, face, px, w - 32.0, col);
+            if active && vm.settings.lyrics_translate {
+                if let Some(tr) = vm.lyric_translations.get(idx as usize).filter(|s| !s.trim().is_empty()) {
+                    c.draw_text_ellipsized(&mut self.fonts, tr, x + 16.0, row_y + 14.5, FontFace::InterMed, 10.2, w - 32.0, Rgba::hex(0x60A5FA, 240));
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tab_controls(
+        &mut self,
+        c: &mut Canvas<'_>,
+        vm: &IslandViewModel,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        hits: &mut Vec<HitRect>,
+    ) {
+        // Sub-tab bar
+        let sub_tabs = [
+            (ControlSubTab::System, "Sistem"),
+            (ControlSubTab::Audio, "Audio"),
+            (ControlSubTab::Downloads, "Downloads"),
+        ];
+        let mut sx = x;
+        for (st, lbl) in sub_tabs {
+            let active = vm.control_subtab == st;
+            let sw = self.fonts.measure(lbl, FontFace::InterSemi, 10.5) + 22.0;
+            c.fill_rrect(
+                sx,
+                y,
+                sw,
+                25.0,
+                8.0,
+                if active { Rgba::hex(0x1E3A8A, 245) } else { Rgba::hex(0x131C31, 220) },
+            );
+            c.stroke_rrect(
+                sx,
+                y,
+                sw,
+                25.0,
+                8.0,
+                1.0,
+                if active { Rgba::hex(0x3B82F6, 200) } else { Rgba::hex(0x26334D, 160) },
+            );
+            c.draw_text_centered(&mut self.fonts, lbl, sx + sw * 0.5, y + 16.0, FontFace::InterSemi, 10.5, if active { Rgba::hex(0xFFFFFF, 255) } else { Rgba::hex(0xCBD5E1, 255) });
+            hits.push(HitRect { x: sx, y, w: sw, h: 25.0, action: IslandAction::SelectControlSubTab(st) });
+            sx += sw + 6.0;
+        }
+
+        // Right quick volume indicator (flush right with content container)
+        if let Some(vp) = vm.master_vol_pct {
+            let vl = if vm.master_muted { "Vol: Mute".to_string() } else { format!("Vol: {vp}%") };
+            let vw = self.fonts.measure(&vl, FontFace::GeistSemi, 10.5);
+            c.draw_text(&mut self.fonts, &vl, x + w - vw, y + 16.0, FontFace::GeistSemi, 10.5, Rgba::hex(0x94A3B8, 255));
+        }
+
+        let cy = y + 36.0;
+        let ch = h - 36.0;
+        match vm.control_subtab {
+            ControlSubTab::System => {
+                let gap = 10.0;
+                let half = (w - gap) * 0.5;
+                // CPU Card
+                c.fill_rrect(x, cy, half, 66.0, 11.0, Rgba::hex(0x131C31, 240));
+                c.stroke_rrect(x, cy, half, 66.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                c.draw_icon(IconKind::Cpu, x + 22.0, cy + 23.0, 15.0, Rgba::hex(0x38BDF8, 255));
+                c.draw_text(&mut self.fonts, "CPU", x + 36.0, cy + 27.0, FontFace::InterSemi, 11.5, Rgba::hex(0xCBD5E1, 255));
+                c.draw_text(&mut self.fonts, &format!("{}%", vm.sys_stats.cpu_pct), x + half - 46.0, cy + 28.0, FontFace::GeistSemi, 14.0, Rgba::hex(0xF8FAFC, 255));
+                c.fill_rrect(x + 14.0, cy + 44.0, half - 28.0, 8.0, 4.0, Rgba::hex(0x1E293B, 255));
+                let cw_fill = ((half - 28.0) * vm.sys_stats.cpu_pct as f32 / 100.0).max(4.0);
+                c.fill_rrect(x + 14.0, cy + 44.0, cw_fill, 8.0, 4.0, Rgba::hex(0x38BDF8, 255));
+
+                // RAM Card
+                let rx = x + half + gap;
+                c.fill_rrect(rx, cy, half, 66.0, 11.0, Rgba::hex(0x131C31, 240));
+                c.stroke_rrect(rx, cy, half, 66.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                c.draw_text(&mut self.fonts, &format!("RAM · {:.1}/{:.0} GB", vm.sys_stats.ram_used_gb, vm.sys_stats.ram_total_gb), rx + 14.0, cy + 27.0, FontFace::InterSemi, 11.0, Rgba::hex(0xCBD5E1, 255));
+                c.draw_text(&mut self.fonts, &format!("{}%", vm.sys_stats.ram_pct), rx + half - 46.0, cy + 28.0, FontFace::GeistSemi, 14.0, Rgba::hex(0xF8FAFC, 255));
+                c.fill_rrect(rx + 14.0, cy + 44.0, half - 28.0, 8.0, 4.0, Rgba::hex(0x1E293B, 255));
+                let rw_fill = ((half - 28.0) * vm.sys_stats.ram_pct as f32 / 100.0).max(4.0);
+                c.fill_rrect(rx + 14.0, cy + 44.0, rw_fill, 8.0, 4.0, Rgba::hex(0xA78BFA, 255));
+
+                // Ping & Mic row
+                let py = cy + 78.0;
+                let host = PING_HOSTS[vm.ping_host_idx % PING_HOSTS.len()];
+                c.fill_rrect(x, py, w - 122.0, 52.0, 11.0, Rgba::hex(0x131C31, 240));
+                c.stroke_rrect(x, py, w - 122.0, 52.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                c.draw_icon(IconKind::Wifi, x + 22.0, py + 26.0, 15.0, Rgba::hex(0x34D399, 255));
+                c.draw_text(&mut self.fonts, &format!("Ping · {host}"), x + 40.0, py + 21.0, FontFace::InterSemi, 11.0, Rgba::hex(0xF8FAFC, 255));
+                let ping_sub = if vm.ping_busy {
+                    "Mengukur latensi...".to_string()
+                } else {
+                    match &vm.ping_ms {
+                        Some(Ok(ms)) => format!("{ms} ms · klik host untuk ganti"),
+                        Some(Err(e)) => format!("Gagal: {e}"),
+                        None => "Klik Uji untuk ICMP Echo".to_string(),
+                    }
+                };
+                c.draw_text_ellipsized(&mut self.fonts, &ping_sub, x + 40.0, py + 38.0, FontFace::InterReg, 10.0, w - 246.0, Rgba::hex(0x94A3B8, 255));
+                hits.push(HitRect { x, y: py, w: w - 188.0, h: 52.0, action: IslandAction::CyclePingHost });
+                let pbx = x + w - 182.0;
+                c.fill_rrect(pbx, py + 12.0, 50.0, 28.0, 8.0, Rgba::hex(0x1E3A8A, 240));
+                c.draw_text_centered(&mut self.fonts, "Uji", pbx + 25.0, py + 29.5, FontFace::InterSemi, 10.5, Rgba::hex(0xFFFFFF, 255));
+                hits.push(HitRect { x: pbx, y: py + 12.0, w: 50.0, h: 28.0, action: IslandAction::RunPingNow });
+
+                // Mic mute card
+                let mx = x + w - 112.0;
+                let mic_on = !vm.privacy.mic_muted;
+                c.fill_rrect(mx, py, 112.0, 52.0, 11.0, if mic_on { Rgba::hex(0x0B1F16, 240) } else { Rgba::hex(0x451A1A, 240) });
+                c.stroke_rrect(mx, py, 112.0, 52.0, 11.0, 1.0, if mic_on { Rgba::hex(0x10B981, 180) } else { Rgba::hex(0xEF4444, 180) });
+                c.draw_icon(if mic_on { IconKind::Mic } else { IconKind::MicOff }, mx + 24.0, py + 26.0, 15.0, if mic_on { Rgba::hex(0x34D399, 255) } else { Rgba::hex(0xF87171, 255) });
+                c.draw_text(&mut self.fonts, if mic_on { "Mic ON" } else { "Mic Mute" }, mx + 40.0, py + 30.0, FontFace::InterSemi, 11.0, Rgba::hex(0xF8FAFC, 255));
+                hits.push(HitRect { x: mx, y: py, w: 112.0, h: 52.0, action: IslandAction::ToggleMicMute });
+
+                // Power shortcuts row (2-click confirm for Restart/Shutdown)
+                let pwy = py + 66.0;
+                if let Some(target) = vm.confirm_power {
+                    c.fill_rrect(x, pwy, w, 58.0, 11.0, Rgba::hex(0x451A1A, 245));
+                    c.stroke_rrect(x, pwy, w, 58.0, 11.0, 1.2, Rgba::hex(0xEF4444, 220));
+                    let msg = if target == "restart" { "Konfirmasi Restart PC sekarang?" } else { "Konfirmasi Matikan (Shutdown) PC?" };
+                    c.draw_text(&mut self.fonts, msg, x + 16.0, pwy + 33.0, FontFace::InterBold, 12.0, Rgba::hex(0xFEE2E2, 255));
+                    let cx_btn = x + w - 164.0;
+                    c.fill_rrect(cx_btn, pwy + 15.0, 68.0, 28.0, 8.0, Rgba::hex(0x1E293B, 245));
+                    c.draw_text_centered(&mut self.fonts, "Batal", cx_btn + 34.0, pwy + 32.5, FontFace::InterSemi, 10.5, Rgba::hex(0xE2E8F0, 255));
+                    hits.push(HitRect { x: cx_btn, y: pwy + 15.0, w: 68.0, h: 28.0, action: IslandAction::CancelPowerConfirm });
+                    let ok_btn = x + w - 88.0;
+                    c.fill_rrect(ok_btn, pwy + 15.0, 74.0, 28.0, 8.0, Rgba::hex(0xDC2626, 255));
+                    c.draw_text_centered(&mut self.fonts, "Lanjutkan", ok_btn + 37.0, pwy + 32.5, FontFace::InterBold, 10.5, Rgba::hex(0xFFFFFF, 255));
+                    hits.push(HitRect {
+                        x: ok_btn,
+                        y: pwy + 15.0,
+                        w: 74.0,
+                        h: 28.0,
+                        action: if target == "restart" { IslandAction::PowerRestart } else { IslandAction::PowerShutdown },
+                    });
+                } else {
+                    let bw = (w - 24.0) / 4.0;
+                    let btns = [
+                        ("Kunci", IconKind::Lock, Rgba::hex(0x38BDF8, 255), IslandAction::PowerLock),
+                        ("Tidur", IconKind::Sleep, Rgba::hex(0xA78BFA, 255), IslandAction::PowerSleep),
+                        ("Restart", IconKind::Restart, Rgba::hex(0xFBBF24, 255), IslandAction::PowerRestart),
+                        ("Matikan", IconKind::Power, Rgba::hex(0xF87171, 255), IslandAction::PowerShutdown),
+                    ];
+                    for (i, (lbl, ic, col, act)) in btns.into_iter().enumerate() {
+                        let bx = x + i as f32 * (bw + 8.0);
+                        c.fill_rrect(bx, pwy, bw, 58.0, 11.0, Rgba::hex(0x131C31, 240));
+                        c.stroke_rrect(bx, pwy, bw, 58.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                        c.draw_icon(ic, bx + bw * 0.5, pwy + 22.0, 16.0, col);
+                        c.draw_text_centered(&mut self.fonts, lbl, bx + bw * 0.5, pwy + 45.0, FontFace::InterSemi, 10.5, Rgba::hex(0xE2E8F0, 255));
+                        hits.push(HitRect { x: bx, y: pwy, w: bw, h: 58.0, action: act });
+                    }
+                }
+
+                // Battery footer info
+                let by_foot = pwy + 72.0;
+                if let Some(pct) = vm.battery_pct {
+                    c.draw_icon(if vm.ac_plugged { IconKind::Bolt } else { IconKind::Battery }, x + 12.0, by_foot + 10.0, 13.0, Rgba::hex(0x34D399, 255));
+                    c.draw_text(
+                        &mut self.fonts,
+                        &format!("Baterai {pct}% · {}", if vm.ac_plugged { "Charger Terhubung" } else { "Menggunakan Baterai" }),
+                        x + 26.0,
+                        by_foot + 14.0,
+                        FontFace::InterMed,
+                        10.5,
+                        Rgba::hex(0x94A3B8, 255),
+                    );
+                } else {
+                    c.draw_text(&mut self.fonts, "Daya AC Desktop · Klik Restart/Matikan 2× untuk konfirmasi", x + 4.0, by_foot + 14.0, FontFace::InterReg, 10.0, Rgba::hex(0x94A3B8, 255));
+                }
+            }
+            ControlSubTab::Audio => {
+                // Master volume control row
+                c.fill_rrect(x, cy, w, 44.0, 11.0, Rgba::hex(0x131C31, 240));
+                c.stroke_rrect(x, cy, w, 44.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                let vp = vm.master_vol_pct.unwrap_or(0);
+                c.draw_icon(if vm.master_muted { IconKind::VolumeMute } else { IconKind::Volume }, x + 22.0, cy + 22.0, 15.0, if vm.master_muted { Rgba::hex(0xF87171, 255) } else { Rgba::hex(0x38BDF8, 255) });
+                hits.push(HitRect { x: x + 8.0, y: cy + 8.0, w: 28.0, h: 28.0, action: IslandAction::ToggleMasterMute });
+                let bx = x + 44.0;
+                let bw = w - 210.0;
+                c.fill_rrect(bx, cy + 18.5, bw, 7.0, 3.5, Rgba::hex(0x1E293B, 255));
+                let fill = if vm.master_muted { 0.0 } else { vp as f32 / 100.0 };
+                if fill > 0.01 {
+                    c.fill_rrect(bx, cy + 18.5, (bw * fill).max(6.0), 7.0, 3.5, Rgba::hex(0x38BDF8, 255));
+                }
+                let vx = x + w - 156.0;
+                for (i, (lbl, act)) in [
+                    ("-5%", IslandAction::VolumeStep(-0.05)),
+                    ("Mute", IslandAction::ToggleMasterMute),
+                    ("+5%", IslandAction::VolumeStep(0.05)),
+                ].into_iter().enumerate() {
+                    let bxx = vx + i as f32 * 49.0;
+                    c.fill_rrect(bxx, cy + 10.0, 44.0, 24.0, 7.0, Rgba::hex(0x1E293B, 245));
+                    c.draw_text_centered(&mut self.fonts, lbl, bxx + 22.0, cy + 25.5, FontFace::InterSemi, 9.8, Rgba::hex(0xE2E8F0, 255));
+                    hits.push(HitRect { x: bxx, y: cy + 10.0, w: 44.0, h: 24.0, action: act });
+                }
+
+                // Output list header + refresh
+                let hy = cy + 54.0;
+                c.draw_text(&mut self.fonts, "Perangkat Output Audio (1-klik pindah)", x + 2.0, hy + 14.0, FontFace::InterSemi, 11.0, Rgba::hex(0x94A3B8, 255));
+                self.draw_icon_btn(c, vm.hover_pos, x + w - 26.0, hy, 24.0, IconKind::Refresh, Rgba::hex(0x1E293B, 235), Rgba::hex(0xCBD5E1, 255));
+                hits.push(HitRect { x: x + w - 26.0, y: hy, w: 24.0, h: 24.0, action: IslandAction::RefreshAudioOutputs });
+
+                let mut ry = hy + 30.0;
+                if vm.audio_devices.is_empty() {
+                    c.fill_rrect(x, ry, w, 64.0, 11.0, Rgba::hex(0x131C31, 220));
+                    c.draw_text_centered(&mut self.fonts, "Tidak ada perangkat output ditemukan. Klik Segarkan.", x + w * 0.5, ry + 36.0, FontFace::InterMed, 11.0, Rgba::hex(0x64748B, 255));
+                } else {
+                    for dev in vm.audio_devices.iter().take(4) {
+                        c.fill_rrect(
+                            x,
+                            ry,
+                            w,
+                            40.0,
+                            10.0,
+                            if dev.is_default { Rgba::hex(0x0B253A, 245) } else { Rgba::hex(0x131C31, 235) },
+                        );
+                        c.stroke_rrect(
+                            x,
+                            ry,
+                            w,
+                            40.0,
+                            10.0,
+                            1.0,
+                            if dev.is_default { Rgba::hex(0x38BDF8, 200) } else { Rgba::hex(0x26334D, 160) },
+                        );
+                        let ic_col = if dev.is_bluetooth { Rgba::hex(0x60A5FA, 255) } else { Rgba::hex(0x34D399, 255) };
+                        c.draw_icon(if dev.is_bluetooth { IconKind::Bluetooth } else { IconKind::Speaker }, x + 20.0, ry + 20.0, 14.0, ic_col);
+                        c.draw_text_ellipsized(&mut self.fonts, &dev.name, x + 38.0, ry + 24.0, FontFace::InterSemi, 11.2, w - 134.0, Rgba::hex(0xF8FAFC, 255));
+                        if dev.is_bluetooth {
+                            c.fill_rrect(x + w - 92.0, ry + 11.0, 32.0, 18.0, 6.0, Rgba::hex(0x1E3A8A, 230));
+                            c.draw_text_centered(&mut self.fonts, "BT", x + w - 76.0, ry + 23.2, FontFace::InterBold, 9.0, Rgba::hex(0x93C5FD, 255));
+                        }
+                        if dev.is_default {
+                            c.fill_rrect(x + w - 54.0, ry + 11.0, 44.0, 18.0, 6.0, Rgba::hex(0x065F46, 240));
+                            c.draw_text_centered(&mut self.fonts, "Aktif", x + w - 32.0, ry + 23.2, FontFace::InterBold, 9.0, Rgba::hex(0x6EE7B7, 255));
+                        }
+                        hits.push(HitRect { x, y: ry, w, h: 40.0, action: IslandAction::SelectAudioOutput(dev.id.clone()) });
+                        ry += 46.0;
+                    }
+                }
+            }
+            ControlSubTab::Downloads => {
+                c.draw_text(&mut self.fonts, "Unduhan Browser Aktif (.crdownload / .part)", x + 2.0, cy + 16.0, FontFace::InterSemi, 11.0, Rgba::hex(0x94A3B8, 255));
+                let ob_x = x + w - 108.0;
+                c.fill_rrect(ob_x, cy, 108.0, 24.0, 7.0, Rgba::hex(0x1E3A8A, 240));
+                c.draw_text_centered(&mut self.fonts, "Buka Folder", ob_x + 54.0, cy + 15.5, FontFace::InterSemi, 10.0, Rgba::hex(0xFFFFFF, 255));
+                hits.push(HitRect { x: ob_x, y: cy, w: 108.0, h: 24.0, action: IslandAction::OpenDownloadsFolder });
+
+                let mut ry = cy + 34.0;
+                if vm.active_downloads.is_empty() {
+                    c.fill_rrect(x, ry, w, (ch - 44.0).max(80.0), 12.0, Rgba::hex(0x131C31, 225));
+                    c.draw_icon(IconKind::Download, x + w * 0.5, ry + 48.0, 22.0, Rgba::hex(0x475569, 255));
+                    c.draw_text_centered(&mut self.fonts, "Tidak ada unduhan aktif saat ini.", x + w * 0.5, ry + 78.0, FontFace::InterMed, 11.5, Rgba::hex(0x94A3B8, 255));
+                    c.draw_text_centered(&mut self.fonts, "File sementara basi (>45 dtk tanpa progres) diabaikan otomatis.", x + w * 0.5, ry + 96.0, FontFace::InterReg, 9.8, Rgba::hex(0x64748B, 255));
+                } else {
+                    for dl in vm.active_downloads.iter().take(4) {
+                        c.fill_rrect(x, ry, w, 44.0, 10.0, Rgba::hex(0x131C31, 240));
+                        c.stroke_rrect(x, ry, w, 44.0, 10.0, 1.0, Rgba::hex(0x26334D, 180));
+                        c.draw_icon(IconKind::Download, x + 22.0, ry + 22.0, 15.0, Rgba::hex(0x38BDF8, 255));
+                        c.draw_text_ellipsized(&mut self.fonts, &dl.name, x + 40.0, ry + 26.0, FontFace::InterSemi, 11.5, w - 128.0, Rgba::hex(0xF8FAFC, 255));
+                        c.draw_text_centered(&mut self.fonts, &format_bytes(dl.bytes), x + w - 44.0, ry + 26.0, FontFace::GeistSemi, 11.0, Rgba::hex(0x38BDF8, 255));
+                        hits.push(HitRect { x, y: ry, w, h: 44.0, action: IslandAction::OpenDownloadsFolder });
+                        ry += 50.0;
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_tab_quick_settings(
         &mut self,
         c: &mut Canvas<'_>,
@@ -1618,54 +2619,82 @@ impl IslandRenderer {
         _h: f32,
         hits: &mut Vec<HitRect>,
     ) {
-        let gap = 10.0;
+        let gap = 8.0;
         let half = (w - gap) * 0.5;
-        let tiles: [(&str, &str, bool, IslandAction); 5] = [
+        let lang_val = if vm.settings.lyrics_translate {
+            if vm.settings.lyrics_lang == "en" {
+                "Aktif (ke EN)"
+            } else {
+                "Aktif (ke ID)"
+            }
+        } else {
+            "Nonaktif"
+        };
+        let mon_val = match vm.settings.monitor_mode.as_str() {
+            "primary" => "Primary".to_string(),
+            "cursor" => "Follow Cursor".to_string(),
+            other => {
+                if let Some(n) = other.strip_prefix("monitor_") {
+                    format!("Monitor {n}")
+                } else {
+                    other.to_string()
+                }
+            }
+        };
+        let tiles: [(&str, &str, bool, IslandAction); 9] = [
             (
                 "Bentuk Island",
-                if vm.settings.notch_mode {
-                    "Flush Notch (y=0)"
-                } else {
-                    "Dynamic Pill"
-                },
+                if vm.settings.notch_mode { "Flush Notch" } else { "Dynamic Pill" },
                 vm.settings.notch_mode,
                 IslandAction::ToggleNotchMode,
             ),
             (
                 "Tema Tampilan",
-                if vm.settings.theme_mode == "light" {
-                    "Mode Terang"
-                } else {
-                    "Mode Gelap"
-                },
+                if vm.settings.theme_mode == "light" { "Mode Terang" } else { "Mode Gelap" },
                 vm.settings.theme_mode == "dark",
                 IslandAction::ToggleTheme,
             ),
             (
                 "Monitor Target",
-                &vm.settings.monitor_mode,
+                &mon_val,
                 true,
                 IslandAction::CycleMonitorMode,
             ),
             (
                 "Fullscreen Hide",
-                if vm.settings.fullscreen_auto_hide {
-                    "Sembunyi Otomatis"
-                } else {
-                    "Selalu Tampil"
-                },
+                if vm.settings.fullscreen_auto_hide { "Sembunyi Auto" } else { "Selalu Tampil" },
                 vm.settings.fullscreen_auto_hide,
                 IslandAction::ToggleFullscreenHide,
             ),
             (
                 "Jalankan Saat Boot",
-                if vm.settings.auto_start {
-                    "Aktif (HKCU Run)"
-                } else {
-                    "Nonaktif"
-                },
+                if vm.settings.auto_start { "Aktif (HKCU)" } else { "Nonaktif" },
                 vm.settings.auto_start,
                 IslandAction::ToggleAutostart,
+            ),
+            (
+                "Auto Lirik SMTC",
+                if vm.settings.auto_lyrics { "LRCLIB / NetEase" } else { "Nonaktif" },
+                vm.settings.auto_lyrics,
+                IslandAction::ToggleAutoLyrics,
+            ),
+            (
+                "Terjemahan Lirik",
+                lang_val,
+                vm.settings.lyrics_translate,
+                IslandAction::ToggleLyricsTranslate,
+            ),
+            (
+                "System HUD & OSD",
+                if vm.settings.hud_osd { "Ganti OSD Windows" } else { "Nonaktif" },
+                vm.settings.hud_osd,
+                IslandAction::ToggleHudOsd,
+            ),
+            (
+                "Downloads Pill",
+                if vm.settings.show_downloads_pill { "Tampil Saat Unduh" } else { "Nonaktif" },
+                vm.settings.show_downloads_pill,
+                IslandAction::ToggleDownloadsPill,
             ),
         ];
 
@@ -1673,56 +2702,38 @@ impl IslandRenderer {
             let col = (i % 2) as f32;
             let row = (i / 2) as f32;
             let tx = x + col * (half + gap);
-            let ty = y + row * 56.0;
-            let hov = point_in(vm.hover_pos, tx, ty, half, 48.0);
+            let ty = y + row * 45.0;
+            let hov = point_in(vm.hover_pos, tx, ty, half, 39.0);
             c.fill_rrect(
                 tx,
                 ty,
                 half,
-                48.0,
-                10.0,
-                if hov {
-                    Rgba::hex(0x1E293B, 250)
-                } else {
-                    Rgba::hex(0x131C31, 240)
-                },
+                39.0,
+                9.0,
+                if hov { Rgba::hex(0x1E293B, 250) } else { Rgba::hex(0x131C31, 240) },
             );
             c.stroke_rrect(
                 tx,
                 ty,
                 half,
-                48.0,
-                10.0,
+                39.0,
+                9.0,
                 1.0,
-                if on {
-                    Rgba::hex(0x3B82F6, 170)
-                } else {
-                    Rgba::hex(0x26334D, 180)
-                },
+                if on { Rgba::hex(0x3B82F6, 170) } else { Rgba::hex(0x26334D, 180) },
             );
-            c.draw_text(&mut self.fonts, title, tx + 12.0, ty + 20.0, FontFace::InterSemi, 11.0, Rgba::hex(0xF8FAFC, 255));
-            c.draw_text_ellipsized(&mut self.fonts, val, tx + 12.0, ty + 37.0, FontFace::InterReg, 10.0, half - 46.0, Rgba::hex(0x94A3B8, 255));
+            c.draw_text(&mut self.fonts, title, tx + 11.0, ty + 16.5, FontFace::InterSemi, 10.6, Rgba::hex(0xF8FAFC, 255));
+            c.draw_text_ellipsized(&mut self.fonts, val, tx + 11.0, ty + 31.0, FontFace::InterReg, 9.5, half - 42.0, Rgba::hex(0x94A3B8, 255));
             c.fill_circle(
-                tx + half - 18.0,
-                ty + 24.0,
-                5.0,
-                if on {
-                    Rgba::hex(0x10B981, 255)
-                } else {
-                    Rgba::hex(0x475569, 255)
-                },
+                tx + half - 16.0,
+                ty + 19.5,
+                4.5,
+                if on { Rgba::hex(0x10B981, 255) } else { Rgba::hex(0x475569, 255) },
             );
-            hits.push(HitRect {
-                x: tx,
-                y: ty,
-                w: half,
-                h: 48.0,
-                action: act,
-            });
+            hits.push(HitRect { x: tx, y: ty, w: half, h: 39.0, action: act });
         }
 
-        let by = y + 186.0;
-        c.fill_rrect(x, by, w, 40.0, 10.0, Rgba::hex(0x0F172A, 235));
+        let by = y + 230.0;
+        c.fill_rrect(x, by, w, 34.0, 9.0, Rgba::hex(0x0F172A, 235));
         c.draw_text(
             &mut self.fonts,
             &format!(
@@ -1731,53 +2742,35 @@ impl IslandRenderer {
                 vm.memory.working_set_mb,
                 env!("CARGO_PKG_VERSION")
             ),
-            x + 12.0,
-            by + 24.0,
+            x + 11.0,
+            by + 21.0,
             FontFace::GeistSemi,
-            10.5,
+            10.0,
             Rgba::hex(0x94A3B8, 255),
         );
-        let sync_x = x + w - 164.0;
-        c.fill_rrect(sync_x, by + 8.0, 74.0, 24.0, 7.0, Rgba::hex(0x1E293B, 255));
-        c.draw_text_centered(&mut self.fonts, "Sync LAN", sync_x + 37.0, by + 23.5, FontFace::InterSemi, 10.0, Rgba::hex(0xE2E8F0, 255));
-        hits.push(HitRect {
-            x: sync_x,
-            y: by + 8.0,
-            w: 74.0,
-            h: 24.0,
-            action: IslandAction::SyncNow,
-        });
+        let sync_x = x + w - 160.0;
+        c.fill_rrect(sync_x, by + 6.0, 72.0, 22.0, 6.0, Rgba::hex(0x1E293B, 255));
+        c.draw_text_centered(&mut self.fonts, "Sync LAN", sync_x + 36.0, by + 20.5, FontFace::InterSemi, 9.8, Rgba::hex(0xE2E8F0, 255));
+        hits.push(HitRect { x: sync_x, y: by + 6.0, w: 72.0, h: 22.0, action: IslandAction::SyncNow });
 
-        let con_x = x + w - 82.0;
-        c.fill_rrect(con_x, by + 8.0, 74.0, 24.0, 7.0, Rgba::hex(0x2563EB, 255));
-        c.draw_text_centered(&mut self.fonts, "Console", con_x + 37.0, by + 23.5, FontFace::InterSemi, 10.0, Rgba::hex(0xFFFFFF, 255));
-        hits.push(HitRect {
-            x: con_x,
-            y: by + 8.0,
-            w: 74.0,
-            h: 24.0,
-            action: IslandAction::OpenConsole(None),
-        });
+        let con_x = x + w - 80.0;
+        c.fill_rrect(con_x, by + 6.0, 72.0, 22.0, 6.0, Rgba::hex(0x2563EB, 255));
+        c.draw_text_centered(&mut self.fonts, "Console", con_x + 36.0, by + 20.5, FontFace::InterSemi, 9.8, Rgba::hex(0xFFFFFF, 255));
+        hits.push(HitRect { x: con_x, y: by + 6.0, w: 72.0, h: 22.0, action: IslandAction::OpenConsole(None) });
 
-        let qy = by + 50.0;
+        let qy = by + 43.0;
         c.draw_text(
             &mut self.fonts,
-            "Double-click pill untuk Ultra-Mini · Esc tutup · Ctrl+Alt+W Console",
+            "Double-click pill Ultra-Mini · Esc tutup · Ctrl+Alt+W Console",
             x + 2.0,
-            qy + 12.0,
+            qy + 11.0,
             FontFace::InterReg,
-            9.5,
+            9.2,
             Rgba::hex(0x94A3B8, 255),
         );
-        let qx = x + w - 54.0;
-        c.draw_text(&mut self.fonts, "Keluar", qx + 8.0, qy + 12.0, FontFace::InterSemi, 10.0, Rgba::hex(0xF87171, 255));
-        hits.push(HitRect {
-            x: qx,
-            y: qy,
-            w: 54.0,
-            h: 18.0,
-            action: IslandAction::Quit,
-        });
+        let qx = x + w - 52.0;
+        c.draw_text(&mut self.fonts, "Keluar", qx + 8.0, qy + 11.0, FontFace::InterSemi, 9.8, Rgba::hex(0xF87171, 255));
+        hits.push(HitRect { x: qx, y: qy, w: 52.0, h: 16.0, action: IslandAction::Quit });
     }
 
     #[allow(clippy::too_many_arguments)]

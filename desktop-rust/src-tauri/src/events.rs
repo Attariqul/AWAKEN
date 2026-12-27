@@ -35,6 +35,15 @@ pub enum ConsoleTab {
     Settings,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HudKind {
+    Volume { pct: u8, muted: bool },
+    Brightness { pct: u8 },
+    Charger { plugged: bool, battery_pct: Option<u8> },
+    AudioDevice { name: String, is_bluetooth: bool, battery_pct: Option<u8> },
+    Download { name: String, bytes: u64, count: usize },
+}
+
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     DataChanged,
@@ -52,6 +61,8 @@ pub enum AppEvent {
     Shortcut(ShortcutAction),
     OpenConsole(Option<ConsoleTab>),
     SettingsChanged,
+    VolumeKeyPressed(u32),
+    Hud(HudKind),
     RequestExit,
 }
 

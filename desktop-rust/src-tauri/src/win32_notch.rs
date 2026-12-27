@@ -5,12 +5,15 @@ use std::sync::Arc;
 
 static ALARM_RINGING_FLAG: AtomicBool = AtomicBool::new(false);
 static CTRL_PLUS_HELD: AtomicBool = AtomicBool::new(false);
+static HUD_OSD_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_MSG_HWND: AtomicIsize = AtomicIsize::new(0);
 static MAIN_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static CONSOLE_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 
 #[cfg(windows)]
 const WM_ALARM_CTRL_PLUS: u32 = 0x8000 + 201; // WM_APP + 201
+#[cfg(windows)]
+const WM_VOL_HUD_EVENT: u32 = 0x8000 + 202; // WM_APP + 202
 #[cfg(windows)]
 const LLKHF_INJECTED: u32 = 0x0000_0010;
 
@@ -28,6 +31,10 @@ const HOTKEY_SNOOZE: i32 = 1005;
 pub fn set_alarm_ringing_flag(ringing: bool) {
     ALARM_RINGING_FLAG.store(ringing, Ordering::SeqCst);
     CTRL_PLUS_HELD.store(false, Ordering::SeqCst);
+}
+
+pub fn set_hud_osd_enabled(enabled: bool) {
+    HUD_OSD_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
 pub fn register_main_hwnd(hwnd_raw: isize) {
@@ -214,28 +221,44 @@ unsafe extern "system" fn low_level_keyboard_proc(
         WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
-    if n_code >= 0 && ALARM_RINGING_FLAG.load(Ordering::SeqCst) {
+    if n_code >= 0 {
         let kbd = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
         if (kbd.flags.0 & LLKHF_INJECTED) == 0 {
-            let is_plus_key = kbd.vkCode == VK_OEM_PLUS.0 as u32 || kbd.vkCode == VK_ADD.0 as u32;
-            if is_plus_key {
-                let wp = w_param.0 as u32;
-                if wp == WM_KEYUP || wp == WM_SYSKEYUP {
-                    CTRL_PLUS_HELD.store(false, Ordering::SeqCst);
-                } else if wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN {
-                    let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-                    if ctrl_down
-                        && !should_suppress_shortcuts()
-                        && !CTRL_PLUS_HELD.swap(true, Ordering::SeqCst)
-                    {
-                        let msg_hwnd = HOOK_MSG_HWND.load(Ordering::SeqCst);
-                        if msg_hwnd != 0 {
-                            let _ = PostMessageW(
-                                HWND(msg_hwnd as *mut c_void),
-                                WM_ALARM_CTRL_PLUS,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
+            let wp = w_param.0 as u32;
+            if HUD_OSD_ENABLED.load(Ordering::Relaxed)
+                && (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)
+                && matches!(kbd.vkCode, 0xAD | 0xAE | 0xAF)
+            {
+                let msg_hwnd = HOOK_MSG_HWND.load(Ordering::SeqCst);
+                if msg_hwnd != 0 {
+                    let _ = PostMessageW(
+                        HWND(msg_hwnd as *mut c_void),
+                        WM_VOL_HUD_EVENT,
+                        WPARAM(kbd.vkCode as usize),
+                        LPARAM(0),
+                    );
+                }
+            }
+            if ALARM_RINGING_FLAG.load(Ordering::SeqCst) {
+                let is_plus_key = kbd.vkCode == VK_OEM_PLUS.0 as u32 || kbd.vkCode == VK_ADD.0 as u32;
+                if is_plus_key {
+                    if wp == WM_KEYUP || wp == WM_SYSKEYUP {
+                        CTRL_PLUS_HELD.store(false, Ordering::SeqCst);
+                    } else if wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN {
+                        let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                        if ctrl_down
+                            && !should_suppress_shortcuts()
+                            && !CTRL_PLUS_HELD.swap(true, Ordering::SeqCst)
+                        {
+                            let msg_hwnd = HOOK_MSG_HWND.load(Ordering::SeqCst);
+                            if msg_hwnd != 0 {
+                                let _ = PostMessageW(
+                                    HWND(msg_hwnd as *mut c_void),
+                                    WM_ALARM_CTRL_PLUS,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
                         }
                     }
                 }
@@ -317,6 +340,11 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
             } else if msg.message == WM_ALARM_CTRL_PLUS {
                 if ALARM_RINGING_FLAG.load(Ordering::SeqCst) && !should_suppress_shortcuts() {
                     events.emit(AppEvent::Shortcut(ShortcutAction::DismissAlarm));
+                }
+            } else if msg.message == WM_VOL_HUD_EVENT {
+                if HUD_OSD_ENABLED.load(Ordering::Relaxed) {
+                    let _ = crate::win_sys::suppress_legacy_osd_window();
+                    events.emit(AppEvent::VolumeKeyPressed(msg.wParam.0 as u32));
                 }
             } else {
                 let _ = TranslateMessage(&msg);

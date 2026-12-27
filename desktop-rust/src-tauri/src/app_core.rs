@@ -21,6 +21,14 @@ use std::sync::{
     Arc, Mutex,
 };
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_lyrics_lang() -> String {
+    "id".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IslandSettings {
     pub theme_mode: String,
@@ -28,6 +36,16 @@ pub struct IslandSettings {
     pub monitor_mode: String,
     pub fullscreen_auto_hide: bool,
     pub auto_start: bool,
+    #[serde(default = "default_true")]
+    pub auto_lyrics: bool,
+    #[serde(default)]
+    pub lyrics_translate: bool,
+    #[serde(default = "default_lyrics_lang")]
+    pub lyrics_lang: String,
+    #[serde(default = "default_true")]
+    pub hud_osd: bool,
+    #[serde(default = "default_true")]
+    pub show_downloads_pill: bool,
 }
 
 impl Default for IslandSettings {
@@ -38,6 +56,11 @@ impl Default for IslandSettings {
             monitor_mode: "primary".to_string(),
             fullscreen_auto_hide: true,
             auto_start: win_sys::is_autostart_enabled(),
+            auto_lyrics: true,
+            lyrics_translate: false,
+            lyrics_lang: default_lyrics_lang(),
+            hud_osd: true,
+            show_downloads_pill: true,
         }
     }
 }
@@ -68,6 +91,36 @@ impl IslandSettings {
             .flatten()
             .map(|v| v != "0" && v != "false")
             .unwrap_or(true);
+        let auto_lyrics = db
+            .get_meta("island_auto_lyrics")
+            .ok()
+            .flatten()
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
+        let lyrics_translate = db
+            .get_meta("island_lyrics_translate")
+            .ok()
+            .flatten()
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+        let lyrics_lang = db
+            .get_meta("island_lyrics_lang")
+            .ok()
+            .flatten()
+            .filter(|v| v == "id" || v == "en")
+            .unwrap_or_else(default_lyrics_lang);
+        let hud_osd = db
+            .get_meta("island_hud_osd")
+            .ok()
+            .flatten()
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
+        let show_downloads_pill = db
+            .get_meta("island_show_downloads_pill")
+            .ok()
+            .flatten()
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
         let auto_start = win_sys::is_autostart_enabled();
         Self {
             theme_mode,
@@ -75,6 +128,11 @@ impl IslandSettings {
             monitor_mode,
             fullscreen_auto_hide,
             auto_start,
+            auto_lyrics,
+            lyrics_translate,
+            lyrics_lang,
+            hud_osd,
+            show_downloads_pill,
         }
     }
 
@@ -85,6 +143,20 @@ impl IslandSettings {
         db.set_meta(
             "island_fullscreen_hide",
             if self.fullscreen_auto_hide { "1" } else { "0" },
+        )?;
+        db.set_meta("island_auto_lyrics", if self.auto_lyrics { "1" } else { "0" })?;
+        db.set_meta(
+            "island_lyrics_translate",
+            if self.lyrics_translate { "1" } else { "0" },
+        )?;
+        db.set_meta(
+            "island_lyrics_lang",
+            if self.lyrics_lang == "en" { "en" } else { "id" },
+        )?;
+        db.set_meta("island_hud_osd", if self.hud_osd { "1" } else { "0" })?;
+        db.set_meta(
+            "island_show_downloads_pill",
+            if self.show_downloads_pill { "1" } else { "0" },
         )?;
         let _ = win_sys::set_autostart_enabled(self.auto_start);
         Ok(())
@@ -143,6 +215,7 @@ impl AppCore {
             .start(self.events.clone(), self.force_exit.clone());
         self.notif_router
             .start(self.events.clone(), self.force_exit.clone());
+        win32_notch::set_hud_osd_enabled(self.settings().hud_osd);
         win32_notch::start_shortcut_thread(self.events.clone(), self.force_exit.clone());
     }
 
@@ -165,6 +238,7 @@ impl AppCore {
             g.clone()
         };
         next.save(&self.db)?;
+        win32_notch::set_hud_osd_enabled(next.hud_osd);
         self.events.emit(AppEvent::SettingsChanged);
         Ok(next)
     }

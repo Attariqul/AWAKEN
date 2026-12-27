@@ -137,6 +137,9 @@ mod host {
             self.vm.settings = self.core.settings();
             self.vm.memory = win_sys::memory_metrics();
             self.vm.pairing = self.core.get_pairing_session();
+            if let Ok(st) = self.core.screen_time_summary() {
+                self.vm.screen_time = Some(st);
+            }
             if let Ok(series) = self
                 .core
                 .finance_timeline(self.vm.timeline, None, self.vm.period_offset)
@@ -805,6 +808,12 @@ mod host {
                 }
                 ConsoleAction::ToggleFormOption => {
                     self.vm.form_flag = !self.vm.form_flag;
+                }
+                ConsoleAction::SelectScreenTimeDay(idx) => {
+                    self.vm.screen_time_selected_idx = Some(idx);
+                }
+                ConsoleAction::SelectDashActivityTab(t) => {
+                    self.vm.dash_activity_tab = t;
                 }
             }
             self.invalidate();

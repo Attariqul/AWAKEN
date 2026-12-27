@@ -90,52 +90,52 @@ impl ThemePalette {
     pub const fn dark() -> Self {
         Self {
             is_dark: true,
-            canvas: Rgba::hex(0x0B1120, 255),
-            surface: Rgba::hex(0x131C31, 255),
-            surface_elevated: Rgba::hex(0x1B2742, 255),
-            surface_subtle: Rgba::hex(0x0F172A, 255),
-            border: Rgba::hex(0x26334D, 255),
-            border_strong: Rgba::hex(0x334569, 255),
-            primary: Rgba::hex(0x3B82F6, 255),
-            primary_soft: Rgba::hex(0x1E3A8A, 255),
-            accent: Rgba::hex(0x10B981, 255),
-            accent_soft: Rgba::hex(0x064E3B, 255),
+            canvas: Rgba::hex(0x0E0E11, 255),
+            surface: Rgba::hex(0x141417, 255),
+            surface_elevated: Rgba::hex(0x1E1E23, 255),
+            surface_subtle: Rgba::hex(0x1A1A1E, 255),
+            border: Rgba::hex(0x232328, 255),
+            border_strong: Rgba::hex(0x32323A, 255),
+            primary: Rgba::hex(0xFAFAFA, 255),
+            primary_soft: Rgba::hex(0x1F1F24, 255),
+            accent: Rgba::hex(0x22C55E, 255),
+            accent_soft: Rgba::hex(0x0E2419, 255),
             warning: Rgba::hex(0xF59E0B, 255),
-            warning_soft: Rgba::hex(0x78350F, 255),
+            warning_soft: Rgba::hex(0x2B200B, 255),
             danger: Rgba::hex(0xEF4444, 255),
-            danger_soft: Rgba::hex(0x7F1D1D, 255),
-            text_primary: Rgba::hex(0xF8FAFC, 255),
-            text_secondary: Rgba::hex(0xCBD5E1, 255),
-            text_muted: Rgba::hex(0x94A3B8, 255),
-            sidebar: Rgba::hex(0x0E1526, 255),
-            notch_bg: Rgba::hex(0x090C12, 248),
-            notch_border: Rgba::hex(0x26334D, 210),
+            danger_soft: Rgba::hex(0x2A1416, 255),
+            text_primary: Rgba::hex(0xFAFAFA, 255),
+            text_secondary: Rgba::hex(0xA1A1AA, 255),
+            text_muted: Rgba::hex(0x71717A, 255),
+            sidebar: Rgba::hex(0x09090B, 255),
+            notch_bg: Rgba::hex(0x09090B, 250),
+            notch_border: Rgba::hex(0x26262C, 220),
         }
     }
 
     pub const fn light() -> Self {
         Self {
             is_dark: false,
-            canvas: Rgba::hex(0xF3F6FB, 255),
+            canvas: Rgba::hex(0xFAFAFA, 255),
             surface: Rgba::hex(0xFFFFFF, 255),
-            surface_elevated: Rgba::hex(0xF8FAFC, 255),
-            surface_subtle: Rgba::hex(0xEEF2F7, 255),
-            border: Rgba::hex(0xDCE3EE, 255),
-            border_strong: Rgba::hex(0xC4D0E2, 255),
-            primary: Rgba::hex(0x1D4ED8, 255),
-            primary_soft: Rgba::hex(0xDBEAFE, 255),
-            accent: Rgba::hex(0x059669, 255),
-            accent_soft: Rgba::hex(0xD1FAE5, 255),
+            surface_elevated: Rgba::hex(0xF4F4F5, 255),
+            surface_subtle: Rgba::hex(0xEFEFF1, 255),
+            border: Rgba::hex(0xE4E4E7, 255),
+            border_strong: Rgba::hex(0xD4D4D8, 255),
+            primary: Rgba::hex(0x09090B, 255),
+            primary_soft: Rgba::hex(0xE4E4E7, 255),
+            accent: Rgba::hex(0x16A34A, 255),
+            accent_soft: Rgba::hex(0xDCFCE7, 255),
             warning: Rgba::hex(0xD97706, 255),
             warning_soft: Rgba::hex(0xFEF3C7, 255),
             danger: Rgba::hex(0xDC2626, 255),
             danger_soft: Rgba::hex(0xFEE2E2, 255),
-            text_primary: Rgba::hex(0x0F172A, 255),
-            text_secondary: Rgba::hex(0x334155, 255),
-            text_muted: Rgba::hex(0x475569, 255),
-            sidebar: Rgba::hex(0xEAEFF7, 255),
-            notch_bg: Rgba::hex(0x0B0F17, 244),
-            notch_border: Rgba::hex(0x334155, 190),
+            text_primary: Rgba::hex(0x09090B, 255),
+            text_secondary: Rgba::hex(0x52525B, 255),
+            text_muted: Rgba::hex(0x71717A, 255),
+            sidebar: Rgba::hex(0xF4F4F5, 255),
+            notch_bg: Rgba::hex(0x09090B, 248),
+            notch_border: Rgba::hex(0x27272A, 210),
         }
     }
 
@@ -363,6 +363,10 @@ pub enum IconKind {
     MoreDots,
     SwitchArrows,
     PillShape,
+    Search,
+    InfoCircle,
+    GridDashboard,
+    SidebarToggle,
 }
 
 pub fn rrect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -541,19 +545,79 @@ impl<'a> Canvas<'a> {
         let is_dark = pal.canvas.r < 128;
         let track = if on {
             if is_dark {
-                Rgba::hex(0x3B82F6, 255)
+                Rgba::hex(0x22C55E, 255)
             } else {
-                Rgba::hex(0x0F172A, 255)
+                Rgba::hex(0x09090B, 255)
             }
         } else if is_dark {
-            Rgba::hex(0x334155, 255)
+            Rgba::hex(0x2A2A31, 255)
         } else {
-            Rgba::hex(0xD4D4CC, 255)
+            Rgba::hex(0xD4D4D8, 255)
         };
         let knob = Rgba::hex(0xFFFFFF, 255);
         self.fill_rrect(x, y, 38.0, 22.0, 11.0, track);
         let kx = if on { x + 18.0 } else { x + 2.0 };
         self.fill_circle(kx + 9.0, y + 11.0, 8.2, knob);
+    }
+
+    pub fn fill_vertical_gradient_path(
+        &mut self,
+        path: &Path,
+        top_y: f32,
+        bottom_y: f32,
+        top_col: Rgba,
+        bottom_col: Rgba,
+    ) {
+        let s = self.scale;
+        let Some(shader) = tiny_skia::LinearGradient::new(
+            tiny_skia::Point::from_xy(0.0, top_y * s),
+            tiny_skia::Point::from_xy(0.0, bottom_y * s),
+            vec![
+                tiny_skia::GradientStop::new(0.0, top_col.to_skia()),
+                tiny_skia::GradientStop::new(1.0, bottom_col.to_skia()),
+            ],
+            tiny_skia::SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Default::default()
+        };
+        self.pm
+            .fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    /// Right-aligned circular emerald/red arrow badge + colored label (mirrors reference dashboard KPI chips).
+    pub fn draw_delta_badge(
+        &mut self,
+        fonts: &mut FontBook,
+        right_x: f32,
+        cy: f32,
+        label: &str,
+        positive: bool,
+    ) {
+        let col = if positive {
+            Rgba::hex(0x22C55E, 255)
+        } else {
+            Rgba::hex(0xEF4444, 255)
+        };
+        let tw = fonts.measure(label, FontFace::InterSemi, 10.5);
+        let lx = right_x - tw;
+        let cx = lx - 10.5;
+        self.fill_circle(cx, cy, 6.0, col);
+        let arrow_col = Rgba::hex(0x09090B, 255);
+        self.draw_line(cx, cy - 2.6, cx, cy + 2.6, 1.35, arrow_col);
+        if positive {
+            self.draw_line(cx - 2.2, cy - 0.6, cx, cy - 2.8, 1.35, arrow_col);
+            self.draw_line(cx + 2.2, cy - 0.6, cx, cy - 2.8, 1.35, arrow_col);
+        } else {
+            self.draw_line(cx - 2.2, cy + 0.6, cx, cy + 2.8, 1.35, arrow_col);
+            self.draw_line(cx + 2.2, cy + 0.6, cx, cy + 2.8, 1.35, arrow_col);
+        }
+        self.draw_text(fonts, label, lx, cy + 3.6, FontFace::InterSemi, 10.5, col);
     }
 
     /// 6-bar rounded mint/teal waveform equalizer modeled directly on Luna Land.
@@ -1366,6 +1430,27 @@ impl<'a> Canvas<'a> {
             IconKind::PillShape => {
                 self.stroke_rrect(cx - r * 0.90, cy - r * 0.44, r * 1.80, r * 0.88, r * 0.44, sw, color);
                 self.fill_circle(cx + r * 0.42, cy, r * 0.16, color);
+            }
+            IconKind::Search => {
+                self.stroke_circle(cx - r * 0.14, cy - r * 0.14, r * 0.56, sw, color);
+                self.draw_line(cx + r * 0.28, cy + r * 0.28, cx + r * 0.80, cy + r * 0.80, sw, color);
+            }
+            IconKind::InfoCircle => {
+                self.stroke_circle(cx, cy, r * 0.80, sw * 0.92, color);
+                self.fill_circle(cx, cy - r * 0.34, (sw * 0.52).max(0.8), color);
+                self.draw_line(cx, cy - r * 0.04, cx, cy + r * 0.42, sw * 0.92, color);
+            }
+            IconKind::GridDashboard => {
+                let b = r * 0.72;
+                let g = r * 0.14;
+                self.stroke_rrect(cx - g - b, cy - g - b, b, b, r * 0.18, sw * 0.92, color);
+                self.stroke_rrect(cx + g, cy - g - b, b, b, r * 0.18, sw * 0.92, color);
+                self.stroke_rrect(cx - g - b, cy + g, b, b, r * 0.18, sw * 0.92, color);
+                self.stroke_rrect(cx + g, cy + g, b, b, r * 0.18, sw * 0.92, color);
+            }
+            IconKind::SidebarToggle => {
+                self.stroke_rrect(cx - r * 0.86, cy - r * 0.68, r * 1.72, r * 1.36, r * 0.26, sw * 0.95, color);
+                self.draw_line(cx - r * 0.28, cy - r * 0.66, cx - r * 0.28, cy + r * 0.66, sw * 0.95, color);
             }
         }
     }

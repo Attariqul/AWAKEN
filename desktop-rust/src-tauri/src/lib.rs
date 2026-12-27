@@ -14,6 +14,7 @@ mod lyrics;
 mod media_privacy;
 mod models;
 mod schedule_import;
+mod screen_time;
 mod streak;
 mod sync;
 mod tests;

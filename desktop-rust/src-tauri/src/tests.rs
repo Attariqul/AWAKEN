@@ -1016,4 +1016,49 @@ mod tests {
         assert_eq!(count, 7, "7 multi-resolution frames (16..256)");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn screen_time_format_duration_and_friendly_process_names() {
+        use crate::screen_time::{format_duration_id, friendly_process_name};
+
+        assert_eq!(format_duration_id(0), "0m");
+        assert_eq!(format_duration_id(2280), "38m");
+        assert_eq!(format_duration_id(7200), "2j");
+        assert_eq!(format_duration_id(16920), "4j 42m");
+        assert_eq!(friendly_process_name(r"C:\Program Files\Microsoft VS Code\Code.exe"), "VS Code");
+        assert_eq!(friendly_process_name("chrome.exe"), "Chrome");
+        assert_eq!(friendly_process_name("WindowsTerminal.exe"), "Terminal");
+        assert_eq!(friendly_process_name("customapp.exe"), "Customapp");
+    }
+
+    #[test]
+    fn screen_time_daily_upsert_and_14d_summary_math() {
+        use crate::db::AppDatabase;
+        use std::collections::HashMap;
+
+        let db = AppDatabase::open_in_memory(Some("pc-test"), Some("PC"), Some("windows"))
+            .expect("open in-memory db");
+
+        let mut d1_apps = HashMap::new();
+        d1_apps.insert("VS Code".into(), 3600i64);
+        d1_apps.insert("Chrome".into(), 1800i64);
+        db.add_screen_time("2026-12-20", 5400, &d1_apps).unwrap();
+
+        let mut d2_apps = HashMap::new();
+        d2_apps.insert("VS Code".into(), 4800i64);
+        d2_apps.insert("Spotify".into(), 1200i64);
+        db.add_screen_time("2026-12-27", 6000, &d2_apps).unwrap();
+
+        let mut d2_more = HashMap::new();
+        d2_more.insert("VS Code".into(), 600i64);
+        db.add_screen_time("2026-12-27", 600, &d2_more).unwrap();
+
+        let sum = db.get_screen_time_summary("2026-12-27", 14).unwrap();
+        assert_eq!(sum.points.len(), 14);
+        assert_eq!(sum.total_14d_seconds, 12000);
+        assert_eq!(sum.today_seconds, 6600);
+        assert_eq!(sum.top_apps_today[0].app_name, "VS Code");
+        assert_eq!(sum.top_apps_today[0].active_seconds, 5400);
+        assert!(sum.delta_pct > 20.0, "expected positive 7d delta, got {}", sum.delta_pct);
+    }
 }

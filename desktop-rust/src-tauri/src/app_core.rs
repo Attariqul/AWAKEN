@@ -7,6 +7,7 @@ use crate::finance;
 use crate::media_privacy::MediaPrivacyMonitor;
 use crate::models::*;
 use crate::schedule_import;
+use crate::screen_time::{ScreenTimeSummary, ScreenTimeTracker};
 use crate::streak;
 use crate::sync::{self, SyncManager};
 use crate::win32_notch;
@@ -170,6 +171,7 @@ pub struct AppCore {
     pub privacy: MediaPrivacyMonitor,
     pub notif_router: WinNotificationRouter,
     pub ai_tokens: AiTokenMonitor,
+    pub screen_time: ScreenTimeTracker,
     pub events: EventBus,
     pub rt: tokio::runtime::Runtime,
     pub force_exit: Arc<AtomicBool>,
@@ -185,6 +187,7 @@ impl AppCore {
         let privacy = MediaPrivacyMonitor::new();
         let notif_router = WinNotificationRouter::new(db.clone(), alarm.clone());
         let ai_tokens = AiTokenMonitor::new(db.clone(), alarm.clone());
+        let screen_time = ScreenTimeTracker::new(db.clone());
         let settings = IslandSettings::load(&db);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -200,6 +203,7 @@ impl AppCore {
             privacy,
             notif_router,
             ai_tokens,
+            screen_time,
             events,
             rt,
             force_exit: Arc::new(AtomicBool::new(false)),
@@ -215,8 +219,15 @@ impl AppCore {
             .start(self.events.clone(), self.force_exit.clone());
         self.notif_router
             .start(self.events.clone(), self.force_exit.clone());
+        self.screen_time
+            .start(self.events.clone(), self.force_exit.clone());
         win32_notch::set_hud_osd_enabled(self.settings().hud_osd);
         win32_notch::start_shortcut_thread(self.events.clone(), self.force_exit.clone());
+    }
+
+    pub fn screen_time_summary(&self) -> Result<ScreenTimeSummary, String> {
+        let today = finance::today_local_ymd();
+        self.db.get_screen_time_summary(&today, 14)
     }
 
     pub fn request_exit(&self) {

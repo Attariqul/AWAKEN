@@ -793,7 +793,7 @@ impl IslandRenderer {
             };
             let bw = self.fonts.measure(&badge, FontFace::InterBold, 9.2) + 9.0;
             let bx = clk_x - 6.0 - bw;
-            c.fill_rrect(bx, cy - 7.5, bw, 15.0, 7.5, Rgba::hex(0x2563EB, 255));
+            c.fill_rrect(bx, cy - 7.5, bw, 15.0, 7.5, Rgba::hex(0x2A2A32, 255));
             c.draw_text_centered(
                 &mut self.fonts,
                 &badge,
@@ -848,7 +848,7 @@ impl IslandRenderer {
             );
             c.stroke_rrect(x, y, size, size, r, 0.8, Rgba::hex(0xFFFFFF, 35));
         } else {
-            c.fill_rrect(x, y, size, size, r, Rgba::hex(0x1E293B, 240));
+            c.fill_rrect(x, y, size, size, r, Rgba::hex(0x1F1F24, 240));
             c.draw_icon(
                 IconKind::Music,
                 x + size * 0.5,
@@ -892,7 +892,7 @@ impl IslandRenderer {
                 );
                 let bx = x + 46.0;
                 let bw = (w - 108.0).max(80.0);
-                c.fill_rrect(bx, cy - 3.5, bw, 7.0, 3.5, Rgba::hex(0x1E293B, 255));
+                c.fill_rrect(bx, cy - 3.5, bw, 7.0, 3.5, Rgba::hex(0x1F1F24, 255));
                 let fill = if *muted { 0.0 } else { (*pct as f32 / 100.0).clamp(0.0, 1.0) };
                 if fill > 0.01 {
                     c.fill_rrect(bx, cy - 3.5, (bw * fill).max(6.0), 7.0, 3.5, col);
@@ -909,7 +909,7 @@ impl IslandRenderer {
                 c.draw_icon(IconKind::Brightness, x + 24.0, cy, 16.0, col);
                 let bx = x + 46.0;
                 let bw = (w - 108.0).max(80.0);
-                c.fill_rrect(bx, cy - 3.5, bw, 7.0, 3.5, Rgba::hex(0x1E293B, 255));
+                c.fill_rrect(bx, cy - 3.5, bw, 7.0, 3.5, Rgba::hex(0x1F1F24, 255));
                 let fill = (*pct as f32 / 100.0).clamp(0.0, 1.0);
                 if fill > 0.01 {
                     c.fill_rrect(bx, cy - 3.5, (bw * fill).max(6.0), 7.0, 3.5, col);
@@ -961,7 +961,7 @@ impl IslandRenderer {
                 };
                 c.draw_text(&mut self.fonts, sub, x + 46.0, cy + 13.5, FontFace::InterReg, 9.5, Rgba::hex(0x94A3B8, 255));
                 if let Some(p) = battery_pct {
-                    c.fill_rrect(x + w - 54.0, cy - 9.0, 40.0, 18.0, 9.0, Rgba::hex(0x1E293B, 255));
+                    c.fill_rrect(x + w - 54.0, cy - 9.0, 40.0, 18.0, 9.0, Rgba::hex(0x1F1F24, 255));
                     c.draw_text_centered(&mut self.fonts, &format!("{p}%"), x + w - 34.0, cy + 3.5, FontFace::GeistSemi, 10.0, col);
                 }
             }
@@ -1193,7 +1193,7 @@ impl IslandRenderer {
             let px = tx;
             let pw = max_w;
             let py = y + 58.0;
-            c.fill_rrect(px, py, pw, 3.0, 1.5, Rgba::hex(0x1E293B, 255));
+            c.fill_rrect(px, py, pw, 3.0, 1.5, Rgba::hex(0x1F1F24, 255));
             if vm.media.duration > 0.5 {
                 let frac = (vm.media_pos / vm.media.duration).clamp(0.0, 1.0) as f32;
                 c.fill_rrect(px, py, (pw * frac).max(3.0), 3.0, 1.5, Rgba::hex(0x34D399, 255));
@@ -1203,7 +1203,7 @@ impl IslandRenderer {
             let bx_next = x + w - 40.0;
             let bx_pp = bx_next - 32.0;
             let bx_prev = bx_pp - 32.0;
-            self.draw_icon_btn(c, vm.hover_pos, bx_prev, by, 26.0, IconKind::SkipPrev, Rgba::hex(0x1E293B, 220), Rgba::hex(0xE2E8F0, 255));
+            self.draw_icon_btn(c, vm.hover_pos, bx_prev, by, 26.0, IconKind::SkipPrev, Rgba::hex(0x1F1F24, 220), Rgba::hex(0xE2E8F0, 255));
             hits.push(HitRect { x: bx_prev, y: by, w: 26.0, h: 26.0, action: IslandAction::MediaPrev });
             self.draw_icon_btn(
                 c,
@@ -1212,11 +1212,11 @@ impl IslandRenderer {
                 by,
                 26.0,
                 if vm.media.playing { IconKind::Pause } else { IconKind::Play },
-                Rgba::hex(0x2563EB, 240),
+                Rgba::hex(0x2A2A32, 240),
                 Rgba::hex(0xFFFFFF, 255),
             );
             hits.push(HitRect { x: bx_pp, y: by, w: 26.0, h: 26.0, action: IslandAction::MediaPlayPause });
-            self.draw_icon_btn(c, vm.hover_pos, bx_next, by, 26.0, IconKind::SkipNext, Rgba::hex(0x1E293B, 220), Rgba::hex(0xE2E8F0, 255));
+            self.draw_icon_btn(c, vm.hover_pos, bx_next, by, 26.0, IconKind::SkipNext, Rgba::hex(0x1F1F24, 220), Rgba::hex(0xE2E8F0, 255));
             hits.push(HitRect { x: bx_next, y: by, w: 26.0, h: 26.0, action: IslandAction::MediaNext });
             hits.push(HitRect { x, y, w: w - 116.0, h, action: IslandAction::Expand });
             return;
@@ -1307,7 +1307,7 @@ impl IslandRenderer {
             btn_y,
             26.0,
             IconKind::Plus,
-            Rgba::hex(0x1E293B, 230),
+            Rgba::hex(0x1F1F24, 230),
             Rgba::hex(0xF8FAFC, 255),
         );
         hits.push(HitRect {
@@ -1325,7 +1325,7 @@ impl IslandRenderer {
             btn_y,
             26.0,
             IconKind::Expand,
-            Rgba::hex(0x1E3A8A, 230),
+            Rgba::hex(0x27272C, 230),
             Rgba::hex(0x93C5FD, 255),
         );
         hits.push(HitRect {
@@ -1361,7 +1361,7 @@ impl IslandRenderer {
             return;
         };
         let pad = 16.0;
-        c.fill_circle(x + pad + 5.0, y + 21.0, 4.5, Rgba::hex(0x3B82F6, 255));
+        c.fill_circle(x + pad + 5.0, y + 21.0, 4.5, Rgba::hex(0xFAFAFA, 255));
         c.draw_text_ellipsized(
             &mut self.fonts,
             &toast.app_name,
@@ -1381,7 +1381,7 @@ impl IslandRenderer {
             y + 11.0,
             20.0,
             IconKind::Close,
-            Rgba::hex(0x1E293B, 220),
+            Rgba::hex(0x1F1F24, 220),
             Rgba::hex(0xCBD5E1, 255),
         );
         hits.push(HitRect {
@@ -1401,7 +1401,7 @@ impl IslandRenderer {
                 y + 11.0,
                 20.0,
                 IconKind::ChevronRight,
-                Rgba::hex(0x1E293B, 220),
+                Rgba::hex(0x1F1F24, 220),
                 Rgba::hex(0xE2E8F0, 255),
             );
             hits.push(HitRect {
@@ -1431,7 +1431,7 @@ impl IslandRenderer {
                 y + 11.0,
                 20.0,
                 IconKind::ChevronLeft,
-                Rgba::hex(0x1E293B, 220),
+                Rgba::hex(0x1F1F24, 220),
                 Rgba::hex(0xE2E8F0, 255),
             );
             hits.push(HitRect {
@@ -1482,9 +1482,9 @@ impl IslandRenderer {
                 22.0,
                 8.0,
                 if hov {
-                    Rgba::hex(0x2563EB, 220)
+                    Rgba::hex(0x2A2A32, 220)
                 } else {
-                    Rgba::hex(0x1E293B, 210)
+                    Rgba::hex(0x1F1F24, 210)
                 },
             );
             c.draw_text_centered(
@@ -1507,7 +1507,7 @@ impl IslandRenderer {
         }
 
         let bar_w = (w - pad * 2.0).max(10.0);
-        c.fill_rrect(x + pad, y + h - 9.0, bar_w, 3.0, 1.5, Rgba::hex(0x1E293B, 220));
+        c.fill_rrect(x + pad, y + h - 9.0, bar_w, 3.0, 1.5, Rgba::hex(0x1F1F24, 220));
         c.fill_rrect(
             x + pad,
             y + h - 9.0,
@@ -1517,7 +1517,7 @@ impl IslandRenderer {
             if vm.toast_paused {
                 Rgba::hex(0xF59E0B, 255)
             } else {
-                Rgba::hex(0x3B82F6, 255)
+                Rgba::hex(0xFAFAFA, 255)
             },
         );
     }
@@ -1602,7 +1602,7 @@ impl IslandRenderer {
         });
 
         let x1 = x0 + bw + gap;
-        c.fill_rrect(x1, by, bw, bh, 12.0, Rgba::hex(0x1E293B, 255));
+        c.fill_rrect(x1, by, bw, bh, 12.0, Rgba::hex(0x1F1F24, 255));
         c.stroke_rrect(x1, by, bw, bh, 12.0, 1.0, Rgba::hex(0x475569, 255));
         c.draw_text_centered(
             &mut self.fonts,
@@ -1671,11 +1671,11 @@ impl IslandRenderer {
             let tw = self.fonts.measure(lbl, FontFace::InterSemi, 10.5) + 15.0 + extra;
             let hov = point_in(vm.hover_pos, tx, top_y, tw, 26.0);
             let bg = if active {
-                Rgba::hex(0x2563EB, 240)
+                Rgba::hex(0x2A2A32, 240)
             } else if hov {
-                Rgba::hex(0x1E293B, 235)
+                Rgba::hex(0x1F1F24, 235)
             } else {
-                Rgba::hex(0x131C31, 200)
+                Rgba::hex(0x141417, 200)
             };
             c.fill_rrect(tx, top_y, tw, 26.0, 9.0, bg);
             c.draw_text(
@@ -1721,7 +1721,7 @@ impl IslandRenderer {
             top_y,
             26.0,
             IconKind::ChevronUp,
-            Rgba::hex(0x1E293B, 220),
+            Rgba::hex(0x1F1F24, 220),
             Rgba::hex(0xE2E8F0, 255),
         );
         hits.push(HitRect {
@@ -1740,8 +1740,8 @@ impl IslandRenderer {
             top_y,
             26.0,
             IconKind::Expand,
-            Rgba::hex(0x1E3A8A, 230),
-            Rgba::hex(0x93C5FD, 255),
+            Rgba::hex(0x27272C, 230),
+            Rgba::hex(0xE4E4E7, 255),
         );
         hits.push(HitRect {
             x: con_x,
@@ -1757,7 +1757,7 @@ impl IslandRenderer {
             x + w - pad,
             top_y + 34.0,
             1.0,
-            Rgba::hex(0x1E293B, 255),
+            Rgba::hex(0x1F1F24, 255),
         );
 
         let cx = x + pad;
@@ -1786,8 +1786,8 @@ impl IslandRenderer {
         _h: f32,
         hits: &mut Vec<HitRect>,
     ) {
-        c.fill_rrect(x, y, w, 34.0, 10.0, Rgba::hex(0x131C31, 235));
-        c.stroke_rrect(x, y, w, 34.0, 10.0, 1.0, Rgba::hex(0x26334D, 180));
+        c.fill_rrect(x, y, w, 34.0, 10.0, Rgba::hex(0x141417, 235));
+        c.stroke_rrect(x, y, w, 34.0, 10.0, 1.0, Rgba::hex(0x27272C, 180));
         let mic_fg = if vm.privacy.mic_muted {
             Rgba::hex(0xF87171, 255)
         } else if vm.privacy.mic_active {
@@ -1856,8 +1856,8 @@ impl IslandRenderer {
         let half = (w - 10.0) * 0.5;
         let card_h = 88.0;
 
-        c.fill_rrect(x, row2_y, half, card_h, 12.0, Rgba::hex(0x131C31, 240));
-        c.stroke_rrect(x, row2_y, half, card_h, 12.0, 1.0, Rgba::hex(0x26334D, 200));
+        c.fill_rrect(x, row2_y, half, card_h, 12.0, Rgba::hex(0x141417, 240));
+        c.stroke_rrect(x, row2_y, half, card_h, 12.0, 1.0, Rgba::hex(0x27272C, 200));
         c.draw_icon(IconKind::Wallet, x + 18.0, row2_y + 18.0, 13.0, Rgba::hex(0x60A5FA, 255));
         c.draw_text(&mut self.fonts, "SALDO TOTAL", x + 31.0, row2_y + 22.0, FontFace::InterSemi, 9.5, Rgba::hex(0x94A3B8, 255));
         let (bal_str, inc_str, exp_str) = if let Some(ref s) = vm.snapshot {
@@ -1889,8 +1889,8 @@ impl IslandRenderer {
         });
 
         let ax = x + half + 10.0;
-        c.fill_rrect(ax, row2_y, half, card_h, 12.0, Rgba::hex(0x131C31, 240));
-        c.stroke_rrect(ax, row2_y, half, card_h, 12.0, 1.0, Rgba::hex(0x26334D, 200));
+        c.fill_rrect(ax, row2_y, half, card_h, 12.0, Rgba::hex(0x141417, 240));
+        c.stroke_rrect(ax, row2_y, half, card_h, 12.0, 1.0, Rgba::hex(0x27272C, 200));
         if let Some(ai) = vm.primary_ai_account() {
             let pcol = provider_color(&ai.account.provider);
             c.draw_ai_provider_icon(&ai.account.provider, ax + 18.0, row2_y + 18.0, 11.5, true);
@@ -1912,7 +1912,7 @@ impl IslandRenderer {
                 .unwrap_or_else(|| format!("{pct:.0}%"));
             c.draw_text(&mut self.fonts, &main_val, ax + 12.0, row2_y + 49.0, FontFace::GeistSemi, 19.0, Rgba::hex(0xF8FAFC, 255));
             let bar_w = half - 24.0;
-            c.fill_rrect(ax + 12.0, row2_y + 57.0, bar_w, 5.0, 2.5, Rgba::hex(0x1E293B, 255));
+            c.fill_rrect(ax + 12.0, row2_y + 57.0, bar_w, 5.0, 2.5, Rgba::hex(0x1F1F24, 255));
             c.fill_rrect(
                 ax + 12.0,
                 row2_y + 57.0,
@@ -1938,8 +1938,8 @@ impl IslandRenderer {
 
         let row3_y = row2_y + card_h + 10.0;
         let row3_h = 128.0;
-        c.fill_rrect(x, row3_y, half, row3_h, 12.0, Rgba::hex(0x131C31, 240));
-        c.stroke_rrect(x, row3_y, half, row3_h, 12.0, 1.0, Rgba::hex(0x26334D, 200));
+        c.fill_rrect(x, row3_y, half, row3_h, 12.0, Rgba::hex(0x141417, 240));
+        c.stroke_rrect(x, row3_y, half, row3_h, 12.0, 1.0, Rgba::hex(0x27272C, 200));
         c.draw_icon(IconKind::Flame, x + 18.0, row3_y + 18.0, 13.0, Rgba::hex(0xF59E0B, 255));
         c.draw_text(&mut self.fonts, "HABIT HARI INI", x + 31.0, row3_y + 22.0, FontFace::InterSemi, 9.5, Rgba::hex(0x94A3B8, 255));
 
@@ -1963,7 +1963,7 @@ impl IslandRenderer {
                     if done {
                         Rgba::hex(0x064E3B, 170)
                     } else {
-                        Rgba::hex(0x0F172A, 220)
+                        Rgba::hex(0x0E0E11, 220)
                     },
                 );
                 c.draw_text_ellipsized(
@@ -1998,8 +1998,8 @@ impl IslandRenderer {
             }
         }
 
-        c.fill_rrect(ax, row3_y, half, row3_h, 12.0, Rgba::hex(0x131C31, 240));
-        c.stroke_rrect(ax, row3_y, half, row3_h, 12.0, 1.0, Rgba::hex(0x26334D, 200));
+        c.fill_rrect(ax, row3_y, half, row3_h, 12.0, Rgba::hex(0x141417, 240));
+        c.stroke_rrect(ax, row3_y, half, row3_h, 12.0, 1.0, Rgba::hex(0x27272C, 200));
         c.draw_icon(IconKind::Calendar, ax + 18.0, row3_y + 18.0, 13.0, Rgba::hex(0x38BDF8, 255));
         c.draw_text(&mut self.fonts, "JADWAL HARI INI", ax + 31.0, row3_y + 22.0, FontFace::InterSemi, 9.5, Rgba::hex(0x94A3B8, 255));
         if let Some(ref snap) = vm.snapshot {
@@ -2015,7 +2015,7 @@ impl IslandRenderer {
                 c.draw_text(&mut self.fonts, "Tidak ada jadwal hari ini.", ax + 12.0, sy + 16.0, FontFace::InterReg, 11.0, Rgba::hex(0x64748B, 255));
             }
             for s in items.into_iter().take(3) {
-                c.fill_rrect(ax + 10.0, sy, half - 20.0, 26.0, 7.0, Rgba::hex(0x0F172A, 220));
+                c.fill_rrect(ax + 10.0, sy, half - 20.0, 26.0, 7.0, Rgba::hex(0x0E0E11, 220));
                 c.draw_text(&mut self.fonts, &s.start_time, ax + 17.0, sy + 17.0, FontFace::GeistSemi, 10.0, Rgba::hex(0x38BDF8, 255));
                 c.draw_text_ellipsized(&mut self.fonts, &s.title, ax + 54.0, sy + 17.0, FontFace::InterMed, 10.5, half - 74.0, Rgba::hex(0xE2E8F0, 255));
                 sy += 30.0;
@@ -2051,7 +2051,7 @@ impl IslandRenderer {
             Rgba::hex(0x94A3B8, 255),
         );
         let clr_x = x + w - 72.0;
-        c.fill_rrect(clr_x, y, 72.0, 22.0, 7.0, Rgba::hex(0x1E293B, 230));
+        c.fill_rrect(clr_x, y, 72.0, 22.0, 7.0, Rgba::hex(0x1F1F24, 230));
         c.draw_text_centered(&mut self.fonts, "Bersihkan", clr_x + 36.0, y + 14.5, FontFace::InterMed, 10.0, Rgba::hex(0xCBD5E1, 255));
         hits.push(HitRect {
             x: clr_x,
@@ -2062,7 +2062,7 @@ impl IslandRenderer {
         });
 
         let rd_x = clr_x - 86.0;
-        c.fill_rrect(rd_x, y, 80.0, 22.0, 7.0, Rgba::hex(0x1E3A8A, 220));
+        c.fill_rrect(rd_x, y, 80.0, 22.0, 7.0, Rgba::hex(0x27272C, 220));
         c.draw_text_centered(&mut self.fonts, "Tandai Baca", rd_x + 40.0, y + 14.5, FontFace::InterMed, 10.0, Rgba::hex(0x93C5FD, 255));
         hits.push(HitRect {
             x: rd_x,
@@ -2075,7 +2075,7 @@ impl IslandRenderer {
         let list_y = y + 30.0;
         let max_rows_h = h - 32.0;
         if vm.notifications.is_empty() {
-            c.fill_rrect(x, list_y + 12.0, w, 90.0, 12.0, Rgba::hex(0x131C31, 180));
+            c.fill_rrect(x, list_y + 12.0, w, 90.0, 12.0, Rgba::hex(0x141417, 180));
             c.draw_icon(IconKind::Bell, x + w * 0.5, list_y + 42.0, 22.0, Rgba::hex(0x475569, 255));
             c.draw_text_centered(&mut self.fonts, "Tidak ada notifikasi baru", x + w * 0.5, list_y + 72.0, FontFace::InterMed, 12.0, Rgba::hex(0x94A3B8, 255));
             return;
@@ -2088,13 +2088,13 @@ impl IslandRenderer {
                 break;
             }
             let bg = if n.is_read {
-                Rgba::hex(0x0F172A, 210)
+                Rgba::hex(0x0E0E11, 210)
             } else {
-                Rgba::hex(0x1B2742, 240)
+                Rgba::hex(0x1E1E23, 240)
             };
             c.fill_rrect(x, ry, w, 44.0, 9.0, bg);
             if !n.is_read {
-                c.fill_circle(x + 10.0, ry + 22.0, 3.0, Rgba::hex(0x3B82F6, 255));
+                c.fill_circle(x + 10.0, ry + 22.0, 3.0, Rgba::hex(0xFAFAFA, 255));
             }
             let tx = x + 20.0;
             c.draw_text_ellipsized(&mut self.fonts, &n.title, tx, ry + 18.0, FontFace::InterSemi, 11.5, w - 58.0, Rgba::hex(0xF8FAFC, 255));
@@ -2107,7 +2107,7 @@ impl IslandRenderer {
                 ry + 12.0,
                 20.0,
                 IconKind::Close,
-                Rgba::hex(0x1E293B, 180),
+                Rgba::hex(0x1F1F24, 180),
                 Rgba::hex(0x94A3B8, 255),
             );
             hits.push(HitRect {
@@ -2148,7 +2148,7 @@ impl IslandRenderer {
             cy += 24.0;
         } else {
             for a in active_alarms.into_iter().take(2) {
-                c.fill_rrect(x, cy, w, 30.0, 8.0, Rgba::hex(0x131C31, 235));
+                c.fill_rrect(x, cy, w, 30.0, 8.0, Rgba::hex(0x141417, 235));
                 c.draw_icon(IconKind::Alarm, x + 15.0, cy + 15.0, 13.0, Rgba::hex(0xF59E0B, 255));
                 c.draw_text(&mut self.fonts, &a.time_hhmm, x + 28.0, cy + 19.0, FontFace::GeistSemi, 12.0, Rgba::hex(0xFEF3C7, 255));
                 c.draw_text_ellipsized(&mut self.fonts, &a.title, x + 78.0, cy + 19.0, FontFace::InterMed, 11.0, w - 120.0, Rgba::hex(0xE2E8F0, 255));
@@ -2170,7 +2170,7 @@ impl IslandRenderer {
             if cy + 32.0 > y + h {
                 break;
             }
-            c.fill_rrect(x, cy, w, 28.0, 8.0, Rgba::hex(0x131C31, 235));
+            c.fill_rrect(x, cy, w, 28.0, 8.0, Rgba::hex(0x141417, 235));
             c.draw_text(
                 &mut self.fonts,
                 &format!("{} {}", weekday_short_id(s.day_of_week), s.start_time),
@@ -2454,7 +2454,7 @@ impl IslandRenderer {
                 sw,
                 25.0,
                 8.0,
-                if active { Rgba::hex(0x1E3A8A, 245) } else { Rgba::hex(0x131C31, 220) },
+                if active { Rgba::hex(0x27272C, 245) } else { Rgba::hex(0x141417, 220) },
             );
             c.stroke_rrect(
                 sx,
@@ -2463,7 +2463,7 @@ impl IslandRenderer {
                 25.0,
                 8.0,
                 1.0,
-                if active { Rgba::hex(0x3B82F6, 200) } else { Rgba::hex(0x26334D, 160) },
+                if active { Rgba::hex(0xFAFAFA, 200) } else { Rgba::hex(0x27272C, 160) },
             );
             c.draw_text_centered(&mut self.fonts, lbl, sx + sw * 0.5, y + 16.0, FontFace::InterSemi, 10.5, if active { Rgba::hex(0xFFFFFF, 255) } else { Rgba::hex(0xCBD5E1, 255) });
             hits.push(HitRect { x: sx, y, w: sw, h: 25.0, action: IslandAction::SelectControlSubTab(st) });
@@ -2484,30 +2484,30 @@ impl IslandRenderer {
                 let gap = 10.0;
                 let half = (w - gap) * 0.5;
                 // CPU Card
-                c.fill_rrect(x, cy, half, 66.0, 11.0, Rgba::hex(0x131C31, 240));
-                c.stroke_rrect(x, cy, half, 66.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                c.fill_rrect(x, cy, half, 66.0, 11.0, Rgba::hex(0x141417, 240));
+                c.stroke_rrect(x, cy, half, 66.0, 11.0, 1.0, Rgba::hex(0x27272C, 180));
                 c.draw_icon(IconKind::Cpu, x + 22.0, cy + 23.0, 15.0, Rgba::hex(0x38BDF8, 255));
                 c.draw_text(&mut self.fonts, "CPU", x + 36.0, cy + 27.0, FontFace::InterSemi, 11.5, Rgba::hex(0xCBD5E1, 255));
                 c.draw_text(&mut self.fonts, &format!("{}%", vm.sys_stats.cpu_pct), x + half - 46.0, cy + 28.0, FontFace::GeistSemi, 14.0, Rgba::hex(0xF8FAFC, 255));
-                c.fill_rrect(x + 14.0, cy + 44.0, half - 28.0, 8.0, 4.0, Rgba::hex(0x1E293B, 255));
+                c.fill_rrect(x + 14.0, cy + 44.0, half - 28.0, 8.0, 4.0, Rgba::hex(0x1F1F24, 255));
                 let cw_fill = ((half - 28.0) * vm.sys_stats.cpu_pct as f32 / 100.0).max(4.0);
                 c.fill_rrect(x + 14.0, cy + 44.0, cw_fill, 8.0, 4.0, Rgba::hex(0x38BDF8, 255));
 
                 // RAM Card
                 let rx = x + half + gap;
-                c.fill_rrect(rx, cy, half, 66.0, 11.0, Rgba::hex(0x131C31, 240));
-                c.stroke_rrect(rx, cy, half, 66.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                c.fill_rrect(rx, cy, half, 66.0, 11.0, Rgba::hex(0x141417, 240));
+                c.stroke_rrect(rx, cy, half, 66.0, 11.0, 1.0, Rgba::hex(0x27272C, 180));
                 c.draw_text(&mut self.fonts, &format!("RAM · {:.1}/{:.0} GB", vm.sys_stats.ram_used_gb, vm.sys_stats.ram_total_gb), rx + 14.0, cy + 27.0, FontFace::InterSemi, 11.0, Rgba::hex(0xCBD5E1, 255));
                 c.draw_text(&mut self.fonts, &format!("{}%", vm.sys_stats.ram_pct), rx + half - 46.0, cy + 28.0, FontFace::GeistSemi, 14.0, Rgba::hex(0xF8FAFC, 255));
-                c.fill_rrect(rx + 14.0, cy + 44.0, half - 28.0, 8.0, 4.0, Rgba::hex(0x1E293B, 255));
+                c.fill_rrect(rx + 14.0, cy + 44.0, half - 28.0, 8.0, 4.0, Rgba::hex(0x1F1F24, 255));
                 let rw_fill = ((half - 28.0) * vm.sys_stats.ram_pct as f32 / 100.0).max(4.0);
                 c.fill_rrect(rx + 14.0, cy + 44.0, rw_fill, 8.0, 4.0, Rgba::hex(0xA78BFA, 255));
 
                 // Ping & Mic row
                 let py = cy + 78.0;
                 let host = PING_HOSTS[vm.ping_host_idx % PING_HOSTS.len()];
-                c.fill_rrect(x, py, w - 122.0, 52.0, 11.0, Rgba::hex(0x131C31, 240));
-                c.stroke_rrect(x, py, w - 122.0, 52.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                c.fill_rrect(x, py, w - 122.0, 52.0, 11.0, Rgba::hex(0x141417, 240));
+                c.stroke_rrect(x, py, w - 122.0, 52.0, 11.0, 1.0, Rgba::hex(0x27272C, 180));
                 c.draw_icon(IconKind::Wifi, x + 22.0, py + 26.0, 15.0, Rgba::hex(0x34D399, 255));
                 c.draw_text(&mut self.fonts, &format!("Ping · {host}"), x + 40.0, py + 21.0, FontFace::InterSemi, 11.0, Rgba::hex(0xF8FAFC, 255));
                 let ping_sub = if vm.ping_busy {
@@ -2522,7 +2522,7 @@ impl IslandRenderer {
                 c.draw_text_ellipsized(&mut self.fonts, &ping_sub, x + 40.0, py + 38.0, FontFace::InterReg, 10.0, w - 246.0, Rgba::hex(0x94A3B8, 255));
                 hits.push(HitRect { x, y: py, w: w - 188.0, h: 52.0, action: IslandAction::CyclePingHost });
                 let pbx = x + w - 182.0;
-                c.fill_rrect(pbx, py + 12.0, 50.0, 28.0, 8.0, Rgba::hex(0x1E3A8A, 240));
+                c.fill_rrect(pbx, py + 12.0, 50.0, 28.0, 8.0, Rgba::hex(0x27272C, 240));
                 c.draw_text_centered(&mut self.fonts, "Uji", pbx + 25.0, py + 29.5, FontFace::InterSemi, 10.5, Rgba::hex(0xFFFFFF, 255));
                 hits.push(HitRect { x: pbx, y: py + 12.0, w: 50.0, h: 28.0, action: IslandAction::RunPingNow });
 
@@ -2543,7 +2543,7 @@ impl IslandRenderer {
                     let msg = if target == "restart" { "Konfirmasi Restart PC sekarang?" } else { "Konfirmasi Matikan (Shutdown) PC?" };
                     c.draw_text(&mut self.fonts, msg, x + 16.0, pwy + 33.0, FontFace::InterBold, 12.0, Rgba::hex(0xFEE2E2, 255));
                     let cx_btn = x + w - 164.0;
-                    c.fill_rrect(cx_btn, pwy + 15.0, 68.0, 28.0, 8.0, Rgba::hex(0x1E293B, 245));
+                    c.fill_rrect(cx_btn, pwy + 15.0, 68.0, 28.0, 8.0, Rgba::hex(0x1F1F24, 245));
                     c.draw_text_centered(&mut self.fonts, "Batal", cx_btn + 34.0, pwy + 32.5, FontFace::InterSemi, 10.5, Rgba::hex(0xE2E8F0, 255));
                     hits.push(HitRect { x: cx_btn, y: pwy + 15.0, w: 68.0, h: 28.0, action: IslandAction::CancelPowerConfirm });
                     let ok_btn = x + w - 88.0;
@@ -2566,8 +2566,8 @@ impl IslandRenderer {
                     ];
                     for (i, (lbl, ic, col, act)) in btns.into_iter().enumerate() {
                         let bx = x + i as f32 * (bw + 8.0);
-                        c.fill_rrect(bx, pwy, bw, 58.0, 11.0, Rgba::hex(0x131C31, 240));
-                        c.stroke_rrect(bx, pwy, bw, 58.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                        c.fill_rrect(bx, pwy, bw, 58.0, 11.0, Rgba::hex(0x141417, 240));
+                        c.stroke_rrect(bx, pwy, bw, 58.0, 11.0, 1.0, Rgba::hex(0x27272C, 180));
                         c.draw_icon(ic, bx + bw * 0.5, pwy + 22.0, 16.0, col);
                         c.draw_text_centered(&mut self.fonts, lbl, bx + bw * 0.5, pwy + 45.0, FontFace::InterSemi, 10.5, Rgba::hex(0xE2E8F0, 255));
                         hits.push(HitRect { x: bx, y: pwy, w: bw, h: 58.0, action: act });
@@ -2593,14 +2593,14 @@ impl IslandRenderer {
             }
             ControlSubTab::Audio => {
                 // Master volume control row
-                c.fill_rrect(x, cy, w, 44.0, 11.0, Rgba::hex(0x131C31, 240));
-                c.stroke_rrect(x, cy, w, 44.0, 11.0, 1.0, Rgba::hex(0x26334D, 180));
+                c.fill_rrect(x, cy, w, 44.0, 11.0, Rgba::hex(0x141417, 240));
+                c.stroke_rrect(x, cy, w, 44.0, 11.0, 1.0, Rgba::hex(0x27272C, 180));
                 let vp = vm.master_vol_pct.unwrap_or(0);
                 c.draw_icon(if vm.master_muted { IconKind::VolumeMute } else { IconKind::Volume }, x + 22.0, cy + 22.0, 15.0, if vm.master_muted { Rgba::hex(0xF87171, 255) } else { Rgba::hex(0x38BDF8, 255) });
                 hits.push(HitRect { x: x + 8.0, y: cy + 8.0, w: 28.0, h: 28.0, action: IslandAction::ToggleMasterMute });
                 let bx = x + 44.0;
                 let bw = w - 210.0;
-                c.fill_rrect(bx, cy + 18.5, bw, 7.0, 3.5, Rgba::hex(0x1E293B, 255));
+                c.fill_rrect(bx, cy + 18.5, bw, 7.0, 3.5, Rgba::hex(0x1F1F24, 255));
                 let fill = if vm.master_muted { 0.0 } else { vp as f32 / 100.0 };
                 if fill > 0.01 {
                     c.fill_rrect(bx, cy + 18.5, (bw * fill).max(6.0), 7.0, 3.5, Rgba::hex(0x38BDF8, 255));
@@ -2612,7 +2612,7 @@ impl IslandRenderer {
                     ("+5%", IslandAction::VolumeStep(0.05)),
                 ].into_iter().enumerate() {
                     let bxx = vx + i as f32 * 49.0;
-                    c.fill_rrect(bxx, cy + 10.0, 44.0, 24.0, 7.0, Rgba::hex(0x1E293B, 245));
+                    c.fill_rrect(bxx, cy + 10.0, 44.0, 24.0, 7.0, Rgba::hex(0x1F1F24, 245));
                     c.draw_text_centered(&mut self.fonts, lbl, bxx + 22.0, cy + 25.5, FontFace::InterSemi, 9.8, Rgba::hex(0xE2E8F0, 255));
                     hits.push(HitRect { x: bxx, y: cy + 10.0, w: 44.0, h: 24.0, action: act });
                 }
@@ -2620,12 +2620,12 @@ impl IslandRenderer {
                 // Output list header + refresh
                 let hy = cy + 54.0;
                 c.draw_text(&mut self.fonts, "Perangkat Output Audio (1-klik pindah)", x + 2.0, hy + 14.0, FontFace::InterSemi, 11.0, Rgba::hex(0x94A3B8, 255));
-                self.draw_icon_btn(c, vm.hover_pos, x + w - 26.0, hy, 24.0, IconKind::Refresh, Rgba::hex(0x1E293B, 235), Rgba::hex(0xCBD5E1, 255));
+                self.draw_icon_btn(c, vm.hover_pos, x + w - 26.0, hy, 24.0, IconKind::Refresh, Rgba::hex(0x1F1F24, 235), Rgba::hex(0xCBD5E1, 255));
                 hits.push(HitRect { x: x + w - 26.0, y: hy, w: 24.0, h: 24.0, action: IslandAction::RefreshAudioOutputs });
 
                 let mut ry = hy + 30.0;
                 if vm.audio_devices.is_empty() {
-                    c.fill_rrect(x, ry, w, 64.0, 11.0, Rgba::hex(0x131C31, 220));
+                    c.fill_rrect(x, ry, w, 64.0, 11.0, Rgba::hex(0x141417, 220));
                     c.draw_text_centered(&mut self.fonts, "Tidak ada perangkat output ditemukan. Klik Segarkan.", x + w * 0.5, ry + 36.0, FontFace::InterMed, 11.0, Rgba::hex(0x64748B, 255));
                 } else {
                     for dev in vm.audio_devices.iter().take(4) {
@@ -2635,7 +2635,7 @@ impl IslandRenderer {
                             w,
                             40.0,
                             10.0,
-                            if dev.is_default { Rgba::hex(0x0B253A, 245) } else { Rgba::hex(0x131C31, 235) },
+                            if dev.is_default { Rgba::hex(0x0B253A, 245) } else { Rgba::hex(0x141417, 235) },
                         );
                         c.stroke_rrect(
                             x,
@@ -2644,13 +2644,13 @@ impl IslandRenderer {
                             40.0,
                             10.0,
                             1.0,
-                            if dev.is_default { Rgba::hex(0x38BDF8, 200) } else { Rgba::hex(0x26334D, 160) },
+                            if dev.is_default { Rgba::hex(0x38BDF8, 200) } else { Rgba::hex(0x27272C, 160) },
                         );
                         let ic_col = if dev.is_bluetooth { Rgba::hex(0x60A5FA, 255) } else { Rgba::hex(0x34D399, 255) };
                         c.draw_icon(if dev.is_bluetooth { IconKind::Bluetooth } else { IconKind::Speaker }, x + 20.0, ry + 20.0, 14.0, ic_col);
                         c.draw_text_ellipsized(&mut self.fonts, &dev.name, x + 38.0, ry + 24.0, FontFace::InterSemi, 11.2, w - 134.0, Rgba::hex(0xF8FAFC, 255));
                         if dev.is_bluetooth {
-                            c.fill_rrect(x + w - 92.0, ry + 11.0, 32.0, 18.0, 6.0, Rgba::hex(0x1E3A8A, 230));
+                            c.fill_rrect(x + w - 92.0, ry + 11.0, 32.0, 18.0, 6.0, Rgba::hex(0x27272C, 230));
                             c.draw_text_centered(&mut self.fonts, "BT", x + w - 76.0, ry + 23.2, FontFace::InterBold, 9.0, Rgba::hex(0x93C5FD, 255));
                         }
                         if dev.is_default {
@@ -2665,20 +2665,20 @@ impl IslandRenderer {
             ControlSubTab::Downloads => {
                 c.draw_text(&mut self.fonts, "Unduhan Browser Aktif (.crdownload / .part)", x + 2.0, cy + 16.0, FontFace::InterSemi, 11.0, Rgba::hex(0x94A3B8, 255));
                 let ob_x = x + w - 108.0;
-                c.fill_rrect(ob_x, cy, 108.0, 24.0, 7.0, Rgba::hex(0x1E3A8A, 240));
+                c.fill_rrect(ob_x, cy, 108.0, 24.0, 7.0, Rgba::hex(0x27272C, 240));
                 c.draw_text_centered(&mut self.fonts, "Buka Folder", ob_x + 54.0, cy + 15.5, FontFace::InterSemi, 10.0, Rgba::hex(0xFFFFFF, 255));
                 hits.push(HitRect { x: ob_x, y: cy, w: 108.0, h: 24.0, action: IslandAction::OpenDownloadsFolder });
 
                 let mut ry = cy + 34.0;
                 if vm.active_downloads.is_empty() {
-                    c.fill_rrect(x, ry, w, (ch - 44.0).max(80.0), 12.0, Rgba::hex(0x131C31, 225));
+                    c.fill_rrect(x, ry, w, (ch - 44.0).max(80.0), 12.0, Rgba::hex(0x141417, 225));
                     c.draw_icon(IconKind::Download, x + w * 0.5, ry + 48.0, 22.0, Rgba::hex(0x475569, 255));
                     c.draw_text_centered(&mut self.fonts, "Tidak ada unduhan aktif saat ini.", x + w * 0.5, ry + 78.0, FontFace::InterMed, 11.5, Rgba::hex(0x94A3B8, 255));
                     c.draw_text_centered(&mut self.fonts, "File sementara basi (>45 dtk tanpa progres) diabaikan otomatis.", x + w * 0.5, ry + 96.0, FontFace::InterReg, 9.8, Rgba::hex(0x64748B, 255));
                 } else {
                     for dl in vm.active_downloads.iter().take(4) {
-                        c.fill_rrect(x, ry, w, 44.0, 10.0, Rgba::hex(0x131C31, 240));
-                        c.stroke_rrect(x, ry, w, 44.0, 10.0, 1.0, Rgba::hex(0x26334D, 180));
+                        c.fill_rrect(x, ry, w, 44.0, 10.0, Rgba::hex(0x141417, 240));
+                        c.stroke_rrect(x, ry, w, 44.0, 10.0, 1.0, Rgba::hex(0x27272C, 180));
                         c.draw_icon(IconKind::Download, x + 22.0, ry + 22.0, 15.0, Rgba::hex(0x38BDF8, 255));
                         c.draw_text_ellipsized(&mut self.fonts, &dl.name, x + 40.0, ry + 26.0, FontFace::InterSemi, 11.5, w - 128.0, Rgba::hex(0xF8FAFC, 255));
                         c.draw_text_centered(&mut self.fonts, &format_bytes(dl.bytes), x + w - 44.0, ry + 26.0, FontFace::GeistSemi, 11.0, Rgba::hex(0x38BDF8, 255));
@@ -2792,7 +2792,7 @@ impl IslandRenderer {
                 half,
                 39.0,
                 9.0,
-                if hov { Rgba::hex(0x1E293B, 250) } else { Rgba::hex(0x131C31, 240) },
+                if hov { Rgba::hex(0x1F1F24, 250) } else { Rgba::hex(0x141417, 240) },
             );
             c.stroke_rrect(
                 tx,
@@ -2801,7 +2801,7 @@ impl IslandRenderer {
                 39.0,
                 9.0,
                 1.0,
-                if on { Rgba::hex(0x3B82F6, 170) } else { Rgba::hex(0x26334D, 180) },
+                if on { Rgba::hex(0x52525B, 210) } else { Rgba::hex(0x27272C, 180) },
             );
             c.draw_text(&mut self.fonts, title, tx + 11.0, ty + 16.5, FontFace::InterSemi, 10.6, Rgba::hex(0xF8FAFC, 255));
             c.draw_text_ellipsized(&mut self.fonts, val, tx + 11.0, ty + 31.0, FontFace::InterReg, 9.5, half - 42.0, Rgba::hex(0x94A3B8, 255));
@@ -2815,7 +2815,7 @@ impl IslandRenderer {
         }
 
         let by = y + 230.0;
-        c.fill_rrect(x, by, w, 34.0, 9.0, Rgba::hex(0x0F172A, 235));
+        c.fill_rrect(x, by, w, 34.0, 9.0, Rgba::hex(0x0E0E11, 235));
         c.draw_text(
             &mut self.fonts,
             &format!(
@@ -2831,12 +2831,12 @@ impl IslandRenderer {
             Rgba::hex(0x94A3B8, 255),
         );
         let sync_x = x + w - 160.0;
-        c.fill_rrect(sync_x, by + 6.0, 72.0, 22.0, 6.0, Rgba::hex(0x1E293B, 255));
+        c.fill_rrect(sync_x, by + 6.0, 72.0, 22.0, 6.0, Rgba::hex(0x1F1F24, 255));
         c.draw_text_centered(&mut self.fonts, "Sync LAN", sync_x + 36.0, by + 20.5, FontFace::InterSemi, 9.8, Rgba::hex(0xE2E8F0, 255));
         hits.push(HitRect { x: sync_x, y: by + 6.0, w: 72.0, h: 22.0, action: IslandAction::SyncNow });
 
         let con_x = x + w - 80.0;
-        c.fill_rrect(con_x, by + 6.0, 72.0, 22.0, 6.0, Rgba::hex(0x2563EB, 255));
+        c.fill_rrect(con_x, by + 6.0, 72.0, 22.0, 6.0, Rgba::hex(0x2A2A32, 255));
         c.draw_text_centered(&mut self.fonts, "Console", con_x + 36.0, by + 20.5, FontFace::InterSemi, 9.8, Rgba::hex(0xFFFFFF, 255));
         hits.push(HitRect { x: con_x, y: by + 6.0, w: 72.0, h: 22.0, action: IslandAction::OpenConsole(None) });
 

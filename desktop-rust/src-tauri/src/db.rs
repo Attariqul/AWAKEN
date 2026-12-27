@@ -251,6 +251,13 @@ impl AppDatabase {
 
             CREATE INDEX IF NOT EXISTS idx_ai_snapshots_acc_time ON ai_usage_snapshots(account_id, fetched_at DESC);
 
+            CREATE TABLE IF NOT EXISTS screen_time_daily (
+              date_ymd TEXT PRIMARY KEY,
+              active_seconds INTEGER NOT NULL DEFAULT 0,
+              top_apps_json TEXT NOT NULL DEFAULT '{}',
+              updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_wallets_updated_at ON wallets(updated_at);
             CREATE INDEX IF NOT EXISTS idx_notif_rules_display_name ON notification_app_rules(display_name COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_transactions_wallet_date ON transactions(wallet_id, tx_date);
@@ -1759,6 +1766,197 @@ impl AppDatabase {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn add_screen_time(
+        &self,
+        date_ymd: &str,
+        add_seconds: i64,
+        app_deltas: &HashMap<String, i64>,
+    ) -> Result<(), String> {
+        if add_seconds <= 0 {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT active_seconds, top_apps_json FROM screen_time_daily WHERE date_ymd = ?1",
+                params![date_ymd],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let (prev_secs, mut apps_map): (i64, HashMap<String, i64>) = match existing {
+            Some((s, json)) => (
+                s,
+                serde_json::from_str::<HashMap<String, i64>>(&json).unwrap_or_default(),
+            ),
+            None => (0, HashMap::new()),
+        };
+        for (k, v) in app_deltas {
+            if *v > 0 && !k.trim().is_empty() {
+                *apps_map.entry(k.clone()).or_insert(0) += *v;
+            }
+        }
+        let next_secs = prev_secs + add_seconds;
+        let apps_json = serde_json::to_string(&apps_map).unwrap_or_else(|_| "{}".to_string());
+        conn.execute(
+            "INSERT INTO screen_time_daily (date_ymd, active_seconds, top_apps_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(date_ymd) DO UPDATE SET
+               active_seconds = excluded.active_seconds,
+               top_apps_json = excluded.top_apps_json,
+               updated_at = excluded.updated_at",
+            params![date_ymd, next_secs, apps_json, Self::now_utc_iso()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_screen_time_summary(
+        &self,
+        today_ymd: &str,
+        days: usize,
+    ) -> Result<crate::screen_time::ScreenTimeSummary, String> {
+        use crate::screen_time::{AppUsageItem, ScreenTimePoint, ScreenTimeSummary};
+        use chrono::{Datelike, NaiveDate};
+
+        let n = days.clamp(7, 31);
+        let today = NaiveDate::parse_from_str(today_ymd, "%Y-%m-%d")
+            .unwrap_or_else(|_| chrono::Local::now().date_naive());
+        let start = today - chrono::Duration::days((n - 1) as i64);
+        let start_ymd = start.format("%Y-%m-%d").to_string();
+        let end_ymd = today.format("%Y-%m-%d").to_string();
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT date_ymd, active_seconds, top_apps_json
+                 FROM screen_time_daily
+                 WHERE date_ymd >= ?1 AND date_ymd <= ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut by_date: HashMap<String, (i64, HashMap<String, i64>)> = HashMap::new();
+        let rows = stmt
+            .query_map(params![start_ymd, end_ymd], |r| {
+                let d: String = r.get(0)?;
+                let s: i64 = r.get(1)?;
+                let j: String = r.get(2)?;
+                Ok((d, s, j))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (d, s, j) = row.map_err(|e| e.to_string())?;
+            let map = serde_json::from_str::<HashMap<String, i64>>(&j).unwrap_or_default();
+            by_date.insert(d, (s.max(0), map));
+        }
+
+        let mon_short = |m: u32| match m {
+            1 => "Jan",
+            2 => "Feb",
+            3 => "Mar",
+            4 => "Apr",
+            5 => "Mei",
+            6 => "Jun",
+            7 => "Jul",
+            8 => "Agu",
+            9 => "Sep",
+            10 => "Okt",
+            11 => "Nov",
+            12 => "Des",
+            _ => "",
+        };
+        let wd_short = |d: NaiveDate| match d.weekday().number_from_monday() {
+            1 => "Sen",
+            2 => "Sel",
+            3 => "Rab",
+            4 => "Kam",
+            5 => "Jum",
+            6 => "Sab",
+            _ => "Min",
+        };
+
+        let mut points = Vec::with_capacity(n);
+        let mut total_14d_seconds: i64 = 0;
+        let mut agg_14d: HashMap<String, i64> = HashMap::new();
+        let mut today_apps_map: HashMap<String, i64> = HashMap::new();
+        let mut today_seconds: i64 = 0;
+        let mut prev_7d: i64 = 0;
+        let mut last_7d: i64 = 0;
+
+        for i in 0..n {
+            let d = start + chrono::Duration::days(i as i64);
+            let ymd = d.format("%Y-%m-%d").to_string();
+            let (secs, apps) = by_date.remove(&ymd).unwrap_or_default();
+            let top_app = apps
+                .iter()
+                .max_by_key(|(_, v)| *v)
+                .map(|(k, _)| k.clone())
+                .unwrap_or_default();
+            for (k, v) in &apps {
+                if *v > 0 {
+                    *agg_14d.entry(k.clone()).or_insert(0) += *v;
+                }
+            }
+            if i + 1 == n {
+                today_seconds = secs;
+                today_apps_map = apps;
+            }
+            if n >= 14 {
+                if i < n - 7 {
+                    prev_7d += secs;
+                } else {
+                    last_7d += secs;
+                }
+            }
+            total_14d_seconds += secs;
+            points.push(ScreenTimePoint {
+                date_ymd: ymd,
+                short_label: format!("{} {}", d.day(), mon_short(d.month())),
+                full_label: format!("{}, {} {}", wd_short(d), d.day(), mon_short(d.month())),
+                active_seconds: secs,
+                top_app,
+            });
+        }
+
+        let active_days = points.iter().filter(|p| p.active_seconds > 0).count().max(1) as i64;
+        let avg_daily_seconds = total_14d_seconds / active_days;
+        let delta_pct = if prev_7d > 0 {
+            ((last_7d - prev_7d) as f64 / prev_7d as f64) * 100.0
+        } else {
+            0.0
+        };
+        let today_vs_avg_pct = if avg_daily_seconds > 0 {
+            ((today_seconds - avg_daily_seconds) as f64 / avg_daily_seconds as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        let to_sorted = |map: HashMap<String, i64>| -> Vec<AppUsageItem> {
+            let mut v: Vec<AppUsageItem> = map
+                .into_iter()
+                .filter(|(_, s)| *s > 0)
+                .map(|(app_name, active_seconds)| AppUsageItem {
+                    app_name,
+                    active_seconds,
+                })
+                .collect();
+            v.sort_by(|a, b| b.active_seconds.cmp(&a.active_seconds));
+            v.truncate(6);
+            v
+        };
+
+        Ok(ScreenTimeSummary {
+            total_14d_seconds,
+            today_seconds,
+            avg_daily_seconds,
+            delta_pct,
+            today_vs_avg_pct,
+            points,
+            top_apps_today: to_sorted(today_apps_map),
+            top_apps_14d: to_sorted(agg_14d),
+        })
     }
 }
 

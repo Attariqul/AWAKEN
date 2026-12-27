@@ -9,11 +9,12 @@ use crate::models::{
     AiUsageSnapshot, AppSnapshot, DiscoveredPeer, FinanceChartBucket, FinanceTimelineSeries,
     PairingSessionInfo,
 };
+use crate::screen_time::{format_duration_id, AppUsageItem, ScreenTimePoint, ScreenTimeSummary};
 use crate::win_sys::MemoryMetrics;
 use std::path::Path;
-use tiny_skia::Pixmap;
+use tiny_skia::{PathBuilder, Pixmap};
 
-pub const SIDEBAR_W: f32 = 216.0;
+pub const SIDEBAR_W: f32 = 224.0;
 pub const DEFAULT_CONSOLE_W: f32 = 1160.0;
 pub const DEFAULT_CONSOLE_H: f32 = 740.0;
 
@@ -113,6 +114,8 @@ pub enum ConsoleAction {
     SubmitForm,
     TestAiForm,
     ToggleFormOption,
+    SelectScreenTimeDay(usize),
+    SelectDashActivityTab(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -146,6 +149,9 @@ pub struct ConsoleVm {
     pub toast: Option<String>,
     pub scroll_y: f32,
     pub hover_pos: Option<(f32, f32)>,
+    pub screen_time: Option<ScreenTimeSummary>,
+    pub screen_time_selected_idx: Option<usize>,
+    pub dash_activity_tab: usize,
 }
 
 impl ConsoleVm {
@@ -177,6 +183,9 @@ impl ConsoleVm {
             toast: None,
             scroll_y: 0.0,
             hover_pos: None,
+            screen_time: None,
+            screen_time_selected_idx: None,
+            dash_activity_tab: 0,
         }
     }
 
@@ -289,73 +298,116 @@ impl ConsoleRenderer {
         c.fill_rrect(0.0, 0.0, SIDEBAR_W, h, 0.0, pal.sidebar);
         c.draw_line(SIDEBAR_W, 0.0, SIDEBAR_W, h, 1.0, pal.border);
 
-        // Brand (monochrome rounded squircle + geometric AWAKEN mark, Luna Land style)
-        c.fill_rrect(16.0, 16.0, 32.0, 32.0, 9.0, pal.surface_elevated);
-        c.stroke_rrect(16.0, 16.0, 32.0, 32.0, 9.0, 1.0, pal.border_strong);
-        c.draw_icon(IconKind::AwakenMark, 32.0, 32.5, 19.0, pal.text_primary);
-        c.draw_text(&mut self.fonts, "AWAKEN", 58.0, 32.0, FontFace::GeistSemi, 15.0, pal.text_primary);
-        c.draw_text(
-            &mut self.fonts,
-            &format!("v{} · Native", env!("CARGO_PKG_VERSION")),
-            58.0,
-            46.0,
-            FontFace::InterMed,
-            10.0,
-            pal.text_muted,
-        );
+        // Top brand bar (monochrome AWAKEN mark + compact sidebar/refresh icon)
+        c.fill_rrect(16.0, 14.0, 28.0, 28.0, 8.0, pal.surface_elevated);
+        c.stroke_rrect(16.0, 14.0, 28.0, 28.0, 8.0, 1.0, pal.border_strong);
+        c.draw_icon(IconKind::AwakenMark, 30.0, 28.5, 16.5, pal.text_primary);
+        c.draw_text(&mut self.fonts, "AWAKEN", 52.0, 32.5, FontFace::GeistSemi, 14.0, pal.text_primary);
+        c.draw_icon(IconKind::SidebarToggle, SIDEBAR_W - 24.0, 28.0, 15.0, pal.text_muted);
+        hits.push(ConsoleHit {
+            x: SIDEBAR_W - 38.0,
+            y: 14.0,
+            w: 28.0,
+            h: 28.0,
+            action: ConsoleAction::Refresh,
+        });
 
-        let nav: [(ConsoleTab, &str, IconKind); 8] = [
-            (ConsoleTab::Dashboard, "Dasbor", IconKind::Home),
-            (ConsoleTab::Finance, "Keuangan", IconKind::Wallet),
-            (ConsoleTab::Habits, "Habit & Streak", IconKind::Flame),
-            (ConsoleTab::Alarms, "Alarm & Jadwal", IconKind::Alarm),
-            (ConsoleTab::Notifications, "Filter Notifikasi", IconKind::Bell),
-            (ConsoleTab::AiTokens, "AI Token", IconKind::Cpu),
-            (ConsoleTab::Sync, "Sync LAN", IconKind::Wifi),
-            (ConsoleTab::Settings, "Pengaturan", IconKind::Settings),
-        ];
+        // Search pill ("Cari...  Ctrl K")
+        let sx = 14.0;
+        let sy = 56.0;
+        let sw = SIDEBAR_W - 28.0;
+        c.fill_rrect(sx, sy, sw, 32.0, 9.0, pal.surface_subtle);
+        c.stroke_rrect(sx, sy, sw, 32.0, 9.0, 1.0, pal.border);
+        c.draw_icon(IconKind::Search, sx + 15.0, sy + 16.0, 12.5, pal.text_muted);
+        c.draw_text(&mut self.fonts, "Cari...", sx + 28.0, sy + 20.0, FontFace::InterReg, 11.5, pal.text_muted);
+        c.fill_rrect(sx + sw - 46.0, sy + 7.0, 24.0, 18.0, 5.0, pal.surface_elevated);
+        c.draw_text_centered(&mut self.fonts, "Ctrl", sx + sw - 34.0, sy + 19.3, FontFace::InterSemi, 8.6, pal.text_muted);
+        c.fill_rrect(sx + sw - 19.0, sy + 7.0, 14.0, 18.0, 5.0, pal.surface_elevated);
+        c.draw_text_centered(&mut self.fonts, "K", sx + sw - 12.0, sy + 19.3, FontFace::InterSemi, 8.6, pal.text_muted);
+        hits.push(ConsoleHit {
+            x: sx,
+            y: sy,
+            w: sw,
+            h: 32.0,
+            action: ConsoleAction::Nav(ConsoleTab::Notifications),
+        });
 
-        let mut ny = 74.0;
-        for (tab, label, icon) in nav {
+        let draw_section_label = |c: &mut Canvas<'_>, fonts: &mut FontBook, lbl: &str, y: f32| {
+            c.draw_text(fonts, lbl, 18.0, y, FontFace::InterSemi, 9.8, pal.text_muted);
+        };
+        let mut draw_nav_item = |c: &mut Canvas<'_>, fonts: &mut FontBook, tab: ConsoleTab, label: &str, icon: IconKind, ny: f32| {
             let active = vm.tab == tab;
-            let hov = point_in(vm.hover_pos, 12.0, ny, SIDEBAR_W - 24.0, 36.0);
+            let hov = point_in(vm.hover_pos, 12.0, ny, SIDEBAR_W - 24.0, 32.0);
             if active {
-                c.fill_rrect(12.0, ny, SIDEBAR_W - 24.0, 36.0, 10.0, pal.primary_soft);
+                c.fill_rrect(12.0, ny, SIDEBAR_W - 24.0, 32.0, 9.0, pal.surface_elevated);
+                c.stroke_rrect(12.0, ny, SIDEBAR_W - 24.0, 32.0, 9.0, 0.9, pal.border);
             } else if hov {
-                c.fill_rrect(12.0, ny, SIDEBAR_W - 24.0, 36.0, 10.0, pal.surface_elevated);
+                c.fill_rrect(12.0, ny, SIDEBAR_W - 24.0, 32.0, 9.0, pal.surface_subtle);
             }
-            let fg = if active {
-                if pal.is_dark { Rgba::hex(0x93C5FD, 255) } else { pal.primary }
-            } else {
-                pal.text_secondary
-            };
-            c.draw_icon(icon, 30.0, ny + 18.0, 15.0, fg);
-            c.draw_text(&mut self.fonts, label, 48.0, ny + 22.0, FontFace::InterSemi, 12.0, fg);
+            let fg = if active { pal.text_primary } else { pal.text_secondary };
+            c.draw_icon(icon, 28.0, ny + 16.0, 14.5, fg);
+            c.draw_text(fonts, label, 45.0, ny + 20.0, if active { FontFace::InterSemi } else { FontFace::InterMed }, 12.0, fg);
             hits.push(ConsoleHit {
                 x: 12.0,
                 y: ny,
                 w: SIDEBAR_W - 24.0,
-                h: 36.0,
+                h: 32.0,
                 action: ConsoleAction::Nav(tab),
             });
-            ny += 42.0;
+        };
+
+        draw_section_label(c, &mut self.fonts, "UTAMA", 112.0);
+        let mut ny = 122.0;
+        for (tab, label, icon) in [
+            (ConsoleTab::Dashboard, "Dasbor", IconKind::GridDashboard),
+            (ConsoleTab::Finance, "Keuangan", IconKind::Wallet),
+            (ConsoleTab::Habits, "Habit & Streak", IconKind::Flame),
+            (ConsoleTab::Alarms, "Alarm & Jadwal", IconKind::Alarm),
+            (ConsoleTab::Notifications, "Notifikasi", IconKind::Bell),
+            (ConsoleTab::AiTokens, "AI Token", IconKind::Cpu),
+        ] {
+            draw_nav_item(c, &mut self.fonts, tab, label, icon, ny);
+            ny += 35.0;
         }
 
-        // Bottom info & Theme toggle
-        let fy = (h - 92.0).max(ny + 16.0);
-        c.fill_rrect(14.0, fy, SIDEBAR_W - 28.0, 34.0, 9.0, pal.surface_subtle);
-        c.draw_text(
-            &mut self.fonts,
-            &format!("RAM {:.1} MB · WS {:.1} MB", vm.memory.private_mb, vm.memory.working_set_mb),
-            24.0,
-            fy + 21.0,
-            FontFace::GeistSemi,
-            10.0,
-            pal.text_muted,
-        );
+        draw_section_label(c, &mut self.fonts, "SISTEM", 356.0);
+        let mut sy_nav = 366.0;
+        for (tab, label, icon) in [
+            (ConsoleTab::Sync, "Sync LAN", IconKind::Wifi),
+            (ConsoleTab::Settings, "Pengaturan", IconKind::Settings),
+        ] {
+            draw_nav_item(c, &mut self.fonts, tab, label, icon, sy_nav);
+            sy_nav += 35.0;
+        }
 
-        let by = fy + 42.0;
-        self.btn(c, vm, pal, 14.0, by, SIDEBAR_W - 28.0, 34.0, if pal.is_dark { "Mode Terang" } else { "Mode Gelap" }, false, ConsoleAction::ToggleTheme, hits);
+        // Bottom "Status Sistem" card (mirrors reference "What's new?" card)
+        let card_y = (h - 166.0).max(sy_nav + 20.0);
+        let card_w = SIDEBAR_W - 28.0;
+        c.fill_rrect(14.0, card_y, card_w, 108.0, 12.0, pal.surface);
+        c.stroke_rrect(14.0, card_y, card_w, 108.0, 12.0, 1.0, pal.border);
+        c.draw_icon(IconKind::AwakenMark, 28.0, card_y + 20.0, 11.5, pal.text_secondary);
+        c.draw_text(&mut self.fonts, "Status Sistem", 39.0, card_y + 23.5, FontFace::InterSemi, 11.0, pal.text_primary);
+        let island_lbl = if vm.settings.notch_mode { "Flush Notch" } else { "Dynamic Pill" };
+        let host_lbl = if vm.snapshot.as_ref().is_some_and(|s| s.host_active) {
+            "Aktif"
+        } else {
+            "Siaga"
+        };
+        for (i, txt) in [
+            format!("Island: {island_lbl}"),
+            format!("Sync LAN: {host_lbl}"),
+            format!("RAM: {:.1} MB · v{}", vm.memory.private_mb, env!("CARGO_PKG_VERSION")),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let ly = card_y + 44.0 + i as f32 * 20.0;
+            c.fill_circle(27.0, ly - 3.0, 1.9, pal.text_muted);
+            c.draw_text_ellipsized(&mut self.fonts, txt, 36.0, ly, FontFace::InterReg, 10.2, card_w - 30.0, pal.text_secondary);
+        }
+
+        let by = h - 46.0;
+        self.btn(c, vm, pal, 14.0, by, card_w, 32.0, if pal.is_dark { "Mode Terang" } else { "Mode Gelap" }, false, ConsoleAction::ToggleTheme, hits);
     }
 
     fn draw_header(
@@ -367,10 +419,9 @@ impl ConsoleRenderer {
         w: f32,
         hits: &mut Vec<ConsoleHit>,
     ) {
-        c.fill_rrect(x, 0.0, w, 54.0, 0.0, pal.surface);
-        c.draw_line(x, 54.0, x + w, 54.0, 1.0, pal.border);
+        c.fill_rrect(x, 0.0, w, 54.0, 0.0, pal.canvas);
         let title = match vm.tab {
-            ConsoleTab::Dashboard => "Dasbor Utama",
+            ConsoleTab::Dashboard => "Dasbor",
             ConsoleTab::Finance => "Keuangan & 4 Timeline",
             ConsoleTab::Habits => "Habit & Streak Engine",
             ConsoleTab::Alarms => "Alarm & Jadwal Mingguan",
@@ -379,19 +430,19 @@ impl ConsoleRenderer {
             ConsoleTab::Sync => "Sync LAN Terenkripsi & Backup",
             ConsoleTab::Settings => "Pengaturan Island & Aplikasi",
         };
-        c.draw_text(&mut self.fonts, title, x + 24.0, 33.0, FontFace::GeistSemi, 17.0, pal.text_primary);
+        c.draw_text(&mut self.fonts, title, x + 24.0, 34.0, FontFace::GeistSemi, 18.0, pal.text_primary);
 
         if let Some(ref msg) = vm.toast {
             let tw = self.fonts.measure(msg, FontFace::InterMed, 11.0) + 22.0;
-            let tx = x + w - 210.0 - tw;
+            let tx = x + w - 216.0 - tw;
             if tx > x + 260.0 {
                 c.fill_rrect(tx, 14.0, tw, 26.0, 8.0, pal.accent_soft);
                 c.draw_text(&mut self.fonts, msg, tx + 11.0, 31.0, FontFace::InterMed, 11.0, pal.accent);
             }
         }
 
-        self.btn(c, vm, pal, x + w - 196.0, 12.0, 86.0, 30.0, "Refresh", false, ConsoleAction::Refresh, hits);
-        self.btn(c, vm, pal, x + w - 102.0, 12.0, 86.0, 30.0, "Sync LAN", true, ConsoleAction::SyncAll, hits);
+        self.btn(c, vm, pal, x + w - 202.0, 13.0, 84.0, 28.0, "Refresh", false, ConsoleAction::Refresh, hits);
+        self.btn(c, vm, pal, x + w - 110.0, 13.0, 86.0, 28.0, "Sync LAN", true, ConsoleAction::SyncAll, hits);
     }
 
     fn draw_dashboard(
@@ -408,87 +459,482 @@ impl ConsoleRenderer {
             return;
         };
         let gap = 14.0;
-        let kw = (w - gap * 3.0) / 4.0;
-        let kpis: [(&str, String, Rgba); 4] = [
-            ("TOTAL SALDO", format_rupiah(snap.cash_flow.total_balance), pal.primary),
-            ("PEMASUKAN BULAN INI", format_rupiah(snap.cash_flow.monthly_income), pal.accent),
-            ("PENGELUARAN BULAN INI", format_rupiah(snap.cash_flow.monthly_expense), pal.danger),
-            ("ARUS KAS BERSIH", format_rupiah(snap.cash_flow.net_cash_flow), if snap.cash_flow.net_cash_flow >= 0 { pal.accent } else { pal.warning }),
-        ];
-        for (i, (lbl, val, col)) in kpis.into_iter().enumerate() {
-            let kx = x + i as f32 * (kw + gap);
-            self.card(c, pal, kx, y, kw, 86.0);
-            c.draw_text(&mut self.fonts, lbl, kx + 14.0, y + 24.0, FontFace::InterSemi, 9.5, pal.text_muted);
-            c.draw_text_ellipsized(&mut self.fonts, &val, kx + 14.0, y + 54.0, FontFace::GeistSemi, 18.0, kw - 28.0, pal.text_primary);
-            c.fill_rrect(kx + 14.0, y + 68.0, 32.0, 3.5, 1.8, col);
-        }
+        let kw = (w - gap * 2.0) / 3.0;
 
-        let r2_y = y + 102.0;
-        let half = (w - gap) * 0.5;
+        // Top 3 KPI cards aligned with AWAKEN pillars (Keuangan · Habit · AI Token / Agenda)
+        let income = snap.cash_flow.monthly_income.max(0);
+        let net = snap.cash_flow.net_cash_flow;
+        let savings_pct = if income > 0 {
+            ((net as f64 / income as f64) * 100.0).clamp(-99.0, 99.0)
+        } else {
+            0.0
+        };
+        let net_inline = if net >= 0 {
+            format!("+{}", format_compact_rupiah(net))
+        } else {
+            format_compact_rupiah(net)
+        };
 
-        // Habits Today
-        self.card(c, pal, x, r2_y, half, 220.0);
-        c.draw_text(&mut self.fonts, "Habit Hari Ini", x + 16.0, r2_y + 26.0, FontFace::InterBold, 13.0, pal.text_primary);
-        let mut hy = r2_y + 42.0;
-        for h in snap.habits.iter().take(4) {
-            let st = snap.habit_streaks.get(&h.id);
-            let done = st.map(|s| s.today_status == "done").unwrap_or(false);
-            let streak_n = st.map(|s| s.current_streak).unwrap_or(0);
-            c.fill_rrect(x + 14.0, hy, half - 28.0, 36.0, 9.0, pal.surface_subtle);
-            c.draw_text_ellipsized(&mut self.fonts, &h.title, x + 24.0, hy + 22.0, FontFace::InterSemi, 12.0, half - 170.0, pal.text_primary);
-            c.draw_text(&mut self.fonts, &format!("{streak_n}h streak"), x + half - 140.0, hy + 22.0, FontFace::InterMed, 10.5, pal.warning);
-            if done {
-                c.draw_text(&mut self.fonts, "Selesai", x + half - 68.0, hy + 22.0, FontFace::InterSemi, 10.5, pal.accent);
-            } else {
-                self.btn(c, vm, pal, x + half - 78.0, hy + 6.0, 56.0, 24.0, "Tandai", true, ConsoleAction::LogHabit(h.id.clone(), "done"), hits);
-            }
-            hy += 42.0;
-        }
-        if snap.habits.is_empty() {
-            c.draw_text(&mut self.fonts, "Belum ada habit.", x + 16.0, hy + 18.0, FontFace::InterReg, 12.0, pal.text_muted);
-        }
+        let habit_total = snap.habits.len();
+        let habit_done = snap
+            .habits
+            .iter()
+            .filter(|h| snap.habit_streaks.get(&h.id).is_some_and(|s| s.today_status == "done"))
+            .count();
+        let avg_rate = if habit_total > 0 {
+            snap.habits
+                .iter()
+                .map(|h| snap.habit_streaks.get(&h.id).map(|s| s.completion_rate_30d * 100.0).unwrap_or(0.0))
+                .sum::<f64>()
+                / habit_total as f64
+        } else {
+            0.0
+        };
+        let best_streak = snap
+            .habits
+            .iter()
+            .filter_map(|h| snap.habit_streaks.get(&h.id).map(|s| s.current_streak))
+            .max()
+            .unwrap_or(0);
 
-        // AI Token summary
-        let ax = x + half + gap;
-        self.card(c, pal, ax, r2_y, half, 220.0);
-        c.draw_text(&mut self.fonts, "AI Token & Kuota Aktif", ax + 16.0, r2_y + 26.0, FontFace::InterBold, 13.0, pal.text_primary);
-        self.btn(c, vm, pal, ax + half - 90.0, r2_y + 10.0, 74.0, 24.0, "Kelola", false, ConsoleAction::Nav(ConsoleTab::AiTokens), hits);
-        let mut ay = r2_y + 44.0;
-        for item in snap.ai_accounts.iter().take(4) {
-            let pcol = provider_color(&item.account.provider);
-            let pct = item.latest.as_ref().and_then(|l| l.remaining_pct).unwrap_or(0.0);
-            c.fill_rrect(ax + 14.0, ay, half - 28.0, 38.0, 9.0, pal.surface_subtle);
-            c.draw_ai_provider_icon(&item.account.provider, ax + 32.0, ay + 19.0, 15.0, true);
-            c.draw_text_ellipsized(&mut self.fonts, &item.account.label, ax + 50.0, ay + 23.0, FontFace::InterSemi, 11.5, half - 180.0, pal.text_primary);
-            let right_lbl = item
-                .latest
-                .as_ref()
-                .and_then(|l| l.balance_usd)
-                .map(|b| format_usd(Some(b)))
-                .unwrap_or_else(|| format!("{pct:.0}%"));
-            c.draw_text(&mut self.fonts, &right_lbl, ax + half - 92.0, ay + 23.0, FontFace::GeistSemi, 12.0, pcol);
-            ay += 44.0;
-        }
-        if snap.ai_accounts.is_empty() {
-            c.draw_text(&mut self.fonts, "Belum ada provider AI dikonfigurasi.", ax + 16.0, ay + 18.0, FontFace::InterReg, 12.0, pal.text_muted);
-        }
-
-        // Row 3: Today schedule + Alarms
-        let r3_y = r2_y + 236.0;
-        self.card(c, pal, x, r3_y, w, 190.0);
-        c.draw_text(&mut self.fonts, "Agenda Hari Ini & Alarm Terdekat", x + 16.0, r3_y + 26.0, FontFace::InterBold, 13.0, pal.text_primary);
         let wd = today_weekday_1_7();
-        let mut sy = r3_y + 42.0;
-        let today_scheds: Vec<_> = snap.schedule_items.iter().filter(|s| s.deleted_at.is_none() && s.day_of_week == wd).collect();
-        for s in today_scheds.iter().take(3) {
-            c.fill_rrect(x + 14.0, sy, w - 28.0, 32.0, 8.0, pal.surface_subtle);
-            c.draw_text(&mut self.fonts, &format!("{} - {}", s.start_time, s.end_time), x + 24.0, sy + 20.0, FontFace::GeistSemi, 11.0, pal.primary);
-            c.draw_text_ellipsized(&mut self.fonts, &s.title, x + 130.0, sy + 20.0, FontFace::InterSemi, 12.0, w - 260.0, pal.text_primary);
-            c.draw_text_ellipsized(&mut self.fonts, &s.location, x + w - 120.0, sy + 20.0, FontFace::InterReg, 11.0, 96.0, pal.text_muted);
-            sy += 38.0;
+        let today_scheds: Vec<_> = snap
+            .schedule_items
+            .iter()
+            .filter(|s| s.deleted_at.is_none() && s.day_of_week == wd)
+            .collect();
+        let active_alarms: Vec<_> = snap
+            .alarms
+            .iter()
+            .filter(|a| a.deleted_at.is_none() && a.enabled)
+            .collect();
+
+        let (k3_title, k3_val, k3_badge, k3_pos, k3_inline, k3_sub, k3_tab) =
+            if let Some(primary_ai) = snap
+                .ai_accounts
+                .iter()
+                .filter(|a| a.account.enabled)
+                .min_by(|a, b| {
+                    let pa = a.latest.as_ref().and_then(|l| l.remaining_pct).unwrap_or(999.0);
+                    let pb = b.latest.as_ref().and_then(|l| l.remaining_pct).unwrap_or(999.0);
+                    pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .or_else(|| snap.ai_accounts.first())
+            {
+                let pct = primary_ai.latest.as_ref().and_then(|l| l.remaining_pct).unwrap_or(0.0);
+                let usd = primary_ai
+                    .latest
+                    .as_ref()
+                    .and_then(|l| l.balance_usd)
+                    .map(|b| format_usd(Some(b)))
+                    .unwrap_or_else(|| format!("{} akun", snap.ai_accounts.len()));
+                (
+                    "Sisa Kuota AI",
+                    format!("{:.0}%", pct.clamp(0.0, 100.0)),
+                    format!("{:.0}%", pct.clamp(0.0, 100.0)),
+                    pct > 25.0,
+                    usd,
+                    format!("· {}", primary_ai.account.label),
+                    ConsoleTab::AiTokens,
+                )
+            } else {
+                (
+                    "Agenda & Alarm",
+                    format!("{}j", today_scheds.len()),
+                    format!("{} aktif", active_alarms.len()),
+                    true,
+                    format!("+{}", active_alarms.len()),
+                    "alarm aktif hari ini".to_string(),
+                    ConsoleTab::Alarms,
+                )
+            };
+
+        let kpi_defs: [(&str, String, String, bool, String, String, ConsoleTab, bool); 3] = [
+            (
+                "Saldo Total",
+                format_compact_rupiah(snap.cash_flow.total_balance),
+                format!("{:.1}%", savings_pct.abs()),
+                net >= 0,
+                net_inline,
+                "bulan ini".to_string(),
+                ConsoleTab::Finance,
+                false,
+            ),
+            (
+                "Konsistensi Habit",
+                format!("{avg_rate:.0}%"),
+                format!("{best_streak}h"),
+                habit_done > 0 || avg_rate >= 50.0,
+                format!("+{habit_done}/{habit_total}"),
+                "selesai hari ini".to_string(),
+                ConsoleTab::Habits,
+                false,
+            ),
+            (k3_title, k3_val, k3_badge, k3_pos, k3_inline, k3_sub, k3_tab, true),
+        ];
+
+        for (i, (title, val, badge, pos, inline_hi, sub, nav_tab, show_info)) in kpi_defs.into_iter().enumerate() {
+            let kx = x + i as f32 * (kw + gap);
+            let hov = point_in(vm.hover_pos, kx, y, kw, 90.0);
+            c.fill_rrect(kx, y, kw, 90.0, 12.0, if hov { pal.surface_elevated } else { pal.surface });
+            c.stroke_rrect(kx, y, kw, 90.0, 12.0, 1.0, if hov { pal.border_strong } else { pal.border });
+            c.draw_text(&mut self.fonts, title, kx + 18.0, y + 27.0, FontFace::InterMed, 11.5, pal.text_secondary);
+            if show_info {
+                let tw = self.fonts.measure(title, FontFace::InterMed, 11.5);
+                c.draw_icon(IconKind::InfoCircle, kx + 28.0 + tw, y + 23.0, 11.5, pal.text_muted);
+            }
+            c.draw_delta_badge(&mut self.fonts, kx + kw - 18.0, y + 23.0, &badge, pos);
+            c.draw_text(&mut self.fonts, &val, kx + 18.0, y + 66.0, FontFace::GeistSemi, 22.0, pal.text_primary);
+            let vw = self.fonts.measure(&val, FontFace::GeistSemi, 22.0);
+            let hi_col = if pos { pal.accent } else { pal.danger };
+            c.draw_text(&mut self.fonts, &inline_hi, kx + 26.0 + vw, y + 65.0, FontFace::InterSemi, 11.0, hi_col);
+            let hw = self.fonts.measure(&inline_hi, FontFace::InterSemi, 11.0);
+            c.draw_text_ellipsized(&mut self.fonts, &sub, kx + 32.0 + vw + hw, y + 65.0, FontFace::InterReg, 10.5, kw - 48.0 - vw - hw, pal.text_muted);
+            hits.push(ConsoleHit { x: kx, y, w: kw, h: 90.0, action: ConsoleAction::Nav(nav_tab) });
         }
-        if today_scheds.is_empty() {
-            c.draw_text(&mut self.fonts, "Tidak ada jadwal tercatat untuk hari ini.", x + 16.0, sy + 16.0, FontFace::InterReg, 12.0, pal.text_muted);
+
+        // Row 2: Centerpiece "Durasi Penggunaan Layar" Monochrome Gradient Area Chart
+        let r2_y = y + 104.0;
+        let r2_h = 276.0;
+        self.card(c, pal, x, r2_y, w, r2_h);
+
+        let st = vm.screen_time.as_ref();
+        let total_14d = st.map(|s| s.total_14d_seconds).unwrap_or(0);
+        let today_sec = st.map(|s| s.today_seconds).unwrap_or(0);
+        let delta_pct = st.map(|s| s.delta_pct).unwrap_or(0.0);
+        c.draw_text(&mut self.fonts, "Durasi Penggunaan Layar", x + 20.0, r2_y + 28.0, FontFace::InterMed, 12.0, pal.text_secondary);
+        let title_w = self.fonts.measure("Durasi Penggunaan Layar", FontFace::InterMed, 12.0);
+        c.draw_icon(IconKind::InfoCircle, x + 31.0 + title_w, r2_y + 24.0, 12.0, pal.text_muted);
+        c.draw_text(&mut self.fonts, &format_duration_id(total_14d), x + 20.0, r2_y + 58.0, FontFace::GeistSemi, 24.0, pal.text_primary);
+        let hero_w = self.fonts.measure(&format_duration_id(total_14d), FontFace::GeistSemi, 24.0);
+        c.draw_text(
+            &mut self.fonts,
+            &format!("Hari ini {} · 14 hari terakhir", format_duration_id(today_sec)),
+            x + 32.0 + hero_w,
+            r2_y + 56.0,
+            FontFace::InterReg,
+            11.0,
+            pal.text_muted,
+        );
+        c.draw_delta_badge(
+            &mut self.fonts,
+            x + w - 20.0,
+            r2_y + 51.0,
+            &format!("{:.1}% vs minggu lalu", delta_pct.abs()),
+            delta_pct <= 5.0,
+        );
+
+        let plot_x = x + 56.0;
+        let plot_y = r2_y + 84.0;
+        let plot_w = w - 80.0;
+        let plot_h = 152.0;
+        let plot_bottom = plot_y + plot_h;
+
+        let empty_pts: Vec<ScreenTimePoint> = Vec::new();
+        let points = st.map(|s| &s.points).unwrap_or(&empty_pts);
+        let max_sec = points
+            .iter()
+            .map(|p| p.active_seconds)
+            .max()
+            .unwrap_or(0);
+        let max_hours = ((max_sec as f32 / 3600.0).ceil().max(4.0) / 2.0).ceil() * 2.0;
+        let y_max = max_hours * 3600.0;
+
+        // Horizontal hairline gridlines + Y-axis hour ticks
+        for step in 0..=4 {
+            let frac = step as f32 / 4.0;
+            let gy = plot_bottom - frac * plot_h;
+            c.draw_line(plot_x, gy, plot_x + plot_w, gy, 1.0, if pal.is_dark { Rgba::hex(0x1F1F24, 255) } else { Rgba::hex(0xE4E4E7, 255) });
+            let h_val = (max_hours * frac).round() as i32;
+            let lbl = format!("{h_val}j");
+            let lw = self.fonts.measure(&lbl, FontFace::GeistReg, 10.0);
+            c.draw_text(&mut self.fonts, &lbl, plot_x - 10.0 - lw, gy + 3.5, FontFace::GeistReg, 10.0, pal.text_muted);
+        }
+
+        if points.len() >= 2 {
+            let n = points.len();
+            let mut coords: Vec<(f32, f32)> = Vec::with_capacity(n);
+            for (i, pt) in points.iter().enumerate() {
+                let px = plot_x + (i as f32 / (n - 1) as f32) * plot_w;
+                let norm = (pt.active_seconds as f32 / y_max).clamp(0.0, 1.0);
+                let py = plot_bottom - norm * (plot_h - 6.0);
+                coords.push((px, py));
+            }
+
+            // Build gradient fill path under polyline
+            let s = c.scale;
+            let mut area = PathBuilder::new();
+            area.move_to(coords[0].0 * s, plot_bottom * s);
+            for &(px, py) in &coords {
+                area.line_to(px * s, py * s);
+            }
+            area.line_to(coords[n - 1].0 * s, plot_bottom * s);
+            area.close();
+            if let Some(area_path) = area.finish() {
+                let top_col = if pal.is_dark { Rgba::new(255, 255, 255, 44) } else { Rgba::new(9, 9, 11, 28) };
+                let bot_col = if pal.is_dark { Rgba::new(255, 255, 255, 0) } else { Rgba::new(9, 9, 11, 0) };
+                c.fill_vertical_gradient_path(&area_path, plot_y, plot_bottom, top_col, bot_col);
+            }
+
+            let mut line_pb = PathBuilder::new();
+            for (i, &(px, py)) in coords.iter().enumerate() {
+                if i == 0 {
+                    line_pb.move_to(px * s, py * s);
+                } else {
+                    line_pb.line_to(px * s, py * s);
+                }
+            }
+            if let Some(lp) = line_pb.finish() {
+                let stroke_col = if pal.is_dark { Rgba::hex(0xE4E4E7, 255) } else { Rgba::hex(0x18181B, 255) };
+                c.stroke_path_round(&lp, 1.8, stroke_col);
+            }
+
+            // Selected point crosshair, marker, tooltip popover, & X-axis labels
+            let sel_idx = vm
+                .screen_time_selected_idx
+                .filter(|&i| i < n)
+                .unwrap_or_else(|| {
+                    points
+                        .iter()
+                        .rposition(|p| p.active_seconds > 0)
+                        .unwrap_or(n - 1)
+                });
+            let (sx_pt, sy_pt) = coords[sel_idx];
+            c.draw_line(sx_pt, plot_y, sx_pt, plot_bottom, 1.0, if pal.is_dark { Rgba::hex(0x52525B, 220) } else { Rgba::hex(0xA1A1AA, 220) });
+            c.fill_circle(sx_pt, sy_pt, 7.0, if pal.is_dark { Rgba::new(255, 255, 255, 36) } else { Rgba::new(9, 9, 11, 24) });
+            c.fill_circle(sx_pt, sy_pt, 4.2, pal.text_primary);
+            c.stroke_circle(sx_pt, sy_pt, 4.2, 1.2, pal.surface);
+
+            // X-axis sparse labels + active pure-white pill on selected date
+            let step_w = plot_w / (n - 1) as f32;
+            for (i, pt) in points.iter().enumerate() {
+                let lx = coords[i].0;
+                hits.push(ConsoleHit {
+                    x: lx - step_w * 0.5,
+                    y: plot_y,
+                    w: step_w,
+                    h: plot_h + 28.0,
+                    action: ConsoleAction::SelectScreenTimeDay(i),
+                });
+                if i == sel_idx {
+                    let pill_w = self.fonts.measure(&pt.short_label, FontFace::InterSemi, 10.0) + 20.0;
+                    let pill_x = (lx - pill_w * 0.5).clamp(plot_x, plot_x + plot_w - pill_w);
+                    let pill_bg = if pal.is_dark { Rgba::hex(0xFAFAFA, 255) } else { Rgba::hex(0x09090B, 255) };
+                    let pill_fg = if pal.is_dark { Rgba::hex(0x09090B, 255) } else { Rgba::hex(0xFFFFFF, 255) };
+                    c.fill_rrect(pill_x, plot_bottom + 7.0, pill_w, 22.0, 11.0, pill_bg);
+                    c.draw_text_centered(&mut self.fonts, &pt.short_label, pill_x + pill_w * 0.5, plot_bottom + 21.5, FontFace::InterSemi, 10.0, pill_fg);
+                } else if (i == 0 || i == n - 1 || i % 3 == 0) && (lx - sx_pt).abs() > 68.0 {
+                    c.draw_text_centered(&mut self.fonts, &pt.short_label, lx, plot_bottom + 21.0, FontFace::InterReg, 10.0, pal.text_muted);
+                }
+            }
+
+            // Floating popover tooltip (smart flip so it never clips outside card)
+            let sel_pt = &points[sel_idx];
+            let tip_w = 152.0;
+            let tip_h = if sel_pt.top_app.is_empty() { 50.0 } else { 64.0 };
+            let tip_x = if sx_pt + 14.0 + tip_w <= plot_x + plot_w {
+                sx_pt + 14.0
+            } else {
+                (sx_pt - 14.0 - tip_w).max(plot_x)
+            };
+            let tip_y = (sy_pt - tip_h * 0.5).clamp(plot_y + 2.0, plot_bottom - tip_h - 4.0);
+            c.fill_rrect(tip_x, tip_y, tip_w, tip_h, 10.0, if pal.is_dark { Rgba::hex(0x18181B, 248) } else { Rgba::hex(0xFFFFFF, 250) });
+            c.stroke_rrect(tip_x, tip_y, tip_w, tip_h, 10.0, 1.0, pal.border_strong);
+            c.draw_text(&mut self.fonts, &sel_pt.full_label, tip_x + 12.0, tip_y + 18.0, FontFace::InterSemi, 10.5, pal.text_primary);
+            c.fill_circle(tip_x + 16.0, tip_y + 33.0, 3.0, pal.text_primary);
+            c.draw_text(&mut self.fonts, "Layar", tip_x + 25.0, tip_y + 36.5, FontFace::InterReg, 10.5, pal.text_secondary);
+            let dur_str = format_duration_id(sel_pt.active_seconds);
+            let dw = self.fonts.measure(&dur_str, FontFace::GeistSemi, 11.0);
+            c.draw_text(&mut self.fonts, &dur_str, tip_x + tip_w - 12.0 - dw, tip_y + 36.5, FontFace::GeistSemi, 11.0, pal.text_primary);
+            if !sel_pt.top_app.is_empty() {
+                c.draw_text_ellipsized(&mut self.fonts, &format!("Terlama: {}", sel_pt.top_app), tip_x + 12.0, tip_y + 53.0, FontFace::InterReg, 9.8, tip_w - 24.0, pal.text_secondary);
+            }
+        } else {
+            c.draw_text_centered(
+                &mut self.fonts,
+                "Pelacak layar aktif — data otomatis terkumpul setiap 30 detik.",
+                plot_x + plot_w * 0.5,
+                plot_y + plot_h * 0.5,
+                FontFace::InterMed,
+                12.0,
+                pal.text_muted,
+            );
+        }
+
+        // Row 3: 2-Column Bottom Row ("Aktivitas Hari Ini" + "Distribusi Layar")
+        let r3_y = r2_y + r2_h + 14.0;
+        let r3_h = 256.0;
+        let left_w = ((w - gap) * 0.54).round();
+        let right_w = w - gap - left_w;
+
+        // Left: Aktivitas Hari Ini (underlined tabs: Habit | Jadwal | Alarm)
+        self.card(c, pal, x, r3_y, left_w, r3_h);
+        c.draw_text(&mut self.fonts, "Aktivitas Hari Ini", x + 20.0, r3_y + 28.0, FontFace::InterSemi, 12.5, pal.text_primary);
+
+        let tabs_y = r3_y + 56.0;
+        let tab_w = (left_w - 40.0) / 3.0;
+        for (idx, lbl) in ["Habit", "Jadwal", "Alarm"].iter().enumerate() {
+            let tx = x + 20.0 + idx as f32 * tab_w;
+            let active = vm.dash_activity_tab == idx;
+            c.draw_text_centered(
+                &mut self.fonts,
+                lbl,
+                tx + tab_w * 0.5,
+                tabs_y,
+                if active { FontFace::InterSemi } else { FontFace::InterMed },
+                11.5,
+                if active { pal.text_primary } else { pal.text_muted },
+            );
+            c.draw_line(
+                tx,
+                tabs_y + 10.0,
+                tx + tab_w,
+                tabs_y + 10.0,
+                if active { 2.0 } else { 1.0 },
+                if active { pal.text_primary } else { pal.border },
+            );
+            hits.push(ConsoleHit {
+                x: tx,
+                y: tabs_y - 18.0,
+                w: tab_w,
+                h: 32.0,
+                action: ConsoleAction::SelectDashActivityTab(idx),
+            });
+        }
+
+        // Segmented thin progress bar right under tabs
+        let seg_y = tabs_y + 18.0;
+        let ratio = match vm.dash_activity_tab {
+            0 if habit_total > 0 => habit_done as f32 / habit_total as f32,
+            1 if !today_scheds.is_empty() => 1.0,
+            2 if !active_alarms.is_empty() => 0.65,
+            _ => 0.25,
+        };
+        let seg_fill = (left_w - 40.0) * ratio.clamp(0.08, 1.0);
+        c.fill_rrect(x + 20.0, seg_y, left_w - 40.0, 4.0, 2.0, pal.surface_elevated);
+        c.fill_rrect(x + 20.0, seg_y, seg_fill, 4.0, 2.0, pal.text_secondary);
+
+        let mut ry = seg_y + 14.0;
+        match vm.dash_activity_tab {
+            0 => {
+                for h in snap.habits.iter().take(3) {
+                    let s_rep = snap.habit_streaks.get(&h.id);
+                    let done = s_rep.is_some_and(|s| s.today_status == "done");
+                    let streak = s_rep.map(|s| s.current_streak).unwrap_or(0);
+                    c.fill_rrect(x + 18.0, ry, left_w - 36.0, 40.0, 9.0, pal.surface_subtle);
+                    c.stroke_rrect(x + 18.0, ry, left_w - 36.0, 40.0, 9.0, 1.0, pal.border);
+                    c.draw_text_ellipsized(&mut self.fonts, &h.title, x + 30.0, ry + 24.0, FontFace::InterSemi, 11.8, left_w - 190.0, pal.text_primary);
+                    c.draw_text(&mut self.fonts, &format!("{streak}h"), x + left_w - 126.0, ry + 24.0, FontFace::GeistSemi, 10.5, pal.text_muted);
+                    if done {
+                        c.draw_text(&mut self.fonts, "Selesai", x + left_w - 78.0, ry + 24.0, FontFace::InterSemi, 10.5, pal.accent);
+                    } else {
+                        self.btn(c, vm, pal, x + left_w - 86.0, ry + 8.0, 58.0, 24.0, "Tandai", true, ConsoleAction::LogHabit(h.id.clone(), "done"), hits);
+                    }
+                    ry += 48.0;
+                }
+                if snap.habits.is_empty() {
+                    c.draw_text(&mut self.fonts, "Belum ada habit hari ini.", x + 22.0, ry + 22.0, FontFace::InterReg, 11.5, pal.text_muted);
+                }
+            }
+            1 => {
+                for sc in today_scheds.iter().take(3) {
+                    c.fill_rrect(x + 18.0, ry, left_w - 36.0, 40.0, 9.0, pal.surface_subtle);
+                    c.stroke_rrect(x + 18.0, ry, left_w - 36.0, 40.0, 9.0, 1.0, pal.border);
+                    c.draw_text(&mut self.fonts, &sc.start_time, x + 30.0, ry + 24.0, FontFace::GeistSemi, 11.0, pal.text_primary);
+                    c.draw_text_ellipsized(&mut self.fonts, &sc.title, x + 78.0, ry + 24.0, FontFace::InterSemi, 11.8, left_w - 180.0, pal.text_primary);
+                    c.draw_text_ellipsized(&mut self.fonts, &sc.location, x + left_w - 94.0, ry + 24.0, FontFace::InterReg, 10.2, 68.0, pal.text_muted);
+                    ry += 48.0;
+                }
+                if today_scheds.is_empty() {
+                    c.draw_text(&mut self.fonts, "Tidak ada jadwal hari ini.", x + 22.0, ry + 22.0, FontFace::InterReg, 11.5, pal.text_muted);
+                }
+            }
+            _ => {
+                for al in active_alarms.iter().take(3) {
+                    c.fill_rrect(x + 18.0, ry, left_w - 36.0, 40.0, 9.0, pal.surface_subtle);
+                    c.stroke_rrect(x + 18.0, ry, left_w - 36.0, 40.0, 9.0, 1.0, pal.border);
+                    c.draw_icon(IconKind::Alarm, x + 34.0, ry + 20.0, 13.0, pal.warning);
+                    c.draw_text(&mut self.fonts, &al.time_hhmm, x + 48.0, ry + 24.0, FontFace::GeistSemi, 11.5, pal.text_primary);
+                    c.draw_text_ellipsized(&mut self.fonts, &al.title, x + 98.0, ry + 24.0, FontFace::InterSemi, 11.8, left_w - 140.0, pal.text_secondary);
+                    ry += 48.0;
+                }
+                if active_alarms.is_empty() {
+                    c.draw_text(&mut self.fonts, "Tidak ada alarm aktif.", x + 22.0, ry + 22.0, FontFace::InterReg, 11.5, pal.text_muted);
+                }
+            }
+        }
+
+        // Right: Distribusi Layar (today total + monochrome bar chart of top apps)
+        let rx = x + left_w + gap;
+        self.card(c, pal, rx, r3_y, right_w, r3_h);
+        c.draw_text(&mut self.fonts, "Distribusi Layar", rx + 20.0, r3_y + 28.0, FontFace::InterSemi, 12.5, pal.text_primary);
+        c.draw_icon(IconKind::MoreDots, rx + right_w - 24.0, r3_y + 24.0, 14.0, pal.text_muted);
+
+        let today_lbl = format_duration_id(today_sec);
+        let vs_avg = st.map(|s| s.today_vs_avg_pct).unwrap_or(0.0);
+        c.draw_text(&mut self.fonts, &today_lbl, rx + 20.0, r3_y + 62.0, FontFace::GeistSemi, 21.0, pal.text_primary);
+        let tlw = self.fonts.measure(&today_lbl, FontFace::GeistSemi, 21.0);
+        let vs_col = if vs_avg <= 10.0 { pal.accent } else { pal.danger };
+        c.draw_text(&mut self.fonts, &format!("{vs_avg:+.0}%"), rx + 28.0 + tlw, r3_y + 61.0, FontFace::InterSemi, 10.8, vs_col);
+        let vsw = self.fonts.measure(&format!("{vs_avg:+.0}%"), FontFace::InterSemi, 10.8);
+        c.draw_text(&mut self.fonts, "vs rata-rata", rx + 34.0 + tlw + vsw, r3_y + 61.0, FontFace::InterReg, 10.2, pal.text_muted);
+
+        let empty_apps: Vec<AppUsageItem> = Vec::new();
+        let top_apps = st
+            .map(|s| if !s.top_apps_today.is_empty() { &s.top_apps_today } else { &s.top_apps_14d })
+            .unwrap_or(&empty_apps);
+        let bar_shades = [
+            if pal.is_dark { Rgba::hex(0xFAFAFA, 235) } else { Rgba::hex(0x18181B, 235) },
+            if pal.is_dark { Rgba::hex(0xA1A1AA, 225) } else { Rgba::hex(0x52525B, 225) },
+            if pal.is_dark { Rgba::hex(0x71717A, 220) } else { Rgba::hex(0x71717A, 220) },
+            if pal.is_dark { Rgba::hex(0x52525B, 215) } else { Rgba::hex(0xA1A1AA, 215) },
+            if pal.is_dark { Rgba::hex(0x3F3F46, 210) } else { Rgba::hex(0xD4D4D8, 210) },
+        ];
+
+        // Monochrome square legend row
+        let mut leg_x = rx + 20.0;
+        let leg_y = r3_y + 84.0;
+        for (i, app) in top_apps.iter().take(4).enumerate() {
+            c.fill_rrect(leg_x, leg_y - 6.0, 6.5, 6.5, 1.8, bar_shades[i]);
+            let name = self.fonts.ellipsis(&app.app_name, FontFace::InterReg, 9.8, 72.0);
+            c.draw_text(&mut self.fonts, &name, leg_x + 10.0, leg_y, FontFace::InterReg, 9.8, pal.text_secondary);
+            leg_x += self.fonts.measure(&name, FontFace::InterReg, 9.8) + 22.0;
+            if leg_x > rx + right_w - 60.0 {
+                break;
+            }
+        }
+
+        // Sleek vertical rounded bar chart
+        let chart_x = rx + 22.0;
+        let chart_w = right_w - 44.0;
+        let chart_top = r3_y + 108.0;
+        let chart_bot = r3_y + r3_h - 32.0;
+        let chart_h = (chart_bot - chart_top).max(40.0);
+        c.draw_line(chart_x, chart_bot, chart_x + chart_w, chart_bot, 1.0, pal.border);
+
+        if top_apps.is_empty() {
+            c.draw_text_centered(&mut self.fonts, "Belum ada data aplikasi hari ini", chart_x + chart_w * 0.5, chart_top + chart_h * 0.5, FontFace::InterReg, 11.0, pal.text_muted);
+        } else {
+            let max_app = top_apps.iter().map(|a| a.active_seconds).max().unwrap_or(1).max(1) as f32;
+            let count = top_apps.len().min(5);
+            let slot_w = chart_w / count as f32;
+            let bw = (slot_w * 0.44).clamp(16.0, 34.0);
+            for (i, app) in top_apps.iter().take(count).enumerate() {
+                let cx = chart_x + slot_w * (i as f32 + 0.5);
+                let bh = ((app.active_seconds as f32 / max_app) * (chart_h - 18.0)).max(6.0);
+                c.fill_rrect(cx - bw * 0.5, chart_bot - bh, bw, bh, 5.0, bar_shades[i % bar_shades.len()]);
+                c.draw_text_centered(
+                    &mut self.fonts,
+                    &format_duration_id(app.active_seconds),
+                    cx,
+                    chart_bot - bh - 5.0,
+                    FontFace::GeistSemi,
+                    9.2,
+                    pal.text_secondary,
+                );
+                let lbl = self.fonts.ellipsis(&app.app_name, FontFace::InterReg, 9.6, slot_w - 6.0);
+                c.draw_text_centered(&mut self.fonts, &lbl, cx, chart_bot + 16.0, FontFace::InterReg, 9.6, pal.text_muted);
+            }
         }
     }
 
@@ -1089,8 +1535,8 @@ impl ConsoleRenderer {
             let my = top_y + 11.0;
             let mw = card_w - 28.0;
             let mh = 42.0;
-            let screen_bg = if is_dark { Rgba::hex(0x0F172A, 255) } else { Rgba::hex(0xF2F2ED, 255) };
-            let screen_dot = if is_dark { Rgba::hex(0x334155, 255) } else { Rgba::hex(0xCECEC8, 255) };
+            let screen_bg = if is_dark { Rgba::hex(0x09090B, 255) } else { Rgba::hex(0xF4F4F5, 255) };
+            let screen_dot = if is_dark { Rgba::hex(0x27272A, 255) } else { Rgba::hex(0xD4D4D8, 255) };
             c.fill_rrect(mx, my, mw, mh, 8.0, screen_bg);
             c.stroke_rrect(mx, my, mw, mh, 8.0, 1.0, pal.border);
             c.fill_circle(mx + 12.0, my + 9.0, 2.2, screen_dot);
@@ -1099,14 +1545,14 @@ impl ConsoleRenderer {
 
             let pill_w = 92.0;
             let px = mx + (mw - pill_w) * 0.5;
-            let pill_col = Rgba::hex(0x020305, 255);
+            let pill_col = Rgba::hex(0x18181B, 255);
             if is_notch {
                 c.fill_rrect(px, my, pill_w, 19.0, 7.0, pill_col);
                 c.fill_rrect(px, my, pill_w, 8.0, 0.0, pill_col);
-                c.fill_circle(px + pill_w - 13.0, my + 9.5, 2.4, Rgba::hex(0x475569, 255));
+                c.fill_circle(px + pill_w - 13.0, my + 9.5, 2.4, Rgba::hex(0x3F3F46, 255));
             } else {
                 c.fill_rrect(px, my + 6.0, pill_w, 18.0, 9.0, pill_col);
-                c.fill_circle(px + pill_w - 13.0, my + 15.0, 2.4, Rgba::hex(0x475569, 255));
+                c.fill_circle(px + pill_w - 13.0, my + 15.0, 2.4, Rgba::hex(0x3F3F46, 255));
             }
 
             c.draw_text(&mut self.fonts, title, sx + 14.0, top_y + 71.0, FontFace::InterBold, 12.5, pal.text_primary);
@@ -1115,8 +1561,8 @@ impl ConsoleRenderer {
             if selected {
                 let bx = sx + card_w - 24.0;
                 let by = top_y + 76.0;
-                let badge_bg = if is_dark { Rgba::hex(0xF8FAFC, 255) } else { Rgba::hex(0x0F172A, 255) };
-                let badge_fg = if is_dark { Rgba::hex(0x0F172A, 255) } else { Rgba::hex(0xFFFFFF, 255) };
+                let badge_bg = if is_dark { Rgba::hex(0xFAFAFA, 255) } else { Rgba::hex(0x09090B, 255) };
+                let badge_fg = if is_dark { Rgba::hex(0x09090B, 255) } else { Rgba::hex(0xFFFFFF, 255) };
                 c.fill_circle(bx, by, 9.0, badge_bg);
                 c.draw_icon(IconKind::Check, bx, by, 10.5, badge_fg);
             }
@@ -1284,7 +1730,15 @@ impl ConsoleRenderer {
         } else {
             pal.surface_subtle
         };
-        let fg = if primary { Rgba::hex(0xFFFFFF, 255) } else { pal.text_primary };
+        let fg = if primary {
+            if pal.is_dark {
+                Rgba::hex(0x09090B, 255)
+            } else {
+                Rgba::hex(0xFFFFFF, 255)
+            }
+        } else {
+            pal.text_primary
+        };
         c.fill_rrect(x, y, w, h, 8.0, bg);
         if !primary {
             c.stroke_rrect(x, y, w, h, 8.0, 1.0, if hov { pal.border_strong } else { pal.border });
@@ -1399,6 +1853,52 @@ pub fn render_console_previews(out_dir: &Path, snap: &AppSnapshot) -> Result<(),
         host_ips: vec!["192.168.1.42".into()],
         qr_payload: r#"{"v":1,"ip":"192.168.1.42","port":54321,"pin":"482910"}"#.into(),
     });
+
+    let screen_hours: [(i64, &str, &str, &str); 14] = [
+        (16200, "15 Des", "Sel, 15 Des", "VS Code"),
+        (18900, "16 Des", "Rab, 16 Des", "Chrome"),
+        (14400, "17 Des", "Kam, 17 Des", "VS Code"),
+        (21600, "18 Des", "Jum, 18 Des", "VS Code"),
+        (17100, "19 Des", "Sab, 19 Des", "Spotify"),
+        (15300, "20 Des", "Min, 20 Des", "Chrome"),
+        (19800, "21 Des", "Sen, 21 Des", "VS Code"),
+        (18000, "22 Des", "Sel, 22 Des", "VS Code"),
+        (21900, "23 Des", "Rab, 23 Des", "VS Code"),
+        (19200, "24 Des", "Kam, 24 Des", "Terminal"),
+        (23100, "25 Des", "Jum, 25 Des", "VS Code"),
+        (18600, "26 Des", "Sab, 26 Des", "Chrome"),
+        (16800, "27 Des", "Min, 27 Des", "Spotify"),
+        (16920, "28 Des", "Sen, 28 Des", "VS Code"),
+    ];
+    let total_14d: i64 = screen_hours.iter().map(|(s, ..)| *s).sum();
+    let prev_7: i64 = screen_hours[..7].iter().map(|(s, ..)| *s).sum();
+    let last_7: i64 = screen_hours[7..].iter().map(|(s, ..)| *s).sum();
+    vm.screen_time = Some(ScreenTimeSummary {
+        total_14d_seconds: total_14d,
+        today_seconds: 16920,
+        avg_daily_seconds: total_14d / 14,
+        delta_pct: ((last_7 - prev_7) as f64 / prev_7 as f64) * 100.0,
+        today_vs_avg_pct: -8.0,
+        points: screen_hours
+            .iter()
+            .enumerate()
+            .map(|(i, &(secs, sl, fl, top))| ScreenTimePoint {
+                date_ymd: format!("2026-12-{:02}", 15 + i),
+                short_label: sl.into(),
+                full_label: fl.into(),
+                active_seconds: secs,
+                top_app: top.into(),
+            })
+            .collect(),
+        top_apps_today: vec![
+            AppUsageItem { app_name: "VS Code".into(), active_seconds: 7560 },
+            AppUsageItem { app_name: "Chrome".into(), active_seconds: 4320 },
+            AppUsageItem { app_name: "Terminal".into(), active_seconds: 2880 },
+            AppUsageItem { app_name: "Spotify".into(), active_seconds: 2160 },
+        ],
+        top_apps_14d: vec![],
+    });
+    vm.screen_time_selected_idx = Some(8);
 
     for (tab, file) in [
         (ConsoleTab::Dashboard, "11-console-dashboard.png"),

@@ -6,6 +6,7 @@ mod console_ui;
 mod console_win;
 mod crypto;
 mod db;
+mod discord_jockie;
 mod events;
 mod finance;
 mod gfx;

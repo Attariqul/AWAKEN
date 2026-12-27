@@ -98,11 +98,13 @@ pub enum IslandAction {
     ToggleAutoLyrics,
     ToggleLyricsTranslate,
     ToggleLyricsLang,
+    ToggleDiscordJockieLyrics,
     ToggleHudOsd,
     ToggleDownloadsPill,
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    MediaSeekBar,
     LyricsOffsetDelta(f64),
     LyricsNextCandidate,
     SelectControlSubTab(ControlSubTab),
@@ -2580,6 +2582,16 @@ impl IslandRenderer {
         if vm.media.duration > 0.5 {
             let frac = (vm.media_pos / vm.media.duration).clamp(0.0, 1.0) as f32;
             c.fill_rrect(bar_x, prog_y - 2.0, (bar_w * frac).max(5.0), 5.0, 2.5, Rgba::hex(0xFFFFFF, 245));
+            if point_in(vm.hover_pos, bar_x - 4.0, prog_y - 10.0, bar_w + 8.0, 20.0) {
+                c.fill_circle(bar_x + bar_w * frac, prog_y + 0.5, 5.0, Rgba::hex(0xFFFFFF, 255));
+            }
+            hits.push(HitRect {
+                x: bar_x,
+                y: prog_y - 10.0,
+                w: bar_w,
+                h: 20.0,
+                action: IslandAction::MediaSeekBar,
+            });
         }
 
         // Bottom monochrome transport & lyrics icon bar (matches Screenshot 2)
@@ -2948,7 +2960,7 @@ impl IslandRenderer {
                 }
             }
         };
-        let tiles: [(&str, &str, bool, IslandAction); 9] = [
+        let tiles: [(&str, &str, bool, IslandAction); 10] = [
             (
                 "Bentuk Island",
                 if vm.settings.notch_mode { "Flush Notch" } else { "Dynamic Pill" },
@@ -3002,6 +3014,12 @@ impl IslandRenderer {
                 if vm.settings.show_downloads_pill { "Tampil Saat Unduh" } else { "Nonaktif" },
                 vm.settings.show_downloads_pill,
                 IslandAction::ToggleDownloadsPill,
+            ),
+            (
+                "Lirik Discord",
+                if vm.settings.discord_jockie_lyrics { "Bot Jockie Music" } else { "Nonaktif" },
+                vm.settings.discord_jockie_lyrics,
+                IslandAction::ToggleDiscordJockieLyrics,
             ),
         ];
 

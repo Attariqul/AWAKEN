@@ -509,6 +509,12 @@ mod host {
                     let _ = self.core.update_settings(|s| s.lyrics_translate = !s.lyrics_translate);
                     self.vm.settings = self.core.settings();
                 }
+                ConsoleAction::ToggleDiscordJockieLyrics => {
+                    let _ = self.core.update_settings(|s| {
+                        s.discord_jockie_lyrics = !s.discord_jockie_lyrics;
+                    });
+                    self.vm.settings = self.core.settings();
+                }
                 ConsoleAction::ToggleHudOsd => {
                     let _ = self.core.update_settings(|s| s.hud_osd = !s.hud_osd);
                     self.vm.settings = self.core.settings();

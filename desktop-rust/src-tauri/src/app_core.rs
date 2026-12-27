@@ -2,6 +2,7 @@ use crate::ai_tokens::AiTokenMonitor;
 use crate::alarm::AlarmEngine;
 use crate::crypto;
 use crate::db::AppDatabase;
+use crate::discord_jockie::DiscordJockieMonitor;
 use crate::events::{AppEvent, EventBus};
 use crate::finance;
 use crate::media_privacy::MediaPrivacyMonitor;
@@ -47,6 +48,8 @@ pub struct IslandSettings {
     pub hud_osd: bool,
     #[serde(default = "default_true")]
     pub show_downloads_pill: bool,
+    #[serde(default = "default_true")]
+    pub discord_jockie_lyrics: bool,
 }
 
 impl Default for IslandSettings {
@@ -62,6 +65,7 @@ impl Default for IslandSettings {
             lyrics_lang: default_lyrics_lang(),
             hud_osd: true,
             show_downloads_pill: true,
+            discord_jockie_lyrics: true,
         }
     }
 }
@@ -122,6 +126,12 @@ impl IslandSettings {
             .flatten()
             .map(|v| v != "0" && v != "false")
             .unwrap_or(true);
+        let discord_jockie_lyrics = db
+            .get_meta("island_discord_jockie_lyrics")
+            .ok()
+            .flatten()
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
         let auto_start = win_sys::is_autostart_enabled();
         Self {
             theme_mode,
@@ -134,6 +144,7 @@ impl IslandSettings {
             lyrics_lang,
             hud_osd,
             show_downloads_pill,
+            discord_jockie_lyrics,
         }
     }
 
@@ -159,6 +170,10 @@ impl IslandSettings {
             "island_show_downloads_pill",
             if self.show_downloads_pill { "1" } else { "0" },
         )?;
+        db.set_meta(
+            "island_discord_jockie_lyrics",
+            if self.discord_jockie_lyrics { "1" } else { "0" },
+        )?;
         let _ = win_sys::set_autostart_enabled(self.auto_start);
         Ok(())
     }
@@ -172,6 +187,8 @@ pub struct AppCore {
     pub notif_router: WinNotificationRouter,
     pub ai_tokens: AiTokenMonitor,
     pub screen_time: ScreenTimeTracker,
+    pub discord_jockie: DiscordJockieMonitor,
+    pub discord_jockie_enabled: Arc<AtomicBool>,
     pub events: EventBus,
     pub rt: tokio::runtime::Runtime,
     pub force_exit: Arc<AtomicBool>,
@@ -185,10 +202,14 @@ impl AppCore {
         let sync = SyncManager::new(db.clone(), events.clone());
         let alarm = AlarmEngine::new(db.clone(), sync.clone(), events.clone());
         let privacy = MediaPrivacyMonitor::new();
-        let notif_router = WinNotificationRouter::new(db.clone(), alarm.clone());
+        let settings = IslandSettings::load(&db);
+        let discord_jockie_enabled =
+            Arc::new(AtomicBool::new(settings.discord_jockie_lyrics && settings.auto_lyrics));
+        let notif_router = WinNotificationRouter::new(db.clone(), alarm.clone())
+            .with_discord_jockie_flag(discord_jockie_enabled.clone());
+        let discord_jockie = DiscordJockieMonitor::new(discord_jockie_enabled.clone());
         let ai_tokens = AiTokenMonitor::new(db.clone(), alarm.clone());
         let screen_time = ScreenTimeTracker::new(db.clone());
-        let settings = IslandSettings::load(&db);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -204,6 +225,8 @@ impl AppCore {
             notif_router,
             ai_tokens,
             screen_time,
+            discord_jockie,
+            discord_jockie_enabled,
             events,
             rt,
             force_exit: Arc::new(AtomicBool::new(false)),
@@ -220,6 +243,8 @@ impl AppCore {
         self.notif_router
             .start(self.events.clone(), self.force_exit.clone());
         self.screen_time
+            .start(self.events.clone(), self.force_exit.clone());
+        self.discord_jockie
             .start(self.events.clone(), self.force_exit.clone());
         win32_notch::set_hud_osd_enabled(self.settings().hud_osd);
         win32_notch::start_shortcut_thread(self.events.clone(), self.force_exit.clone());
@@ -249,6 +274,10 @@ impl AppCore {
             g.clone()
         };
         next.save(&self.db)?;
+        self.discord_jockie_enabled.store(
+            next.discord_jockie_lyrics && next.auto_lyrics,
+            Ordering::Relaxed,
+        );
         win32_notch::set_hud_osd_enabled(next.hud_osd);
         self.events.emit(AppEvent::SettingsChanged);
         Ok(next)

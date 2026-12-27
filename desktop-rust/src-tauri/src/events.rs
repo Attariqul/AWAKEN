@@ -63,6 +63,7 @@ pub enum AppEvent {
     SettingsChanged,
     VolumeKeyPressed(u32),
     Hud(HudKind),
+    DiscordJockie(crate::discord_jockie::DiscordJockieEvent),
     RequestExit,
 }
 

@@ -65,6 +65,7 @@ pub enum ConsoleAction {
     ToggleAutostart,
     ToggleAutoLyrics,
     ToggleLyricsTranslate,
+    ToggleDiscordJockieLyrics,
     ToggleHudOsd,
     ToggleDownloadsPill,
     QuitAll,
@@ -163,7 +164,7 @@ pub struct ConsoleVm {
     pub dash_activity_tab: usize,
     pub dash_tab_spring: Spring,
     pub dash_seg_spring: Spring,
-    pub toggle_springs: [Spring; 6],
+    pub toggle_springs: [Spring; 7],
     pub form_anim: Spring,
     last_form: FormKind,
 }
@@ -223,7 +224,7 @@ impl ConsoleVm {
             dash_activity_tab: 0,
             dash_tab_spring: Spring::new(0.0),
             dash_seg_spring: Spring::new(0.25),
-            toggle_springs: [Spring::new(0.0); 6],
+            toggle_springs: [Spring::new(0.0); 7],
             form_anim: Spring::new(0.0),
             last_form: FormKind::None,
         };
@@ -231,11 +232,12 @@ impl ConsoleVm {
         vm
     }
 
-    pub fn toggle_targets(&self) -> [f32; 6] {
+    pub fn toggle_targets(&self) -> [f32; 7] {
         [
             if self.settings.hud_osd { 1.0 } else { 0.0 },
             if self.settings.auto_lyrics { 1.0 } else { 0.0 },
             if self.settings.lyrics_translate { 1.0 } else { 0.0 },
+            if self.settings.discord_jockie_lyrics { 1.0 } else { 0.0 },
             if self.settings.show_downloads_pill { 1.0 } else { 0.0 },
             if self.settings.fullscreen_auto_hide { 1.0 } else { 0.0 },
             if self.settings.auto_start { 1.0 } else { 0.0 },
@@ -295,7 +297,7 @@ impl ConsoleVm {
         self.dash_tab_spring.snap(self.dash_activity_tab as f32);
         self.dash_seg_spring.snap(self.dash_seg_target());
         let toggles = self.toggle_targets();
-        for i in 0..6 {
+        for i in 0..7 {
             self.toggle_springs[i].snap(toggles[i]);
         }
         self.last_form = self.form;
@@ -316,7 +318,7 @@ impl ConsoleVm {
             || st_anim
             || !self.dash_tab_spring.is_settled(self.dash_activity_tab as f32, 0.005, 0.02)
             || !self.dash_seg_spring.is_settled(self.dash_seg_target(), 0.005, 0.02)
-            || (0..6).any(|i| !self.toggle_springs[i].is_settled(toggles[i], 0.005, 0.02))
+            || (0..7).any(|i| !self.toggle_springs[i].is_settled(toggles[i], 0.005, 0.02))
             || !self.form_anim.is_settled(form_t, 0.005, 0.02)
             || self.form != self.last_form
     }
@@ -367,7 +369,7 @@ impl ConsoleVm {
         self.dash_seg_spring.settle_if_close(ds_t, 0.005, 0.02);
 
         let toggles = self.toggle_targets();
-        for i in 0..6 {
+        for i in 0..7 {
             self.toggle_springs[i].step_spec(toggles[i], UI_SNAPPY, dt);
             self.toggle_springs[i].settle_if_close(toggles[i], 0.005, 0.02);
         }
@@ -1766,12 +1768,13 @@ impl ConsoleRenderer {
         }
 
         // Grouped toggle list with sleek monochrome pill switches
-        let gy = top_y + card_h + 14.0;
-        let row_h = 46.0;
-        let toggles: [(&str, &str, bool, ConsoleAction); 6] = [
+        let gy = top_y + card_h + 12.0;
+        let row_h = 42.0;
+        let toggles: [(&str, &str, bool, ConsoleAction); 7] = [
             ("HUD Island", "Suara, perangkat audio, charger & kecerahan tanpa popup Windows", vm.settings.hud_osd, ConsoleAction::ToggleHudOsd),
             ("Lirik Sinkron", "Lirik berjalan multi-versi dengan offset tersimpan tiap lagu", vm.settings.auto_lyrics, ConsoleAction::ToggleAutoLyrics),
             ("Terjemahan Lirik Asing", "Tampilkan terjemahan halus di bawah lirik asing (cache Drive D:)", vm.settings.lyrics_translate, ConsoleAction::ToggleLyricsTranslate),
+            ("Deteksi Lirik Discord (Jockie)", "Otomatis tampilkan lirik sinkron dari bot Jockie Music di Discord", vm.settings.discord_jockie_lyrics, ConsoleAction::ToggleDiscordJockieLyrics),
             ("Pantau Unduhan di Pill", "Hanya tampilkan unduhan browser yang sedang aktif berjalan", vm.settings.show_downloads_pill, ConsoleAction::ToggleDownloadsPill),
             ("Sembunyi saat Fullscreen", "Otomatis hilang (0 FPS) saat game atau video layar penuh", vm.settings.fullscreen_auto_hide, ConsoleAction::ToggleFullscreenHide),
             ("Jalankan saat Windows Nyala", "Aktif otomatis di latar belakang saat Windows boot (HKCU Run)", vm.settings.auto_start, ConsoleAction::ToggleAutostart),
@@ -1783,14 +1786,14 @@ impl ConsoleRenderer {
             if i > 0 {
                 c.draw_line(x + 16.0, ry, x + w - 16.0, ry, 1.0, pal.border);
             }
-            c.draw_text(&mut self.fonts, title, x + 16.0, ry + 19.0, FontFace::InterSemi, 12.2, pal.text_primary);
-            c.draw_text(&mut self.fonts, desc, x + 16.0, ry + 35.0, FontFace::InterReg, 10.5, pal.text_muted);
-            c.draw_toggle_switch_animated(x + w - 54.0, ry + 12.0, vm.toggle_springs[i].value, pal);
+            c.draw_text(&mut self.fonts, title, x + 16.0, ry + 17.5, FontFace::InterSemi, 12.0, pal.text_primary);
+            c.draw_text(&mut self.fonts, desc, x + 16.0, ry + 32.5, FontFace::InterReg, 10.2, pal.text_muted);
+            c.draw_toggle_switch_animated(x + w - 54.0, ry + 10.0, vm.toggle_springs[i].value, pal);
             hits.push(ConsoleHit { x, y: ry, w, h: row_h, action: act });
         }
 
         // Display, Theme & Version card
-        let fy = gy + gh + 14.0;
+        let fy = gy + gh + 12.0;
         self.card(c, pal, x, fy, w, 104.0);
         c.draw_text(&mut self.fonts, "Tema Antarmuka", x + 16.0, fy + 21.0, FontFace::InterSemi, 12.2, pal.text_primary);
         c.draw_text(&mut self.fonts, "Selaraskan Island & Console dengan palet Gelap/Terang", x + 16.0, fy + 37.0, FontFace::InterReg, 10.5, pal.text_muted);
@@ -1813,7 +1816,7 @@ impl ConsoleRenderer {
         };
         self.btn(c, vm, pal, x + w - 144.0, fy + 63.0, 128.0, 30.0, &mon_lbl, false, ConsoleAction::CycleMonitorMode, hits);
 
-        let ay = fy + 118.0;
+        let ay = fy + 116.0;
         self.card(c, pal, x, ay, w, 66.0);
         c.draw_icon(IconKind::AwakenMark, x + 32.0, ay + 33.0, 20.0, pal.text_primary);
         c.draw_text(&mut self.fonts, &format!("AWAKEN Native v{}", env!("CARGO_PKG_VERSION")), x + 52.0, ay + 28.0, FontFace::InterBold, 12.8, pal.text_primary);

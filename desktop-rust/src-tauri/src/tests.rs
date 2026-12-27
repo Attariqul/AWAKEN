@@ -1169,4 +1169,227 @@ mod tests {
         assert_eq!(cvm.toggle_springs[0].value, expected_toggle);
         assert_eq!(cvm.form_anim.value, 1.0);
     }
+
+    #[test]
+    fn discord_jockie_parser_handles_all_formats_and_timestamps() {
+        use crate::discord_jockie::{
+            parse_discord_ui_lines, parse_jockie_text, DiscordJockieEvent,
+        };
+
+        // Standard "Started playing **Title** by **Artist**"
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Started playing **Nights** by **Frank Ocean**"),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: None,
+                duration: None,
+                dedup_key: "nights::frank ocean".into(),
+            })
+        );
+
+        // Last " by " split, markdown link, shortcode emoji, duration, requester suffix
+        assert_eq!(
+            parse_jockie_text(
+                "Jockie Music (1)",
+                ":spotify: Started playing [Stand by Me](https://open.spotify.com/track/1) by Ben E. King (02:58) · requested by @budi"
+            ),
+            Some(DiscordJockieEvent::Started {
+                title: "Stand by Me".into(),
+                artist: "Ben E. King".into(),
+                position: None,
+                duration: Some(178.0),
+                dedup_key: "stand by me::ben e. king".into(),
+            })
+        );
+
+        // Artist - Title fallback
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Started playing Frank Ocean - Nights"),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: None,
+                duration: None,
+                dedup_key: "nights::frank ocean".into(),
+            })
+        );
+
+        // m!np embed with live mm:ss / mm:ss timestamp sync
+        assert_eq!(
+            parse_jockie_text(
+                "Jockie Music",
+                "Now playing: Nights by Frank Ocean\n01:24 / 05:07"
+            ),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: Some(84.0),
+                duration: Some(307.0),
+                dedup_key: "nights::frank ocean".into(),
+            })
+        );
+
+        // Voice channel status with music emoji
+        assert_eq!(
+            parse_jockie_text("", "🎵 Nights by Frank Ocean"),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: None,
+                duration: None,
+                dedup_key: "nights::frank ocean".into(),
+            })
+        );
+
+        // Control events
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Paused the player"),
+            Some(DiscordJockieEvent::Paused)
+        );
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Resumed the player"),
+            Some(DiscordJockieEvent::Resumed)
+        );
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Queue has ended, leaving soon"),
+            Some(DiscordJockieEvent::Stopped)
+        );
+
+        // Split-span reverse-order UIA lines stitching
+        let lines = vec![
+            "Frank Ocean".to_string(),
+            "by".to_string(),
+            "Nights".to_string(),
+            "Started playing".to_string(),
+            "Jockie Music (1)".to_string(),
+        ];
+        assert_eq!(
+            parse_discord_ui_lines(&lines),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: None,
+                duration: None,
+                dedup_key: "nights::frank ocean".into(),
+            })
+        );
+
+        // Regular chat messages must NOT trigger false positives
+        assert_eq!(parse_jockie_text("Budi", "halo guys lagi main apa nih?"), None);
+        assert_eq!(parse_jockie_text("Andi", "playing valorant malam ini"), None);
+        assert_eq!(parse_jockie_text("Sari", "paused sebentar ya mau makan"), None);
+    }
+
+    #[test]
+    fn discord_jockie_session_clock_seek_hydration_and_stop() {
+        use crate::discord_jockie::{DiscordJockieEvent, DiscordJockieSession};
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        let mut sess = DiscordJockieSession::default();
+        assert!(!sess.active);
+
+        let ev = DiscordJockieEvent::Started {
+            title: "Nights".into(),
+            artist: "Frank Ocean".into(),
+            position: None,
+            duration: None,
+            dedup_key: "nights::frank ocean".into(),
+        };
+        assert!(sess.apply_event(ev.clone(), t0));
+        assert!(sess.active && sess.playing);
+        assert!((sess.current_position(t0) - 1.0).abs() < 0.01);
+
+        // Duplicate Started event with no position must be ignored
+        assert!(!sess.apply_event(ev, t0 + Duration::from_secs(3)));
+
+        // Advance clock by 10s
+        let t10 = t0 + Duration::from_secs(10);
+        assert!((sess.current_position(t10) - 11.0).abs() < 0.01);
+
+        // Hydrate real duration from LRCLIB/NetEase
+        assert!(sess.hydrate_duration(307.0));
+        assert_eq!(sess.duration, 307.0);
+
+        // Nudge +5s & seek to 50%
+        sess.nudge(5.0, t10);
+        assert!((sess.current_position(t10) - 16.0).abs() < 0.01);
+        sess.seek_ratio(0.5, t10);
+        assert!((sess.current_position(t10) - 153.5).abs() < 0.05);
+
+        // Pause freezes playhead
+        sess.toggle_pause(t10);
+        assert!(!sess.playing);
+        let t20 = t10 + Duration::from_secs(10);
+        assert!((sess.current_position(t20) - 153.5).abs() < 0.05);
+
+        // m!np resync re-anchors playhead and resumes
+        let resync = DiscordJockieEvent::Started {
+            title: "Nights".into(),
+            artist: "Frank Ocean".into(),
+            position: Some(90.0),
+            duration: Some(307.0),
+            dedup_key: "nights::frank ocean".into(),
+        };
+        assert!(sess.apply_event(resync, t20));
+        assert!(sess.playing);
+        assert!((sess.current_position(t20) - 90.0).abs() < 0.05);
+
+        // Stop clears active session
+        assert!(sess.apply_event(DiscordJockieEvent::Stopped, t20));
+        assert!(!sess.active && !sess.playing);
+    }
+
+    #[test]
+    fn discord_jockie_notification_interceptor_emits_even_when_toast_disabled() {
+        use crate::alarm::AlarmEngine;
+        use crate::db::AppDatabase;
+        use crate::discord_jockie::DiscordJockieEvent;
+        use crate::events::{AppEvent, EventBus};
+        use crate::models::NotificationAppRule;
+        use crate::sync::SyncManager;
+        use crate::win_notifications::WinNotificationRouter;
+
+        let db = AppDatabase::open_in_memory(Some("pc-jockie"), Some("PC"), Some("windows"))
+            .expect("open in-memory db");
+        let events = EventBus::new();
+        let rx = events.subscribe_island();
+        let sync = SyncManager::new(db.clone(), events.clone());
+        let alarm = AlarmEngine::new(db.clone(), sync, events.clone());
+        let router = WinNotificationRouter::new(db.clone(), alarm);
+
+        let aumid = "com.squirrel.Discord.Discord";
+        db.upsert_notification_app_rule(&NotificationAppRule {
+            app_id: aumid.into(),
+            display_name: "Discord".into(),
+            show_in_notch: false,
+            auto_peek: false,
+            allow_windows_banner: true,
+            clear_from_action_center: false,
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let (_rule, outcome) = router
+            .route_incoming_notification(
+                &events,
+                aumid,
+                Some("Discord"),
+                "Jockie Music (#music)",
+                "Started playing Nights by Frank Ocean",
+            )
+            .expect("route discord notif");
+
+        assert!(!outcome.add_to_notch_inbox, "Discord toast must stay disabled");
+        match rx.try_recv() {
+            Ok(AppEvent::DiscordJockie(DiscordJockieEvent::Started {
+                title, artist, ..
+            })) => {
+                assert_eq!(title, "Nights");
+                assert_eq!(artist, "Frank Ocean");
+            }
+            other => panic!("expected DiscordJockie Started event, got {other:?}"),
+        }
+    }
 }

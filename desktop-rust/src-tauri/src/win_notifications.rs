@@ -185,6 +185,7 @@ pub struct WinNotificationRouter {
     listener_active: Arc<AtomicBool>,
     latest_access: Arc<Mutex<NotificationAccessInfo>>,
     wake_tx: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+    discord_jockie_enabled: Arc<AtomicBool>,
 }
 
 impl WinNotificationRouter {
@@ -196,7 +197,13 @@ impl WinNotificationRouter {
             listener_active: Arc::new(AtomicBool::new(false)),
             latest_access: Arc::new(Mutex::new(initial_access)),
             wake_tx: Arc::new(Mutex::new(None)),
+            discord_jockie_enabled: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    pub fn with_discord_jockie_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.discord_jockie_enabled = flag;
+        self
     }
 
     pub fn start(&self, events: EventBus, stop_flag: Arc<AtomicBool>) {
@@ -321,6 +328,16 @@ impl WinNotificationRouter {
         title: &str,
         body: &str,
     ) -> Result<(NotificationAppRule, NotificationRouteOutcome), String> {
+        // Intercept Jockie Music song announcements from Discord even when Discord's
+        // toast rule (`show_in_notch`) is OFF, so synced lyrics appear automatically!
+        if self.discord_jockie_enabled.load(Ordering::Relaxed)
+            && crate::discord_jockie::is_discord_app_id(app_id)
+        {
+            if let Some(ev) = crate::discord_jockie::parse_jockie_text(title, body) {
+                events.emit(AppEvent::DiscordJockie(ev));
+            }
+        }
+
         let fallback_name = raw_display_name
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.starts_with('@'))

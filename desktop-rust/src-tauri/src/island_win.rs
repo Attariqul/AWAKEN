@@ -1,5 +1,6 @@
 use crate::app_core::AppCore;
 use crate::console_ui;
+use crate::discord_jockie::DiscordJockieSession;
 use crate::events::HudKind;
 use crate::gfx::{date_label_id, hhmm_now, hhmmss_now};
 use crate::island_ui::{
@@ -235,6 +236,8 @@ mod host {
         hidden_by_fs: bool,
         tracking_mouse: bool,
         // Phase 2 runtime state
+        smtc_media: MediaSnapshot,
+        jockie_session: DiscordJockieSession,
         media_clock: MediaClock,
         media_poll_inflight: bool,
         current_track_key: String,
@@ -371,6 +374,84 @@ mod host {
             });
         }
 
+        fn is_jockie_active(&self) -> bool {
+            self.jockie_session.active
+                && self.vm.settings.discord_jockie_lyrics
+                && self.vm.settings.auto_lyrics
+                && !(self.smtc_media.available && self.smtc_media.playing)
+        }
+
+        fn resolve_and_apply_media(&mut self) {
+            let snap = if self.smtc_media.available && self.smtc_media.playing {
+                self.smtc_media.clone()
+            } else if self.jockie_session.active
+                && self.vm.settings.discord_jockie_lyrics
+                && self.vm.settings.auto_lyrics
+            {
+                self.jockie_session.to_media_snapshot(Instant::now())
+            } else {
+                self.smtc_media.clone()
+            };
+            self.apply_resolved_media(snap);
+        }
+
+        fn apply_resolved_media(&mut self, snap: MediaSnapshot) {
+            let is_jockie = snap.app.contains("Jockie");
+            let new_key = if snap.available && !snap.title.trim().is_empty() {
+                LyricSyncStore::normalize_key(&snap.title, &snap.artist)
+            } else {
+                String::new()
+            };
+            let track_changed = new_key != self.current_track_key;
+            if is_jockie {
+                self.vm.album_cover = None;
+            } else if let Some(ref raw) = snap.thumbnail_raw {
+                if let Some(cover) = win_media::decode_album_cover(snap.thumb_sig, raw) {
+                    self.vm.album_cover = Some(cover);
+                }
+            } else if !snap.available {
+                self.vm.album_cover = None;
+            }
+            let now = Instant::now();
+            if !snap.available {
+                self.media_clock.reset(now);
+                self.vm.media_pos = 0.0;
+            } else {
+                self.media_clock.apply(&snap, track_changed, now);
+                self.vm.media_pos = self.media_clock.position(now, snap.duration);
+            }
+            self.vm.media = snap;
+
+            if track_changed {
+                self.current_track_key = new_key.clone();
+                self.lyric_candidates.clear();
+                self.vm.lyric_lines.clear();
+                self.vm.lyric_translations.clear();
+                self.vm.lyric_active_idx = None;
+                self.vm.lyric_candidates_count = 0;
+                self.vm.lyric_candidate_idx = 0;
+                self.vm.lyric_source.clear();
+                if !new_key.is_empty() {
+                    if let Some(pref) = self
+                        .lyric_sync_store
+                        .get(&self.vm.media.title, &self.vm.media.artist)
+                    {
+                        self.vm.lyric_offset = pref.offset;
+                        self.vm.lyric_candidate_idx = pref.candidate_idx;
+                    } else {
+                        self.vm.lyric_offset = 0.0;
+                        self.vm.lyric_candidate_idx = 0;
+                    }
+                    self.spawn_lyrics_fetch();
+                } else {
+                    self.vm.lyric_offset = 0.0;
+                    self.vm.lyric_loading = false;
+                }
+            } else {
+                self.vm.recompute_active_lyric();
+            }
+        }
+
         fn drain_phase2_async(&mut self) {
             let mut dirty = false;
             while let Ok(msg) = self.p2_rx.try_recv() {
@@ -378,57 +459,8 @@ mod host {
                 match msg {
                     Phase2AsyncMsg::Media(snap) => {
                         self.media_poll_inflight = false;
-                        let new_key = if snap.available && !snap.title.trim().is_empty() {
-                            LyricSyncStore::normalize_key(&snap.title, &snap.artist)
-                        } else {
-                            String::new()
-                        };
-                        let track_changed = new_key != self.current_track_key;
-                        if let Some(ref raw) = snap.thumbnail_raw {
-                            if let Some(cover) = win_media::decode_album_cover(snap.thumb_sig, raw) {
-                                self.vm.album_cover = Some(cover);
-                            }
-                        } else if !snap.available {
-                            self.vm.album_cover = None;
-                        }
-                        let now = Instant::now();
-                        if !snap.available {
-                            self.media_clock.reset(now);
-                            self.vm.media_pos = 0.0;
-                        } else {
-                            self.media_clock.apply(&snap, track_changed, now);
-                            self.vm.media_pos = self.media_clock.position(now, snap.duration);
-                        }
-                        self.vm.media = snap;
-
-                        if track_changed {
-                            self.current_track_key = new_key.clone();
-                            self.lyric_candidates.clear();
-                            self.vm.lyric_lines.clear();
-                            self.vm.lyric_translations.clear();
-                            self.vm.lyric_active_idx = None;
-                            self.vm.lyric_candidates_count = 0;
-                            self.vm.lyric_candidate_idx = 0;
-                            self.vm.lyric_source.clear();
-                            if !new_key.is_empty() {
-                                if let Some(pref) = self
-                                    .lyric_sync_store
-                                    .get(&self.vm.media.title, &self.vm.media.artist)
-                                {
-                                    self.vm.lyric_offset = pref.offset;
-                                    self.vm.lyric_candidate_idx = pref.candidate_idx;
-                                } else {
-                                    self.vm.lyric_offset = 0.0;
-                                    self.vm.lyric_candidate_idx = 0;
-                                }
-                                self.spawn_lyrics_fetch();
-                            } else {
-                                self.vm.lyric_offset = 0.0;
-                                self.vm.lyric_loading = false;
-                            }
-                        } else {
-                            self.vm.recompute_active_lyric();
-                        }
+                        self.smtc_media = snap;
+                        self.resolve_and_apply_media();
                     }
                     Phase2AsyncMsg::Lyrics {
                         track_key,
@@ -447,6 +479,17 @@ mod host {
                         }
                         self.lyric_candidates = candidates;
                         self.apply_selected_lyric_candidate(true);
+                        if self.is_jockie_active() {
+                            if let Some(dur) = self
+                                .lyric_candidates
+                                .get(self.vm.lyric_candidate_idx)
+                                .map(|c| c.duration)
+                            {
+                                if self.jockie_session.hydrate_duration(dur) {
+                                    self.vm.media.duration = dur;
+                                }
+                            }
+                        }
                     }
                     Phase2AsyncMsg::Translations {
                         track_key,
@@ -836,6 +879,16 @@ mod host {
                         self.spawn_lyric_translation();
                     }
                 }
+                IslandAction::ToggleDiscordJockieLyrics => {
+                    let _ = self.core.update_settings(|s| {
+                        s.discord_jockie_lyrics = !s.discord_jockie_lyrics;
+                    });
+                    self.vm.settings = self.core.settings();
+                    if !self.vm.settings.discord_jockie_lyrics {
+                        self.jockie_session.stop();
+                    }
+                    self.resolve_and_apply_media();
+                }
                 IslandAction::ToggleHudOsd => {
                     let _ = self.core.update_settings(|s| s.hud_osd = !s.hud_osd);
                     self.vm.settings = self.core.settings();
@@ -846,14 +899,30 @@ mod host {
                     self.vm.settings = self.core.settings();
                 }
                 IslandAction::MediaPrev => {
-                    win_media::media_prev();
+                    if self.is_jockie_active() {
+                        self.jockie_session.nudge(-5.0, Instant::now());
+                        self.resolve_and_apply_media();
+                    } else {
+                        win_media::media_prev();
+                    }
                 }
                 IslandAction::MediaPlayPause => {
-                    win_media::media_play_pause();
+                    if self.is_jockie_active() {
+                        self.jockie_session.toggle_pause(Instant::now());
+                        self.resolve_and_apply_media();
+                    } else {
+                        win_media::media_play_pause();
+                    }
                 }
                 IslandAction::MediaNext => {
-                    win_media::media_next();
+                    if self.is_jockie_active() {
+                        self.jockie_session.nudge(5.0, Instant::now());
+                        self.resolve_and_apply_media();
+                    } else {
+                        win_media::media_next();
+                    }
                 }
+                IslandAction::MediaSeekBar => {}
                 IslandAction::LyricsOffsetDelta(delta) => {
                     self.vm.lyric_offset = ((self.vm.lyric_offset + delta) * 10.0).round() / 10.0;
                     self.vm.lyric_offset = self.vm.lyric_offset.clamp(-10.0, 10.0);
@@ -971,6 +1040,13 @@ mod host {
                     AppEvent::Hud(kind) => {
                         if self.vm.settings.hud_osd {
                             self.vm.push_hud(kind);
+                        }
+                    }
+                    AppEvent::DiscordJockie(evt) => {
+                        if self.vm.settings.discord_jockie_lyrics && self.vm.settings.auto_lyrics {
+                            if self.jockie_session.apply_event(evt, Instant::now()) {
+                                self.resolve_and_apply_media();
+                            }
                         }
                     }
                     AppEvent::MediaPrivacyChanged(p) => {
@@ -1246,8 +1322,22 @@ mod host {
             WM_LBUTTONDOWN => {
                 let lx = (lparam & 0xFFFF) as i16 as f32 / host.dpi;
                 let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / host.dpi;
-                if let Some(act) = hit_test(&host.hits, lx, ly) {
-                    host.perform_action(act);
+                if let Some(rect) = host
+                    .hits
+                    .iter()
+                    .find(|h| lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h)
+                    .cloned()
+                {
+                    if rect.action == IslandAction::MediaSeekBar {
+                        if host.is_jockie_active() {
+                            let ratio = ((lx - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+                            host.jockie_session.seek_ratio(ratio, Instant::now());
+                            host.resolve_and_apply_media();
+                            host.needs_redraw = true;
+                        }
+                    } else {
+                        host.perform_action(rect.action);
+                    }
                 }
                 return 0;
             }
@@ -1397,6 +1487,8 @@ mod host {
                 tray_added: false,
                 hidden_by_fs: false,
                 tracking_mouse: false,
+                smtc_media: MediaSnapshot::default(),
+                jockie_session: DiscordJockieSession::default(),
                 media_clock: MediaClock::default(),
                 media_poll_inflight: false,
                 current_track_key: String::new(),
@@ -1449,6 +1541,13 @@ mod host {
                                 .media_clock
                                 .position(now, host.vm.media.duration);
                             host.vm.recompute_active_lyric();
+                            if host.is_jockie_active()
+                                && host.jockie_session.duration > 15.0
+                                && host.vm.media_pos >= host.jockie_session.duration + 3.0
+                            {
+                                host.jockie_session.stop();
+                                host.resolve_and_apply_media();
+                            }
                         }
                         host.vm.step_animation(dt);
                     }

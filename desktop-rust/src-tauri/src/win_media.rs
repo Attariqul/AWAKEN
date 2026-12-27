@@ -222,6 +222,12 @@ pub fn clean_app_name(raw: &str) -> String {
         return String::new();
     }
     let lower = raw.to_ascii_lowercase();
+    if lower.contains("jockie") {
+        return "Discord · Jockie".into();
+    }
+    if lower.contains("discord") {
+        return "Discord".into();
+    }
     if lower.contains("spotify") {
         return "Spotify".into();
     }

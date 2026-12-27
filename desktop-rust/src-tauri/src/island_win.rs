@@ -228,6 +228,8 @@ mod host {
         dpi: f32,
         last_mode: CanvasMode,
         last_frame: Instant,
+        was_animating: bool,
+        needs_redraw: bool,
         started_at: Instant,
         tray_added: bool,
         hidden_by_fs: bool,
@@ -490,7 +492,7 @@ mod host {
                 }
             }
             if dirty {
-                self.reposition_and_render();
+                self.needs_redraw = true;
             }
         }
 
@@ -522,7 +524,16 @@ mod host {
         }
 
         fn reposition_and_render(&mut self) {
-            let mode = self.vm.canvas_mode();
+            let desired = self.vm.canvas_mode();
+            // Grow immediately on expand (allocates envelope ONCE on frame 0);
+            // only shrink back down once the collapse spring settles at rest!
+            let mode = if desired > self.last_mode {
+                desired
+            } else if desired < self.last_mode && !self.vm.is_animating() {
+                desired
+            } else {
+                self.last_mode
+            };
             let (lw, lh) = IslandViewModel::canvas_logical_size(mode);
             let mon = win_sys::resolve_target_monitor(&self.vm.settings.monitor_mode, None);
             let dpi = win_sys::monitor_dpi_scale(&mon, self.hwnd);
@@ -667,7 +678,7 @@ mod host {
                     MENU_SHAPE => self.perform_action(IslandAction::ToggleNotchMode),
                     MENU_MINI => {
                         self.vm.ultra_mini = !self.vm.ultra_mini;
-                        self.reposition_and_render();
+                        self.needs_redraw = true;
                     }
                     MENU_MONITOR => self.perform_action(IslandAction::CycleMonitorMode),
                     MENU_THEME => self.perform_action(IslandAction::ToggleTheme),
@@ -686,6 +697,8 @@ mod host {
                     self.vm.ultra_mini = false;
                     self.vm.expanded = true;
                     self.vm.active_tab = tab;
+                    self.vm.scroll_target_y = 0.0;
+                    self.vm.scroll_spring.snap(0.0);
                     self.vm.scroll_y = 0.0;
                     self.vm.confirm_power = None;
                     if tab == IslandTab::Notifications {
@@ -713,6 +726,8 @@ mod host {
                 IslandAction::Collapse => {
                     self.vm.expanded = false;
                     self.vm.hovered = false;
+                    self.vm.scroll_target_y = 0.0;
+                    self.vm.scroll_spring.snap(0.0);
                     self.vm.scroll_y = 0.0;
                     self.vm.confirm_power = None;
                 }
@@ -931,7 +946,7 @@ mod host {
                     self.core.request_exit();
                 }
             }
-            self.reposition_and_render();
+            self.needs_redraw = true;
         }
 
         fn drain_events(&mut self) -> bool {
@@ -1018,7 +1033,7 @@ mod host {
                 }
             }
             if dirty {
-                self.reposition_and_render();
+                self.needs_redraw = true;
             }
             true
         }
@@ -1093,7 +1108,7 @@ mod host {
                                 plugged: ac,
                                 battery_pct: bat,
                             });
-                            host.reposition_and_render();
+                            host.needs_redraw = true;
                         }
                     } else if wparam == PBT_POWERSETTINGCHANGE && lparam != 0 {
                         let pbs = &*(lparam as *const PowerBroadcastSetting);
@@ -1104,7 +1119,7 @@ mod host {
                             if host.last_brightness_pct != Some(pct) {
                                 host.last_brightness_pct = Some(pct);
                                 host.vm.push_hud(HudKind::Brightness { pct });
-                                host.reposition_and_render();
+                                host.needs_redraw = true;
                             }
                         }
                     }
@@ -1113,7 +1128,7 @@ mod host {
             }
             WM_APP_SHOW_ISLAND => {
                 host.show_window();
-                host.reposition_and_render();
+                host.needs_redraw = true;
                 return 0;
             }
             WM_APP_OPEN_CONSOLE => {
@@ -1130,7 +1145,7 @@ mod host {
                         if host.vm.settings.hud_osd {
                             let _ = win_sys::suppress_legacy_osd_window();
                             host.vm.push_hud(HudKind::Volume { pct, muted });
-                            host.reposition_and_render();
+                            host.needs_redraw = true;
                         }
                     }
                 } else if wparam == TIMER_DOWNLOADS_AUDIO {
@@ -1161,7 +1176,7 @@ mod host {
                         }
                     }
                     if changed_dl || (host.vm.expanded && host.vm.active_tab == IslandTab::Controls) {
-                        host.reposition_and_render();
+                        host.needs_redraw = true;
                     }
                 } else if wparam == TIMER_CLOCK_FS {
                     let prev_min = host.vm.clock_hhmm.clone();
@@ -1169,7 +1184,7 @@ mod host {
                     host.update_fullscreen_visibility();
                     if host.vm.hovered || host.vm.expanded || prev_min != host.vm.clock_hhmm {
                         host.vm.memory = win_sys::memory_metrics();
-                        host.reposition_and_render();
+                        host.needs_redraw = true;
                     }
                 } else if wparam == TIMER_HOVER_LEAVE {
                     KillTimer(hwnd, TIMER_HOVER_LEAVE);
@@ -1188,7 +1203,7 @@ mod host {
                         if host.vm.expanded {
                             host.vm.expanded = false;
                         }
-                        host.reposition_and_render();
+                        host.needs_redraw = true;
                     }
                 }
                 return 0;
@@ -1199,9 +1214,11 @@ mod host {
                 let (bx, by, bw, bh) = host.vm.interactive_bounds(host.last_mode);
                 let inside = lx >= bx - 4.0 && lx <= bx + bw + 4.0 && ly >= by && ly <= by + bh + 4.0;
                 host.vm.hover_pos = Some((lx, ly));
+                let mut hovered_changed = false;
                 if inside && !host.vm.hovered {
                     host.vm.hovered = true;
                     host.vm.toast_paused = true;
+                    hovered_changed = true;
                     KillTimer(hwnd, TIMER_HOVER_LEAVE);
                 } else if !inside && host.vm.hovered {
                     SetTimer(hwnd, TIMER_HOVER_LEAVE, 120, None);
@@ -1216,8 +1233,8 @@ mod host {
                     TrackMouseEvent(&mut tme);
                     host.tracking_mouse = true;
                 }
-                if inside || host.vm.expanded {
-                    host.reposition_and_render();
+                if hovered_changed || inside || host.vm.expanded {
+                    host.needs_redraw = true;
                 }
                 return 0;
             }
@@ -1238,7 +1255,7 @@ mod host {
                 if !host.vm.expanded && host.vm.active_alarm.is_none() {
                     host.vm.ultra_mini = !host.vm.ultra_mini;
                     host.vm.hovered = false;
-                    host.reposition_and_render();
+                    host.needs_redraw = true;
                 }
                 return 0;
             }
@@ -1249,8 +1266,8 @@ mod host {
             WM_MOUSEWHEEL => {
                 if host.vm.expanded {
                     let delta = ((wparam >> 16) & 0xFFFF) as i16 as f32;
-                    host.vm.scroll_y = (host.vm.scroll_y - delta * 0.4).max(0.0);
-                    host.reposition_and_render();
+                    host.vm.scroll_target_y = (host.vm.scroll_target_y - delta * 0.55).clamp(0.0, 600.0);
+                    host.needs_redraw = true;
                 }
                 return 0;
             }
@@ -1374,6 +1391,8 @@ mod host {
                 dpi: 1.0,
                 last_mode: CanvasMode::Compact,
                 last_frame: Instant::now(),
+                was_animating: false,
+                needs_redraw: false,
                 started_at: Instant::now(),
                 tray_added: false,
                 hidden_by_fs: false,
@@ -1408,7 +1427,7 @@ mod host {
 
             let mut msg: MSG = std::mem::zeroed();
             loop {
-                if !host.hidden_by_fs && host.vm.is_animating() {
+                if !host.hidden_by_fs && (host.vm.is_animating() || host.needs_redraw) {
                     while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                         if msg.message == 0x0012 {
                             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1418,18 +1437,32 @@ mod host {
                         DispatchMessageW(&msg);
                     }
                     let now = Instant::now();
-                    let dt = now.duration_since(host.last_frame).as_secs_f32();
+                    let dt = if !host.was_animating {
+                        1.0 / 120.0
+                    } else {
+                        now.duration_since(host.last_frame).as_secs_f32().clamp(0.001, 0.033)
+                    };
                     host.last_frame = now;
-                    if host.vm.media.playing {
-                        host.vm.media_pos = host
-                            .media_clock
-                            .position(now, host.vm.media.duration);
-                        host.vm.recompute_active_lyric();
+                    if host.vm.is_animating() {
+                        if host.vm.media.playing {
+                            host.vm.media_pos = host
+                                .media_clock
+                                .position(now, host.vm.media.duration);
+                            host.vm.recompute_active_lyric();
+                        }
+                        host.vm.step_animation(dt);
                     }
-                    host.vm.step_animation(dt);
+                    host.needs_redraw = false;
                     host.reposition_and_render();
-                    let _ = DwmFlush();
+                    host.was_animating = host.vm.is_animating();
+                    if host.was_animating {
+                        let _ = DwmFlush();
+                    } else if host.last_mode != host.vm.canvas_mode() {
+                        // Just settled: shrink surface envelope and trim working set immediately.
+                        host.reposition_and_render();
+                    }
                 } else {
+                    host.was_animating = false;
                     host.last_frame = Instant::now();
                     let res = GetMessageW(&mut msg, ptr::null_mut(), 0, 0);
                     if res <= 0 {
@@ -1774,23 +1807,23 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
         working_set_mb: 2.0,
     };
 
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "01-island-compact-notch.png")?;
 
     vm.settings.notch_mode = false;
     vm.privacy = snap.media_privacy.clone();
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "02-island-pill-privacy.png")?;
 
     vm.settings.notch_mode = true;
     vm.privacy = MediaPrivacyStatus::default();
     vm.ultra_mini = true;
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "03-island-ultra-mini.png")?;
 
     vm.ultra_mini = false;
     vm.hovered = true;
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "04-island-peek.png")?;
 
     vm.hovered = false;
@@ -1811,15 +1844,13 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
         timestamp: String::new(),
     });
     vm.toast_progress = 0.68;
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "05-island-toast.png")?;
 
     vm.toast_queue.clear();
     vm.active_alarm = snap.alarms.first().cloned();
     vm.anim_phase = 1.2;
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "06-island-alarm.png")?;
 
     vm.active_alarm = None;
@@ -1835,8 +1866,6 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
         linked_habit_id: None,
         source_app: Some("WhatsApp".into()),
     }];
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
     for (tab, file) in [
         (IslandTab::Overview, "07-island-tab-overview.png"),
         (IslandTab::Notifications, "08-island-tab-notifications.png"),
@@ -1844,6 +1873,7 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
         (IslandTab::QuickSettings, "10-island-tab-settings.png"),
     ] {
         vm.active_tab = tab;
+        vm.snap_animations();
         save(&mut renderer, &vm, &mut hits, file)?;
     }
 
@@ -1903,14 +1933,12 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
     vm.expanded = false;
     vm.hovered = false;
     vm.active_hud = None;
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "15-island-media-lyrics.png")?;
 
     // 16: Volume HUD
     vm.push_hud(HudKind::Volume { pct: 68, muted: false });
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "16-island-hud-volume.png")?;
 
     // 17: Audio Device Bluetooth HUD
@@ -1919,16 +1947,14 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
         is_bluetooth: true,
         battery_pct: Some(82),
     });
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "17-island-hud-audio-bt.png")?;
 
     // 18: Expanded Music Tab with synced lyrics + translation
     vm.active_hud = None;
     vm.expanded = true;
     vm.active_tab = IslandTab::Music;
-    let (w, h, r) = vm.target_geometry();
-    vm.cur_w = w; vm.cur_h = h; vm.cur_r = r;
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "18-island-tab-music.png")?;
 
     // 19: Expanded Controls -> System sub-tab
@@ -1944,6 +1970,7 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
     vm.ac_plugged = true;
     vm.ping_ms = Some(Ok(18));
     vm.master_vol_pct = Some(68);
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "19-island-tab-controls-system.png")?;
 
     // 20: Expanded Controls -> Audio sub-tab
@@ -1971,6 +1998,7 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
             battery_pct: None,
         },
     ];
+    vm.snap_animations();
     save(&mut renderer, &vm, &mut hits, "20-island-tab-controls-audio.png")?;
 
     console_ui::render_console_previews(out_dir, &snap)?;

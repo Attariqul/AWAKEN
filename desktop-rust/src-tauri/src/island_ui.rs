@@ -1,3 +1,6 @@
+use crate::anim::{
+    exp_smooth, smoothstep, Spring, ISLAND_COLLAPSE, ISLAND_EXPAND, SCROLL_SMOOTH, UI_SNAPPY,
+};
 use crate::app_core::IslandSettings;
 use crate::events::{ConsoleTab, HudKind};
 use crate::gfx::{
@@ -15,7 +18,7 @@ use crate::win_media::{format_track_time, DecodedCover, MediaSnapshot};
 use crate::win_sys::{format_bytes, ActiveDownload, MemoryMetrics, SystemStats};
 use tiny_skia::Pixmap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CanvasMode {
     Compact,
     LyricsStrip,
@@ -152,6 +155,21 @@ pub struct IslandViewModel {
     pub cur_w: f32,
     pub cur_h: f32,
     pub cur_r: f32,
+    pub w_spring: Spring,
+    pub h_spring: Spring,
+    pub r_spring: Spring,
+    pub notch_blend: Spring,
+    pub tab_pill_idx: Spring,
+    pub tab_fade: f32,
+    last_tab: IslandTab,
+    pub scroll_target_y: f32,
+    pub scroll_spring: Spring,
+    pub hud_fill: Spring,
+    pub hud_enter: f32,
+    pub toast_enter: f32,
+    pub lyric_slide: f32,
+    last_lyric_idx: Option<usize>,
+    pub eq_bars: [f32; 6],
     pub anim_phase: f32,
     // Phase 2: Media SMTC + Lyrics + Translation
     pub media: MediaSnapshot,
@@ -213,6 +231,21 @@ impl IslandViewModel {
             cur_w: 284.0,
             cur_h: 36.0,
             cur_r: 18.0,
+            w_spring: Spring::new(284.0),
+            h_spring: Spring::new(36.0),
+            r_spring: Spring::new(18.0),
+            notch_blend: Spring::new(1.0),
+            tab_pill_idx: Spring::new(0.0),
+            tab_fade: 1.0,
+            last_tab: IslandTab::Overview,
+            scroll_target_y: 0.0,
+            scroll_spring: Spring::new(0.0),
+            hud_fill: Spring::new(0.0),
+            hud_enter: 1.0,
+            toast_enter: 1.0,
+            lyric_slide: 0.0,
+            last_lyric_idx: None,
+            eq_bars: [0.0; 6],
             anim_phase: 0.0,
             media: MediaSnapshot::default(),
             media_pos: 0.0,
@@ -240,11 +273,52 @@ impl IslandViewModel {
             active_downloads: Vec::new(),
             confirm_power: None,
         };
-        let (w, h, r) = vm.target_geometry();
-        vm.cur_w = w;
-        vm.cur_h = h;
-        vm.cur_r = r;
+        vm.snap_animations();
         vm
+    }
+
+    fn target_hud_fill(&self) -> f32 {
+        match self.active_hud {
+            Some(HudKind::Volume { pct, muted }) => {
+                if muted { 0.0 } else { (pct as f32 / 100.0).clamp(0.0, 1.0) }
+            }
+            Some(HudKind::Brightness { pct }) => (pct as f32 / 100.0).clamp(0.0, 1.0),
+            _ => 0.0,
+        }
+    }
+
+    fn eq_target_levels(phase: f32, playing: bool) -> [f32; 6] {
+        let offsets = [0.3f32, 1.4, 2.55, 3.65, 4.8, 5.9];
+        let env = [0.55f32, 0.92, 1.0, 0.78, 0.95, 0.52];
+        let mut out = [0.0f32; 6];
+        if playing {
+            for i in 0..6 {
+                out[i] = env[i] * (0.24 + 0.76 * (phase * 1.15 + offsets[i]).sin().abs());
+            }
+        }
+        out
+    }
+
+    pub fn snap_animations(&mut self) {
+        let (w, h, r) = self.target_geometry();
+        self.w_spring.snap(w);
+        self.h_spring.snap(h);
+        self.r_spring.snap(r);
+        self.cur_w = w;
+        self.cur_h = h;
+        self.cur_r = r;
+        self.notch_blend.snap(if self.settings.notch_mode { 1.0 } else { 0.0 });
+        self.tab_pill_idx.snap(self.active_tab as usize as f32);
+        self.last_tab = self.active_tab;
+        self.tab_fade = 1.0;
+        self.scroll_spring.snap(self.scroll_target_y);
+        self.scroll_y = self.scroll_target_y;
+        self.hud_fill.snap(self.target_hud_fill());
+        self.hud_enter = 1.0;
+        self.toast_enter = 1.0;
+        self.lyric_slide = 0.0;
+        self.last_lyric_idx = self.lyric_active_idx;
+        self.eq_bars = Self::eq_target_levels(self.anim_phase, self.media.playing && !self.ultra_mini);
     }
 
     pub fn refresh_clock(&mut self) {
@@ -318,8 +392,18 @@ impl IslandViewModel {
     }
 
     pub fn recompute_active_lyric(&mut self) {
-        self.lyric_active_idx =
-            active_lyric_index(&self.lyric_lines, self.media_pos + self.lyric_offset);
+        let new_idx = active_lyric_index(&self.lyric_lines, self.media_pos + self.lyric_offset);
+        if new_idx != self.last_lyric_idx {
+            if let (Some(old), Some(new)) = (self.last_lyric_idx, new_idx) {
+                self.lyric_slide = if new > old { 1.0 } else { -1.0 };
+            } else if new_idx.is_some() {
+                self.lyric_slide = 0.7;
+            } else {
+                self.lyric_slide = 0.0;
+            }
+            self.last_lyric_idx = new_idx;
+        }
+        self.lyric_active_idx = new_idx;
     }
 
     pub fn active_lyric_progress(&self) -> f32 {
@@ -340,8 +424,13 @@ impl IslandViewModel {
     }
 
     pub fn push_hud(&mut self, hud: HudKind) {
+        let was_none = self.active_hud.is_none();
         self.active_hud = Some(hud);
         self.hud_progress = 1.0;
+        if was_none {
+            self.hud_enter = 0.0;
+            self.hud_fill.snap(0.0);
+        }
     }
 
     pub fn shows_lyrics_strip(&self) -> bool {
@@ -384,24 +473,32 @@ impl IslandViewModel {
         }
     }
 
-    pub fn canvas_mode(&self) -> CanvasMode {
-        if self.expanded || self.cur_h > 145.0 {
+    pub fn target_canvas_mode(&self) -> CanvasMode {
+        if self.expanded {
             CanvasMode::Full
         } else if self.active_alarm.is_some()
             || self.active_toast().is_some()
             || self.hovered
-            || self.cur_h > 64.0
         {
             CanvasMode::Toast
-        } else if self.shows_lyrics_strip()
-            || self.active_hud.is_some()
-            || self.cur_w > 330.0
-            || self.cur_h > 39.0
-        {
+        } else if self.shows_lyrics_strip() || self.active_hud.is_some() {
             CanvasMode::LyricsStrip
         } else {
             CanvasMode::Compact
         }
+    }
+
+    pub fn canvas_mode(&self) -> CanvasMode {
+        let cur_mode = if self.cur_h > 145.0 {
+            CanvasMode::Full
+        } else if self.cur_h > 64.0 {
+            CanvasMode::Toast
+        } else if self.cur_w > 330.0 || self.cur_h > 39.0 {
+            CanvasMode::LyricsStrip
+        } else {
+            CanvasMode::Compact
+        };
+        self.target_canvas_mode().max(cur_mode)
     }
 
     pub fn canvas_logical_size(mode: CanvasMode) -> (f32, f32) {
@@ -415,32 +512,85 @@ impl IslandViewModel {
 
     pub fn is_animating(&self) -> bool {
         let (tw, th, tr) = self.target_geometry();
-        (self.cur_w - tw).abs() > 0.35
-            || (self.cur_h - th).abs() > 0.35
-            || (self.cur_r - tr).abs() > 0.35
+        let notch_t = if self.settings.notch_mode { 1.0 } else { 0.0 };
+        let tab_t = self.active_tab as usize as f32;
+        !self.w_spring.is_settled(tw, 0.08, 0.5)
+            || !self.h_spring.is_settled(th, 0.08, 0.5)
+            || !self.r_spring.is_settled(tr, 0.08, 0.5)
+            || !self.notch_blend.is_settled(notch_t, 0.005, 0.02)
+            || !self.tab_pill_idx.is_settled(tab_t, 0.005, 0.02)
+            || self.tab_fade < 0.995
+            || !self.scroll_spring.is_settled(self.scroll_target_y, 0.25, 1.0)
+            || self.lyric_slide.abs() > 0.008
             || self.active_alarm.is_some()
             || self.active_hud.is_some()
             || (self.media.playing && !self.ultra_mini)
+            || self.eq_bars.iter().any(|&v| v > 0.015)
             || (!self.toast_paused && self.active_toast().is_some())
+            || (self.active_toast().is_some() && self.toast_enter < 0.995)
     }
 
     pub fn step_animation(&mut self, dt_sec: f32) {
         let dt = dt_sec.clamp(0.001, 0.05);
+        if self.active_tab != self.last_tab {
+            self.last_tab = self.active_tab;
+            self.tab_fade = 0.0;
+        }
         let (tw, th, tr) = self.target_geometry();
-        let k = 1.0 - (-18.0 * dt).exp();
-        self.cur_w += (tw - self.cur_w) * k;
-        self.cur_h += (th - self.cur_h) * k;
-        self.cur_r += (tr - self.cur_r) * k;
-        if (self.cur_w - tw).abs() <= 0.35 {
-            self.cur_w = tw;
+        let expanding = tw > self.w_spring.value + 1.0 || th > self.h_spring.value + 1.0;
+        let spec = if expanding { ISLAND_EXPAND } else { ISLAND_COLLAPSE };
+        self.w_spring.step_spec(tw, spec, dt);
+        self.h_spring.step_spec(th, spec, dt);
+        self.r_spring.step_spec(tr, spec, dt);
+        self.w_spring.settle_if_close(tw, 0.08, 0.5);
+        self.h_spring.settle_if_close(th, 0.08, 0.5);
+        self.r_spring.settle_if_close(tr, 0.08, 0.5);
+        self.cur_w = self.w_spring.value;
+        self.cur_h = self.h_spring.value;
+        self.cur_r = self.r_spring.value;
+
+        let notch_t = if self.settings.notch_mode { 1.0 } else { 0.0 };
+        self.notch_blend.step_spec(notch_t, UI_SNAPPY, dt);
+        self.notch_blend.settle_if_close(notch_t, 0.005, 0.02);
+
+        let tab_t = self.active_tab as usize as f32;
+        self.tab_pill_idx.step_spec(tab_t, UI_SNAPPY, dt);
+        self.tab_pill_idx.settle_if_close(tab_t, 0.005, 0.02);
+
+        self.scroll_spring.step_spec(self.scroll_target_y, SCROLL_SMOOTH, dt);
+        self.scroll_spring.settle_if_close(self.scroll_target_y, 0.25, 1.0);
+        self.scroll_y = self.scroll_spring.value.max(0.0);
+
+        let hud_t = self.target_hud_fill();
+        self.hud_fill.step_spec(hud_t, UI_SNAPPY, dt);
+        self.hud_fill.settle_if_close(hud_t, 0.002, 0.01);
+
+        self.tab_fade = exp_smooth(self.tab_fade, 1.0, 18.0, dt);
+        if self.tab_fade >= 0.995 {
+            self.tab_fade = 1.0;
         }
-        if (self.cur_h - th).abs() <= 0.35 {
-            self.cur_h = th;
+        self.hud_enter = exp_smooth(self.hud_enter, 1.0, 18.0, dt);
+        if self.hud_enter >= 0.995 {
+            self.hud_enter = 1.0;
         }
-        if (self.cur_r - tr).abs() <= 0.35 {
-            self.cur_r = tr;
+        self.toast_enter = exp_smooth(self.toast_enter, 1.0, 16.0, dt);
+        if self.toast_enter >= 0.995 {
+            self.toast_enter = 1.0;
         }
+        self.lyric_slide = exp_smooth(self.lyric_slide, 0.0, 15.0, dt);
+        if self.lyric_slide.abs() <= 0.008 {
+            self.lyric_slide = 0.0;
+        }
+
         self.anim_phase = (self.anim_phase + dt * 5.0) % (std::f32::consts::TAU * 10.0);
+        let eq_targets = Self::eq_target_levels(self.anim_phase, self.media.playing && !self.ultra_mini);
+        for i in 0..6 {
+            self.eq_bars[i] = exp_smooth(self.eq_bars[i], eq_targets[i], 18.0, dt);
+            if !self.media.playing && self.eq_bars[i] < 0.015 {
+                self.eq_bars[i] = 0.0;
+            }
+        }
+
         if self.active_hud.is_some() && self.active_alarm.is_none() && !self.expanded {
             self.hud_progress -= dt / 2.5;
             if self.hud_progress <= 0.0 {
@@ -471,6 +621,7 @@ impl IslandViewModel {
         if self.toast_queue.len() == 1 {
             self.toast_idx = 0;
             self.toast_progress = 1.0;
+            self.toast_enter = 0.0;
         }
     }
 
@@ -486,6 +637,7 @@ impl IslandViewModel {
         } else {
             self.toast_idx = idx.min(self.toast_queue.len() - 1);
             self.toast_progress = 1.0;
+            self.toast_enter = 0.0;
         }
     }
 
@@ -494,7 +646,7 @@ impl IslandViewModel {
         let w = self.cur_w.clamp(48.0, cw - 28.0);
         let h = self.cur_h.clamp(8.0, ch - 10.0);
         let x = (cw - w) * 0.5;
-        let y = if self.settings.notch_mode { 0.0 } else { 6.0 };
+        let y = 6.0 * (1.0 - self.notch_blend.value.clamp(0.0, 1.0));
         (x, y, w, h)
     }
 
@@ -579,8 +731,9 @@ impl IslandRenderer {
         };
         let border_w = if vm.active_alarm.is_some() { 1.8 } else { 1.0 };
 
-        if vm.settings.notch_mode {
-            let ear = (h * 0.28).clamp(4.0, 12.0);
+        let nb = vm.notch_blend.value.clamp(0.0, 1.0);
+        if nb > 0.05 {
+            let ear = (h * 0.28).clamp(4.0, 12.0) * nb;
             for (expand, alpha) in [(3.5f32, 16u8), (2.0, 26), (0.8, 34)] {
                 c.fill_notch(x - expand, w + expand * 2.0, h + expand * 1.4, r + expand * 0.7, ear, Rgba::new(0, 0, 0, alpha));
             }
@@ -599,29 +752,61 @@ impl IslandRenderer {
         }
 
         if vm.active_alarm.is_some() && w >= 300.0 && h >= 92.0 {
+            c.set_alpha_mul(smoothstep(92.0, 124.0, h));
             self.draw_alarm_alert(&mut c, vm, &pal, x, y, w, h, hits);
-        } else if vm.expanded && w >= 420.0 && h >= 240.0 {
+            c.set_alpha_mul(1.0);
+        } else if vm.expanded && w >= 420.0 && h >= 220.0 {
+            c.set_alpha_mul(smoothstep(220.0, 345.0, h));
             self.draw_expanded(&mut c, vm, &pal, x, y, w, h, hits);
-        } else if vm.active_toast().is_some() && w >= 280.0 && h >= 86.0 {
-            self.draw_toast(&mut c, vm, &pal, x, y, w, h, hits);
+            c.set_alpha_mul(1.0);
+        } else if !vm.expanded && h > 155.0 && vm.active_alarm.is_none() && vm.active_toast().is_none() {
+            // Smooth fade-out of the expanded dashboard while collapsing instead of flashing empty black.
+            let fade = smoothstep(155.0, 325.0, h);
+            if fade > 0.02 {
+                let mut dead_hits = Vec::new();
+                c.set_alpha_mul(fade);
+                self.draw_expanded(&mut c, vm, &pal, x, y, w, h, &mut dead_hits);
+                c.set_alpha_mul(1.0);
+            }
+        } else if vm.active_toast().is_some() && w >= 280.0 && h >= 82.0 {
+            let morph_a = smoothstep(82.0, 114.0, h);
+            let enter_a = smoothstep(0.0, 1.0, vm.toast_enter);
+            c.set_alpha_mul(morph_a * enter_a);
+            self.draw_toast(&mut c, vm, &pal, x, y + (1.0 - enter_a) * 6.0, w, h, hits);
+            c.set_alpha_mul(1.0);
         } else if vm.active_hud.is_some() && w >= 220.0 && h >= 34.0 {
+            let morph_a = smoothstep(34.0, 46.0, h);
+            let enter_a = smoothstep(0.0, 1.0, vm.hud_enter);
+            let exit_a = smoothstep(0.0, 0.14, vm.hud_progress);
+            c.set_alpha_mul(morph_a * enter_a * exit_a);
             self.draw_hud(&mut c, vm, x, y, w, h);
-        } else if vm.hovered && w >= 280.0 && h >= 58.0 {
+            c.set_alpha_mul(1.0);
+        } else if vm.hovered && w >= 280.0 && h >= 54.0 {
+            c.set_alpha_mul(smoothstep(54.0, 78.0, h));
             self.draw_peek(&mut c, vm, &pal, x, y, w, h, hits);
+            c.set_alpha_mul(1.0);
         } else if h <= 16.0 || vm.ultra_mini {
             self.draw_ultra_mini(&mut c, vm, x, y, w, h);
         } else if vm.shows_lyrics_strip() && w >= 300.0 && h >= 32.0 {
+            c.set_alpha_mul(smoothstep(300.0, 420.0, w));
             self.draw_lyrics_strip(&mut c, vm, x, y, w, h, hits);
+            c.set_alpha_mul(1.0);
         } else if vm.media.playing && w >= 220.0 && h >= 26.0 {
+            c.set_alpha_mul(smoothstep(220.0, 280.0, w));
             self.draw_now_playing_compact(&mut c, vm, x, y, w, h, hits);
+            c.set_alpha_mul(1.0);
         } else if vm.settings.show_downloads_pill
             && !vm.active_downloads.is_empty()
             && w >= 220.0
             && h >= 26.0
         {
+            c.set_alpha_mul(smoothstep(220.0, 280.0, w));
             self.draw_download_compact(&mut c, vm, x, y, w, h, hits);
+            c.set_alpha_mul(1.0);
         } else if w >= 180.0 && h >= 26.0 {
+            c.set_alpha_mul(smoothstep(180.0, 250.0, w));
             self.draw_compact(&mut c, vm, &pal, x, y, w, h, hits);
+            c.set_alpha_mul(1.0);
         }
 
         copy_premul_rgba_to_bgra(pm.data(), dst_bgra);
@@ -893,7 +1078,7 @@ impl IslandRenderer {
                 let bx = x + 46.0;
                 let bw = (w - 108.0).max(80.0);
                 c.fill_rrect(bx, cy - 3.5, bw, 7.0, 3.5, Rgba::hex(0x1F1F24, 255));
-                let fill = if *muted { 0.0 } else { (*pct as f32 / 100.0).clamp(0.0, 1.0) };
+                let fill = vm.hud_fill.value.clamp(0.0, 1.0);
                 if fill > 0.01 {
                     c.fill_rrect(bx, cy - 3.5, (bw * fill).max(6.0), 7.0, 3.5, col);
                 }
@@ -910,7 +1095,7 @@ impl IslandRenderer {
                 let bx = x + 46.0;
                 let bw = (w - 108.0).max(80.0);
                 c.fill_rrect(bx, cy - 3.5, bw, 7.0, 3.5, Rgba::hex(0x1F1F24, 255));
-                let fill = (*pct as f32 / 100.0).clamp(0.0, 1.0);
+                let fill = vm.hud_fill.value.clamp(0.0, 1.0);
                 if fill > 0.01 {
                     c.fill_rrect(bx, cy - 3.5, (bw * fill).max(6.0), 7.0, 3.5, col);
                 }
@@ -997,13 +1182,17 @@ impl IslandRenderer {
         let text_x = x + 12.0 + cover_sz + 10.0;
         let text_w = (w - (text_x - x) - 42.0).max(80.0);
         let prog = vm.active_lyric_progress();
+        let prev_alpha = c.alpha_mul;
+        let lyr_dy = vm.lyric_slide * 9.0;
+        let lyr_a = (1.0 - vm.lyric_slide.abs() * 0.5).clamp(0.35, 1.0);
+        c.set_alpha_mul(prev_alpha * lyr_a);
         if let Some((line, tr)) = vm.active_lyric_pair() {
             if let Some(tr_text) = tr {
                 c.draw_karaoke_text_ellipsized(
                     &mut self.fonts,
                     line,
                     text_x,
-                    cy - 3.0,
+                    cy - 3.0 + lyr_dy,
                     FontFace::InterSemi,
                     11.6,
                     text_w,
@@ -1016,7 +1205,7 @@ impl IslandRenderer {
                     &mut self.fonts,
                     tr_text,
                     text_x,
-                    cy + 12.5,
+                    cy + 12.5 + lyr_dy,
                     FontFace::InterMed,
                     10.0,
                     text_w,
@@ -1027,7 +1216,7 @@ impl IslandRenderer {
                     &mut self.fonts,
                     line,
                     text_x,
-                    cy + 4.0,
+                    cy + 4.0 + lyr_dy,
                     FontFace::InterSemi,
                     11.8,
                     text_w,
@@ -1038,7 +1227,8 @@ impl IslandRenderer {
                 );
             }
         }
-        c.draw_waveform_6(x + w - 34.0, cy, vm.anim_phase, vm.media.playing, 0.95);
+        c.set_alpha_mul(prev_alpha);
+        c.draw_waveform_6_bars(x + w - 34.0, cy, &vm.eq_bars, 0.95);
         hits.push(HitRect {
             x,
             y,
@@ -1085,7 +1275,7 @@ impl IslandRenderer {
             (w - 116.0).max(80.0),
             Rgba::hex(0xF8FAFC, 255),
         );
-        c.draw_waveform_6(x + w - 76.0, cy, vm.anim_phase, true, 0.9);
+        c.draw_waveform_6_bars(x + w - 76.0, cy, &vm.eq_bars, 0.9);
         c.draw_text(
             &mut self.fonts,
             &vm.clock_hhmm,
@@ -1658,10 +1848,10 @@ impl IslandRenderer {
         let pad = 16.0;
         let top_y = y + 12.0;
 
-        let mut tx = x + pad;
         let unread = vm.unread_count();
-        for tab in IslandTab::ALL {
-            let active = tab == vm.active_tab;
+        let mut tab_rects = [(0.0f32, 0.0f32); 6];
+        let mut tx = x + pad;
+        for (i, tab) in IslandTab::ALL.iter().copied().enumerate() {
             let lbl = tab.label();
             let extra = if tab == IslandTab::Notifications && unread > 0 {
                 15.0
@@ -1669,19 +1859,33 @@ impl IslandRenderer {
                 0.0
             };
             let tw = self.fonts.measure(lbl, FontFace::InterSemi, 10.5) + 15.0 + extra;
+            tab_rects[i] = (tx, tw);
             let hov = point_in(vm.hover_pos, tx, top_y, tw, 26.0);
-            let bg = if active {
-                Rgba::hex(0x2A2A32, 240)
-            } else if hov {
+            let bg = if hov && tab != vm.active_tab {
                 Rgba::hex(0x1F1F24, 235)
             } else {
                 Rgba::hex(0x141417, 200)
             };
             c.fill_rrect(tx, top_y, tw, 26.0, 9.0, bg);
+            tx += tw + 5.0;
+        }
+
+        // Sliding active tab pill indicator interpolated smoothly between the 6 tab rects.
+        let p = vm.tab_pill_idx.value.clamp(0.0, 5.0);
+        let lo = p.floor() as usize;
+        let hi = (lo + 1).min(5);
+        let frac = p - lo as f32;
+        let pill_x = tab_rects[lo].0 + (tab_rects[hi].0 - tab_rects[lo].0) * frac;
+        let pill_w = tab_rects[lo].1 + (tab_rects[hi].1 - tab_rects[lo].1) * frac;
+        c.fill_rrect(pill_x, top_y, pill_w, 26.0, 9.0, Rgba::hex(0x2A2A32, 245));
+
+        for (i, tab) in IslandTab::ALL.iter().copied().enumerate() {
+            let (tab_x, tw) = tab_rects[i];
+            let active = tab == vm.active_tab;
             c.draw_text(
                 &mut self.fonts,
-                lbl,
-                tx + 7.5,
+                tab.label(),
+                tab_x + 7.5,
                 top_y + 16.5,
                 FontFace::InterSemi,
                 10.5,
@@ -1692,11 +1896,11 @@ impl IslandRenderer {
                 },
             );
             if tab == IslandTab::Notifications && unread > 0 {
-                c.fill_circle(tx + tw - 9.5, top_y + 13.0, 5.2, Rgba::hex(0xEF4444, 255));
+                c.fill_circle(tab_x + tw - 9.5, top_y + 13.0, 5.2, Rgba::hex(0xEF4444, 255));
                 c.draw_text_centered(
                     &mut self.fonts,
                     &unread.min(9).to_string(),
-                    tx + tw - 9.5,
+                    tab_x + tw - 9.5,
                     top_y + 16.0,
                     FontFace::InterBold,
                     8.0,
@@ -1704,13 +1908,12 @@ impl IslandRenderer {
                 );
             }
             hits.push(HitRect {
-                x: tx,
+                x: tab_x,
                 y: top_y,
                 w: tw,
                 h: 26.0,
                 action: IslandAction::SelectTab(tab),
             });
-            tx += tw + 5.0;
         }
 
         let col_x = x + w - pad - 26.0;
@@ -1761,10 +1964,13 @@ impl IslandRenderer {
         );
 
         let cx = x + pad;
-        let cy = top_y + 44.0;
+        let tab_a = smoothstep(0.0, 1.0, vm.tab_fade);
+        let cy = top_y + 44.0 + (1.0 - tab_a) * 5.0;
         let cw = w - pad * 2.0;
-        let ch = h - (cy - y) - 14.0;
+        let ch = h - ((top_y + 44.0) - y) - 14.0;
 
+        let prev_alpha = c.alpha_mul;
+        c.set_alpha_mul(prev_alpha * tab_a);
         match vm.active_tab {
             IslandTab::Overview => self.draw_tab_overview(c, vm, cx, cy, cw, ch, hits),
             IslandTab::Music => self.draw_tab_music(c, vm, cx, cy, cw, ch, hits),
@@ -1773,6 +1979,7 @@ impl IslandRenderer {
             IslandTab::Controls => self.draw_tab_controls(c, vm, cx, cy, cw, ch, hits),
             IslandTab::QuickSettings => self.draw_tab_quick_settings(c, vm, cx, cy, cw, ch, hits),
         }
+        c.set_alpha_mul(prev_alpha);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2081,12 +2288,24 @@ impl IslandRenderer {
             return;
         }
 
-        let start = (vm.scroll_y / 48.0).floor().max(0.0) as usize;
-        let mut ry = list_y;
-        for n in vm.notifications.iter().skip(start) {
-            if ry + 44.0 > list_y + max_rows_h {
+        let prev_alpha = c.alpha_mul;
+        let mut ry = list_y - vm.scroll_y;
+        for n in &vm.notifications {
+            if ry + 44.0 < list_y {
+                ry += 49.0;
+                continue;
+            }
+            if ry > list_y + max_rows_h {
                 break;
             }
+            let top_fade = smoothstep(list_y - 26.0, list_y + 4.0, ry);
+            let bot_fade = smoothstep(list_y + max_rows_h + 14.0, list_y + max_rows_h - 40.0, ry);
+            let row_a = (top_fade * bot_fade).clamp(0.0, 1.0);
+            if row_a <= 0.02 {
+                ry += 49.0;
+                continue;
+            }
+            c.set_alpha_mul(prev_alpha * row_a);
             let bg = if n.is_read {
                 Rgba::hex(0x0E0E11, 210)
             } else {
@@ -2119,6 +2338,7 @@ impl IslandRenderer {
             });
             ry += 49.0;
         }
+        c.set_alpha_mul(prev_alpha);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2244,7 +2464,7 @@ impl IslandRenderer {
         }
 
         // Top-right 6-bar mint waveform + compact language badge
-        c.draw_waveform_6(x + w - 34.0, y + 18.0, vm.anim_phase, vm.media.playing, 1.15);
+        c.draw_waveform_6_bars(x + w - 34.0, y + 18.0, &vm.eq_bars, 1.15);
         let lang_lbl = if vm.settings.lyrics_lang == "en" { "EN" } else { "ID" };
         let lx = x + w - 42.0;
         let ly_btn = y + 36.0;
@@ -2293,11 +2513,15 @@ impl IslandRenderer {
                 );
             }
             if let Some(active_line) = vm.lyric_lines.get(cur as usize) {
+                let prev_alpha = c.alpha_mul;
+                let lyr_dy = vm.lyric_slide * 9.0;
+                let lyr_a = (1.0 - vm.lyric_slide.abs() * 0.5).clamp(0.35, 1.0);
+                c.set_alpha_mul(prev_alpha * lyr_a);
                 c.draw_karaoke_text_ellipsized(
                     &mut self.fonts,
                     &active_line.text,
                     x + 2.0,
-                    mid_y,
+                    mid_y + lyr_dy,
                     FontFace::InterBold,
                     16.5,
                     w - 4.0,
@@ -2316,7 +2540,7 @@ impl IslandRenderer {
                             &mut self.fonts,
                             tr,
                             x + 2.0,
-                            mid_y + 19.0,
+                            mid_y + 19.0 + lyr_dy,
                             FontFace::InterMed,
                             11.5,
                             w - 4.0,
@@ -2324,6 +2548,7 @@ impl IslandRenderer {
                         );
                     }
                 }
+                c.set_alpha_mul(prev_alpha);
             }
             let next_y = if vm.settings.lyrics_translate { mid_y + 42.0 } else { mid_y + 26.0 };
             if let Some(next_line) = vm.lyric_lines.get((cur + 1) as usize) {

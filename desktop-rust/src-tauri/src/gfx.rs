@@ -445,6 +445,7 @@ pub fn provider_short_label(provider: &str) -> &'static str {
 pub struct Canvas<'a> {
     pub pm: &'a mut Pixmap,
     pub scale: f32,
+    pub alpha_mul: f32,
 }
 
 impl<'a> Canvas<'a> {
@@ -452,6 +453,20 @@ impl<'a> Canvas<'a> {
         Self {
             pm,
             scale: scale.clamp(1.0, 3.0),
+            alpha_mul: 1.0,
+        }
+    }
+
+    pub fn set_alpha_mul(&mut self, alpha: f32) {
+        self.alpha_mul = alpha.clamp(0.0, 1.0);
+    }
+
+    #[inline]
+    fn apply_alpha(&self, color: Rgba) -> Rgba {
+        if self.alpha_mul >= 0.999 {
+            color
+        } else {
+            color.mul_alpha(self.alpha_mul)
         }
     }
 
@@ -460,6 +475,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
+        let color = self.apply_alpha(color);
+        if color.a == 0 {
+            return;
+        }
         let s = self.scale;
         if let Some(path) = rrect_path(x * s, y * s, w * s, h * s, r * s) {
             self.pm.fill_path(&path, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
@@ -467,6 +486,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, stroke_w: f32, color: Rgba) {
+        let color = self.apply_alpha(color);
+        if color.a == 0 {
+            return;
+        }
         let s = self.scale;
         if let Some(path) = rrect_path(x * s, y * s, w * s, h * s, r * s) {
             let stroke = Stroke {
@@ -480,6 +503,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_notch(&mut self, x: f32, w: f32, h: f32, r: f32, ear: f32, color: Rgba) {
+        let color = self.apply_alpha(color);
+        if color.a == 0 {
+            return;
+        }
         let s = self.scale;
         if let Some(path) = notch_ear_path(x * s, w * s, h * s, r * s, ear * s) {
             self.pm.fill_path(&path, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
@@ -487,6 +514,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn stroke_notch(&mut self, x: f32, w: f32, h: f32, r: f32, ear: f32, stroke_w: f32, color: Rgba) {
+        let color = self.apply_alpha(color);
+        if color.a == 0 {
+            return;
+        }
         let s = self.scale;
         if let Some(path) = notch_ear_path(x * s, w * s, h * s, r * s, ear * s) {
             let stroke = Stroke {
@@ -498,7 +529,8 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: Rgba) {
-        if r <= 0.1 {
+        let color = self.apply_alpha(color);
+        if r <= 0.1 || color.a == 0 {
             return;
         }
         let s = self.scale;
@@ -508,7 +540,8 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn stroke_circle(&mut self, cx: f32, cy: f32, r: f32, stroke_w: f32, color: Rgba) {
-        if r <= 0.1 {
+        let color = self.apply_alpha(color);
+        if r <= 0.1 || color.a == 0 {
             return;
         }
         let s = self.scale;
@@ -524,6 +557,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn stroke_path_round(&mut self, path: &Path, stroke_w: f32, color: Rgba) {
+        let color = self.apply_alpha(color);
+        if color.a == 0 {
+            return;
+        }
         let stroke = Stroke {
             width: (stroke_w * self.scale).max(0.9),
             line_cap: LineCap::Round,
@@ -535,29 +572,40 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_and_round_path(&mut self, path: &Path, round_w: f32, color: Rgba) {
-        let paint = color.to_paint();
+        let fill_col = self.apply_alpha(color);
+        if fill_col.a == 0 {
+            return;
+        }
+        let paint = fill_col.to_paint();
         self.pm
             .fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
         self.stroke_path_round(path, round_w, color);
     }
 
-    pub fn draw_toggle_switch(&mut self, x: f32, y: f32, on: bool, pal: &ThemePalette) {
+    pub fn draw_toggle_switch_animated(&mut self, x: f32, y: f32, pos: f32, pal: &ThemePalette) {
+        let p = pos.clamp(0.0, 1.0);
         let is_dark = pal.canvas.r < 128;
-        let track = if on {
-            if is_dark {
-                Rgba::hex(0x22C55E, 255)
-            } else {
-                Rgba::hex(0x09090B, 255)
-            }
-        } else if is_dark {
+        let off_track = if is_dark {
             Rgba::hex(0x2A2A31, 255)
         } else {
             Rgba::hex(0xD4D4D8, 255)
         };
+        let on_track = if is_dark {
+            Rgba::hex(0x22C55E, 255)
+        } else {
+            Rgba::hex(0x09090B, 255)
+        };
+        let track = crate::anim::lerp_rgba(off_track, on_track, p);
         let knob = Rgba::hex(0xFFFFFF, 255);
         self.fill_rrect(x, y, 38.0, 22.0, 11.0, track);
-        let kx = if on { x + 18.0 } else { x + 2.0 };
-        self.fill_circle(kx + 9.0, y + 11.0, 8.2, knob);
+        let kx = x + 2.0 + 16.0 * p;
+        let stretch = (p * (1.0 - p) * 4.0) * 3.0;
+        let knob_x = (kx + 0.8 - stretch * 0.5).clamp(x + 2.0, x + 38.0 - 2.0 - (16.4 + stretch));
+        self.fill_rrect(knob_x, y + 2.8, 16.4 + stretch, 16.4, 8.2, knob);
+    }
+
+    pub fn draw_toggle_switch(&mut self, x: f32, y: f32, on: bool, pal: &ThemePalette) {
+        self.draw_toggle_switch_animated(x, y, if on { 1.0 } else { 0.0 }, pal);
     }
 
     pub fn fill_vertical_gradient_path(
@@ -568,6 +616,8 @@ impl<'a> Canvas<'a> {
         top_col: Rgba,
         bottom_col: Rgba,
     ) {
+        let top_col = self.apply_alpha(top_col);
+        let bottom_col = self.apply_alpha(bottom_col);
         let s = self.scale;
         let Some(shader) = tiny_skia::LinearGradient::new(
             tiny_skia::Point::from_xy(0.0, top_y * s),
@@ -620,19 +670,13 @@ impl<'a> Canvas<'a> {
         self.draw_text(fonts, label, lx, cy + 3.6, FontFace::InterSemi, 10.5, col);
     }
 
-    /// 6-bar rounded mint/teal waveform equalizer modeled directly on Luna Land.
-    pub fn draw_waveform_6(&mut self, x: f32, cy: f32, phase: f32, playing: bool, sc: f32) {
-        let offsets = [0.3f32, 1.4, 2.55, 3.65, 4.8, 5.9];
-        let env = [0.55f32, 0.92, 1.0, 0.78, 0.95, 0.52];
+    /// 6-bar rounded mint/teal waveform equalizer driven by normalized per-bar levels (0..=1).
+    pub fn draw_waveform_6_bars(&mut self, x: f32, cy: f32, levels: &[f32; 6], sc: f32) {
         let pitch = 3.8 * sc;
         let bw = (2.1 * sc).max(1.6);
         let accent = (94.0f32, 234.0f32, 212.0f32); // #5EEAD4 mint/teal
-        for i in 0..6 {
-            let bh = if playing {
-                (2.8 + 13.0 * env[i] * (0.24 + 0.76 * (phase * 1.15 + offsets[i]).sin().abs())) * sc
-            } else {
-                2.8 * sc
-            };
+        for (i, &lvl) in levels.iter().enumerate() {
+            let bh = (2.8 + 13.0 * lvl.clamp(0.0, 1.0)) * sc;
             let t = i as f32 / 5.0;
             let r = (accent.0 * (1.0 - 0.14 * t) + 255.0 * 0.14 * t).min(255.0) as u8;
             let g = (accent.1 * (0.88 + 0.12 * t)).min(255.0) as u8;
@@ -641,7 +685,24 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// 6-bar rounded mint/teal waveform equalizer modeled directly on Luna Land.
+    pub fn draw_waveform_6(&mut self, x: f32, cy: f32, phase: f32, playing: bool, sc: f32) {
+        let offsets = [0.3f32, 1.4, 2.55, 3.65, 4.8, 5.9];
+        let env = [0.55f32, 0.92, 1.0, 0.78, 0.95, 0.52];
+        let mut levels = [0.0f32; 6];
+        if playing {
+            for i in 0..6 {
+                levels[i] = env[i] * (0.24 + 0.76 * (phase * 1.15 + offsets[i]).sin().abs());
+            }
+        }
+        self.draw_waveform_6_bars(x, cy, &levels, sc);
+    }
+
     pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: Rgba) {
+        let color = self.apply_alpha(color);
+        if color.a == 0 {
+            return;
+        }
         let s = self.scale;
         let mut pb = PathBuilder::new();
         pb.move_to(x0 * s, y0 * s);
@@ -666,8 +727,9 @@ impl<'a> Canvas<'a> {
         end_rad: f32,
         color: Rgba,
     ) {
+        let color = self.apply_alpha(color);
         let span = end_rad - start_rad;
-        if span <= 0.005 || r_mid <= 1.0 {
+        if span <= 0.005 || r_mid <= 1.0 || color.a == 0 {
             return;
         }
         let s = self.scale;
@@ -704,6 +766,8 @@ impl<'a> Canvas<'a> {
         if pts.len() < 2 {
             return;
         }
+        let line_color = self.apply_alpha(line_color);
+        let fill_color = self.apply_alpha(fill_color);
         let s = self.scale;
         let mut area = PathBuilder::new();
         area.move_to(pts[0].0 * s, base_y * s);
@@ -736,6 +800,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn draw_text(&mut self, fonts: &mut FontBook, text: &str, x: f32, y_baseline: f32, face: FontFace, px: f32, color: Rgba) {
+        let color = self.apply_alpha(color);
         if text.is_empty() || color.a == 0 {
             return;
         }
@@ -826,8 +891,11 @@ impl<'a> Canvas<'a> {
         mid: Rgba,
         dim: Rgba,
     ) {
+        let bright = self.apply_alpha(bright);
+        let mid = self.apply_alpha(mid);
+        let dim = self.apply_alpha(dim);
         let fitted = fonts.ellipsis(text, face, px, max_w);
-        if fitted.is_empty() {
+        if fitted.is_empty() || (bright.a == 0 && mid.a == 0 && dim.a == 0) {
             return;
         }
         let s = self.scale;
@@ -920,7 +988,7 @@ impl<'a> Canvas<'a> {
         }
         let s = self.scale;
         let r = size * 0.42;
-        let paint = col.to_paint();
+        let paint = self.apply_alpha(col).to_paint();
         let stroke = Stroke {
             width: (size * 0.12).max(1.1) * s,
             line_cap: LineCap::Round,
@@ -1031,7 +1099,7 @@ impl<'a> Canvas<'a> {
                 pb.line_to((cx + r * 0.4) * s, (cy + r * 0.18) * s);
                 pb.close();
                 if let Some(p) = pb.finish() {
-                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                    self.pm.fill_path(&p, &self.apply_alpha(color).to_paint(), FillRule::Winding, Transform::identity(), None);
                 }
             }
             IconKind::Bell => {
@@ -1190,7 +1258,7 @@ impl<'a> Canvas<'a> {
                 pb.close();
                 if let Some(p) = pb.finish() {
                     let st = Stroke { width: sw * s, ..Default::default() };
-                    self.pm.stroke_path(&p, &color.to_paint(), &st, Transform::identity(), None);
+                    self.pm.stroke_path(&p, &self.apply_alpha(color).to_paint(), &st, Transform::identity(), None);
                 }
             }
             IconKind::Lock => {
@@ -1302,7 +1370,7 @@ impl<'a> Canvas<'a> {
                 pb.line_to((cx - r * 0.85) * s, (cy + r * 0.3) * s);
                 pb.close();
                 if let Some(p) = pb.finish() {
-                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                    self.pm.fill_path(&p, &self.apply_alpha(color).to_paint(), FillRule::Winding, Transform::identity(), None);
                 }
                 self.fill_arc_ring(cx + r * 0.02, cy, r * 0.48, sw, -0.75, 0.75, color);
                 self.fill_arc_ring(cx + r * 0.02, cy, r * 0.82, sw, -0.85, 0.85, color);
@@ -1318,7 +1386,7 @@ impl<'a> Canvas<'a> {
                 pb.line_to((cx - r * 0.85) * s, (cy + r * 0.3) * s);
                 pb.close();
                 if let Some(p) = pb.finish() {
-                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                    self.pm.fill_path(&p, &self.apply_alpha(color).to_paint(), FillRule::Winding, Transform::identity(), None);
                 }
                 self.draw_line(cx + r * 0.28, cy - r * 0.32, cx + r * 0.84, cy + r * 0.32, sw, color);
                 self.draw_line(cx + r * 0.84, cy - r * 0.32, cx + r * 0.28, cy + r * 0.32, sw, color);
@@ -1353,7 +1421,7 @@ impl<'a> Canvas<'a> {
                 pb.line_to((cx + r * 0.02) * s, (cy - r * 0.1) * s);
                 pb.close();
                 if let Some(p) = pb.finish() {
-                    self.pm.fill_path(&p, &color.to_paint(), FillRule::Winding, Transform::identity(), None);
+                    self.pm.fill_path(&p, &self.apply_alpha(color).to_paint(), FillRule::Winding, Transform::identity(), None);
                 }
             }
             IconKind::Bluetooth => {
@@ -1484,7 +1552,7 @@ impl<'a> Canvas<'a> {
             src_pm,
             tiny_skia::SpreadMode::Pad,
             tiny_skia::FilterQuality::Bilinear,
-            1.0,
+            self.alpha_mul,
             Transform::from_row(sx, 0.0, 0.0, sy, tx, ty),
         );
         let paint = Paint {

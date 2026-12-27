@@ -1061,4 +1061,112 @@ mod tests {
         assert_eq!(sum.top_apps_today[0].active_seconds, 5400);
         assert!(sum.delta_pct > 20.0, "expected positive 7d delta, got {}", sum.delta_pct);
     }
+
+    #[test]
+    fn spring_physics_converges_and_is_framerate_invariant() {
+        use crate::anim::{Spring, ISLAND_COLLAPSE, ISLAND_EXPAND};
+
+        let run = |hz: usize, total_sec: f32, spec| -> (f32, f32, f32) {
+            let dt = 1.0 / hz as f32;
+            let mut s = Spring::new(284.0);
+            let mut max_val = s.value;
+            let mut at_150 = 0.0;
+            let steps = (total_sec * hz as f32).round() as usize;
+            let step_150 = (0.15 * hz as f32).round() as usize;
+            for i in 1..=steps {
+                s.step_spec(560.0, spec, dt);
+                assert!(s.value.is_finite() && s.velocity.is_finite());
+                if s.value > max_val {
+                    max_val = s.value;
+                }
+                if i == step_150 {
+                    at_150 = s.value;
+                }
+            }
+            (at_150, max_val, s.value)
+        };
+
+        let (e60, max60, end60) = run(60, 0.8, ISLAND_EXPAND);
+        let (e120, max120, end120) = run(120, 0.8, ISLAND_EXPAND);
+        let (e240, max240, end240) = run(240, 0.8, ISLAND_EXPAND);
+
+        assert!((e60 - e120).abs() < 1.0, "60Hz vs 120Hz drift: {e60} vs {e120}");
+        assert!((e120 - e240).abs() < 1.0, "120Hz vs 240Hz drift: {e120} vs {e240}");
+        assert!((end60 - 560.0).abs() < 0.1 && (end120 - 560.0).abs() < 0.1 && (end240 - 560.0).abs() < 0.1);
+        assert!(max60 <= 560.0 * 1.05 && max120 <= 560.0 * 1.05 && max240 <= 560.0 * 1.05);
+
+        // Collapse must be critically damped with zero meaningful overshoot below target.
+        let mut c = Spring::new(560.0);
+        let mut min_val = c.value;
+        for _ in 0..90 {
+            c.step_spec(284.0, ISLAND_COLLAPSE, 1.0 / 60.0);
+            if c.value < min_val {
+                min_val = c.value;
+            }
+        }
+        assert!(min_val >= 284.0 - 0.15, "collapse overshot too far: {min_val}");
+        assert!((c.value - 284.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn island_and_console_animations_settle_to_zero_idle_cpu() {
+        use crate::app_core::IslandSettings;
+        use crate::console_ui::{ConsoleVm, FormKind};
+        use crate::events::ConsoleTab;
+        use crate::island_ui::{CanvasMode, IslandViewModel};
+        use crate::screen_time::{ScreenTimePoint, ScreenTimeSummary};
+
+        let mut ivm = IslandViewModel::new(IslandSettings::default());
+        assert!(!ivm.is_animating());
+        ivm.expanded = true;
+        assert!(ivm.is_animating());
+        for _ in 0..90 {
+            ivm.step_animation(1.0 / 60.0);
+        }
+        assert!(!ivm.is_animating(), "island expand must settle cleanly");
+        assert_eq!(ivm.cur_w, 560.0);
+        assert_eq!(ivm.cur_h, 366.0);
+        assert_eq!(ivm.tab_fade, 1.0);
+
+        ivm.expanded = false;
+        assert!(ivm.is_animating());
+        for _ in 0..90 {
+            ivm.step_animation(1.0 / 60.0);
+        }
+        assert!(!ivm.is_animating(), "island collapse must settle cleanly");
+        assert_eq!(ivm.cur_w, 284.0);
+        assert_eq!(ivm.cur_h, 36.0);
+        assert_eq!(ivm.canvas_mode(), CanvasMode::Compact);
+
+        let mut cvm = ConsoleVm::new(IslandSettings::default());
+        cvm.screen_time = Some(ScreenTimeSummary {
+            points: (0..14)
+                .map(|i| ScreenTimePoint {
+                    date_ymd: format!("2026-12-{:02}", 15 + i),
+                    short_label: format!("{} Des", 15 + i),
+                    full_label: format!("{} Des 2026", 15 + i),
+                    active_seconds: 3600 * ((i % 5) + 1) as i64,
+                    top_app: "VS Code".into(),
+                })
+                .collect(),
+            ..Default::default()
+        });
+        cvm.snap_animations();
+        assert!(!cvm.is_animating());
+
+        cvm.tab = ConsoleTab::Settings;
+        cvm.scroll_target_y = 240.0;
+        cvm.settings.hud_osd = !cvm.settings.hud_osd;
+        cvm.screen_time_selected_idx = Some(4);
+        cvm.form = FormKind::AddHabit;
+        assert!(cvm.is_animating());
+        for _ in 0..90 {
+            cvm.step_animation(1.0 / 60.0);
+        }
+        assert!(!cvm.is_animating(), "console animations must settle cleanly");
+        assert_eq!(cvm.scroll_y, 240.0);
+        let expected_toggle = if cvm.settings.hud_osd { 1.0 } else { 0.0 };
+        assert_eq!(cvm.toggle_springs[0].value, expected_toggle);
+        assert_eq!(cvm.form_anim.value, 1.0);
+    }
 }

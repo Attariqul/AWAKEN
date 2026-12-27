@@ -19,23 +19,33 @@ mod host {
     use std::ptr;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
+    use std::time::Instant;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
-        EndPaint, GetDC, HBITMAP, HDC, InvalidateRect, PAINTSTRUCT, ReleaseDC, SelectObject,
-        SRCCOPY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
+        EndPaint, GetDC, HBITMAP, HDC, PAINTSTRUCT, ReleaseDC, SelectObject, SRCCOPY,
+        ValidateRect, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-        GetClientRect, GetMessageW, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MSG,
-        PostMessageW, PostQuitMessage, RegisterClassExW, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-        SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-        WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        GetClientRect, GetMessageW, GetWindowLongPtrW, IDC_ARROW, IsIconic, LoadCursorW,
+        LoadIconW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+        SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage,
+        WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
     };
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmFlush() -> i32;
+    }
+
+    const WM_MOUSELEAVE: u32 = 0x02A3;
 
     static CONSOLE_HWND: AtomicIsize = AtomicIsize::new(0);
     const WM_APP_SET_TAB: u32 = 0x8000 + 30;
@@ -124,6 +134,11 @@ mod host {
         dpi: f32,
         logical_w: f32,
         logical_h: f32,
+        last_frame: Instant,
+        was_animating: bool,
+        needs_redraw: bool,
+        tracking_mouse: bool,
+        last_hover_hit_idx: Option<usize>,
     }
 
     impl ConsoleState {
@@ -157,9 +172,21 @@ mod host {
             self.vm.toast = Some(msg.into());
         }
 
-        fn invalidate(&self) {
+        fn invalidate(&mut self) {
+            self.needs_redraw = true;
+        }
+
+        fn present_now(&mut self) {
+            self.render_into_dib();
             unsafe {
-                InvalidateRect(self.hwnd, ptr::null(), 0);
+                let hdc = GetDC(self.hwnd);
+                if !hdc.is_null() {
+                    if let Some(ref dib) = self.dib {
+                        BitBlt(hdc, 0, 0, dib.w as i32, dib.h as i32, dib.hdc, 0, 0, SRCCOPY);
+                    }
+                    ReleaseDC(self.hwnd, hdc);
+                }
+                let _ = ValidateRect(self.hwnd, ptr::null());
             }
         }
 
@@ -425,7 +452,10 @@ mod host {
             match action {
                 ConsoleAction::Nav(tab) => {
                     self.vm.tab = tab;
+                    self.vm.scroll_target_y = 0.0;
+                    self.vm.scroll_spring.snap(0.0);
                     self.vm.scroll_y = 0.0;
+                    self.vm.screen_time_hover_idx = None;
                     self.vm.form = FormKind::None;
                     self.refresh_all();
                 }
@@ -863,14 +893,21 @@ mod host {
                         ConsoleTab::Settings,
                     ];
                     st.vm.tab = tabs[wparam];
+                    st.vm.scroll_target_y = 0.0;
+                    st.vm.scroll_spring.snap(0.0);
                     st.vm.scroll_y = 0.0;
+                    st.vm.screen_time_hover_idx = None;
                     st.refresh_all();
                     st.invalidate();
                 }
                 return 0;
             }
+            WM_ERASEBKGND => {
+                return 1;
+            }
             WM_SIZE => {
-                st.invalidate();
+                st.needs_redraw = true;
+                st.present_now();
                 return 0;
             }
             WM_DPICHANGED => {
@@ -882,9 +919,40 @@ mod host {
                 return 0;
             }
             WM_MOUSEMOVE => {
+                if !st.tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut tme);
+                    st.tracking_mouse = true;
+                }
                 let lx = (lparam & 0xFFFF) as i16 as f32 / st.dpi;
                 let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / st.dpi;
                 st.vm.hover_pos = Some((lx, ly));
+                let hit_idx = st
+                    .hits
+                    .iter()
+                    .rposition(|h| lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h);
+                let new_st_hover = hit_idx.and_then(|idx| match st.hits[idx].action {
+                    ConsoleAction::SelectScreenTimeDay(day_idx) => Some(day_idx),
+                    _ => None,
+                });
+                let st_hover_changed = new_st_hover != st.vm.screen_time_hover_idx;
+                st.vm.screen_time_hover_idx = new_st_hover;
+                if hit_idx != st.last_hover_hit_idx || st_hover_changed {
+                    st.last_hover_hit_idx = hit_idx;
+                    st.invalidate();
+                }
+                return 0;
+            }
+            WM_MOUSELEAVE => {
+                st.tracking_mouse = false;
+                st.vm.hover_pos = None;
+                st.vm.screen_time_hover_idx = None;
+                st.last_hover_hit_idx = None;
                 st.invalidate();
                 return 0;
             }
@@ -901,7 +969,7 @@ mod host {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam >> 16) & 0xFFFF) as i16 as f32;
-                st.vm.scroll_y = (st.vm.scroll_y - delta * 0.45).clamp(0.0, 900.0);
+                st.vm.scroll_target_y = (st.vm.scroll_target_y - delta * 0.55).clamp(0.0, 900.0);
                 st.invalidate();
                 return 0;
             }
@@ -1068,16 +1136,58 @@ mod host {
                     dpi: actual_dpi,
                     logical_w: DEFAULT_CONSOLE_W,
                     logical_h: DEFAULT_CONSOLE_H,
+                    last_frame: Instant::now(),
+                    was_animating: false,
+                    needs_redraw: true,
+                    tracking_mouse: false,
+                    last_hover_hit_idx: None,
                 });
                 state.refresh_all();
+                state.vm.snap_animations();
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state) as *mut ConsoleState as isize);
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
+                state.present_now();
+                state.needs_redraw = false;
 
                 let mut msg: MSG = std::mem::zeroed();
-                while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                loop {
+                    if IsIconic(hwnd) == 0 && (state.vm.is_animating() || state.needs_redraw) {
+                        while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                            if msg.message == 0x0012 {
+                                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                                drop(state);
+                                win_sys::trim_working_set();
+                                return;
+                            }
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        let now = Instant::now();
+                        let dt = if !state.was_animating {
+                            1.0 / 120.0
+                        } else {
+                            now.duration_since(state.last_frame).as_secs_f32().clamp(0.001, 0.033)
+                        };
+                        state.last_frame = now;
+                        if state.vm.is_animating() {
+                            state.vm.step_animation(dt);
+                        }
+                        state.needs_redraw = false;
+                        state.present_now();
+                        state.was_animating = state.vm.is_animating();
+                        if state.was_animating {
+                            let _ = DwmFlush();
+                        }
+                    } else {
+                        state.was_animating = false;
+                        state.last_frame = Instant::now();
+                        if GetMessageW(&mut msg, ptr::null_mut(), 0, 0) <= 0 {
+                            break;
+                        }
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
                 }
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(state);

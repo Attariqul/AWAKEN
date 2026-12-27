@@ -1,5 +1,6 @@
 mod ai_tokens;
 mod alarm;
+mod anim;
 mod app_core;
 mod console_ui;
 mod console_win;

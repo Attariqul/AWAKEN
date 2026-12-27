@@ -1,3 +1,4 @@
+use crate::anim::{exp_smooth, smoothstep, Spring, SCROLL_SMOOTH, UI_SNAPPY};
 use crate::app_core::IslandSettings;
 use crate::events::ConsoleTab;
 use crate::gfx::{
@@ -148,15 +149,41 @@ pub struct ConsoleVm {
     pub focused_field: Option<FieldId>,
     pub toast: Option<String>,
     pub scroll_y: f32,
+    pub scroll_target_y: f32,
+    pub scroll_spring: Spring,
+    pub nav_pill_y: Spring,
+    pub tab_anim: f32,
+    last_tab: ConsoleTab,
     pub hover_pos: Option<(f32, f32)>,
     pub screen_time: Option<ScreenTimeSummary>,
     pub screen_time_selected_idx: Option<usize>,
+    pub screen_time_hover_idx: Option<usize>,
+    pub st_idx_spring: Spring,
+    st_idx_inited: bool,
     pub dash_activity_tab: usize,
+    pub dash_tab_spring: Spring,
+    pub dash_seg_spring: Spring,
+    pub toggle_springs: [Spring; 6],
+    pub form_anim: Spring,
+    last_form: FormKind,
 }
 
 impl ConsoleVm {
+    pub fn nav_item_y(tab: ConsoleTab) -> f32 {
+        match tab {
+            ConsoleTab::Dashboard => 122.0,
+            ConsoleTab::Finance => 157.0,
+            ConsoleTab::Habits => 192.0,
+            ConsoleTab::Alarms => 227.0,
+            ConsoleTab::Notifications => 262.0,
+            ConsoleTab::AiTokens => 297.0,
+            ConsoleTab::Sync => 366.0,
+            ConsoleTab::Settings => 401.0,
+        }
+    }
+
     pub fn new(settings: IslandSettings) -> Self {
-        Self {
+        let mut vm = Self {
             tab: ConsoleTab::Dashboard,
             snapshot: None,
             settings,
@@ -182,11 +209,172 @@ impl ConsoleVm {
             focused_field: None,
             toast: None,
             scroll_y: 0.0,
+            scroll_target_y: 0.0,
+            scroll_spring: Spring::new(0.0),
+            nav_pill_y: Spring::new(Self::nav_item_y(ConsoleTab::Dashboard)),
+            tab_anim: 1.0,
+            last_tab: ConsoleTab::Dashboard,
             hover_pos: None,
             screen_time: None,
             screen_time_selected_idx: None,
+            screen_time_hover_idx: None,
+            st_idx_spring: Spring::new(0.0),
+            st_idx_inited: false,
             dash_activity_tab: 0,
+            dash_tab_spring: Spring::new(0.0),
+            dash_seg_spring: Spring::new(0.25),
+            toggle_springs: [Spring::new(0.0); 6],
+            form_anim: Spring::new(0.0),
+            last_form: FormKind::None,
+        };
+        vm.snap_animations();
+        vm
+    }
+
+    pub fn toggle_targets(&self) -> [f32; 6] {
+        [
+            if self.settings.hud_osd { 1.0 } else { 0.0 },
+            if self.settings.auto_lyrics { 1.0 } else { 0.0 },
+            if self.settings.lyrics_translate { 1.0 } else { 0.0 },
+            if self.settings.show_downloads_pill { 1.0 } else { 0.0 },
+            if self.settings.fullscreen_auto_hide { 1.0 } else { 0.0 },
+            if self.settings.auto_start { 1.0 } else { 0.0 },
+        ]
+    }
+
+    pub fn active_screen_time_target_idx(&self) -> Option<usize> {
+        let points = &self.screen_time.as_ref()?.points;
+        if points.is_empty() {
+            return None;
         }
+        let n = points.len();
+        self.screen_time_hover_idx
+            .filter(|&i| i < n)
+            .or_else(|| self.screen_time_selected_idx.filter(|&i| i < n))
+            .or_else(|| points.iter().rposition(|p| p.active_seconds > 0).or(Some(n - 1)))
+    }
+
+    pub fn dash_seg_target(&self) -> f32 {
+        if let Some(ref snap) = self.snapshot {
+            let habit_total = snap.habits.len();
+            let habit_done = snap
+                .habits
+                .iter()
+                .filter(|h| snap.habit_streaks.get(&h.id).is_some_and(|s| s.today_status == "done"))
+                .count();
+            let wd = today_weekday_1_7();
+            let has_sched = snap
+                .schedule_items
+                .iter()
+                .any(|s| s.deleted_at.is_none() && s.day_of_week == wd);
+            let has_alarm = snap
+                .alarms
+                .iter()
+                .any(|a| a.deleted_at.is_none() && a.enabled);
+            match self.dash_activity_tab {
+                0 if habit_total > 0 => (habit_done as f32 / habit_total as f32).clamp(0.08, 1.0),
+                1 if has_sched => 1.0,
+                2 if has_alarm => 0.65,
+                _ => 0.25,
+            }
+        } else {
+            0.25
+        }
+    }
+
+    pub fn snap_animations(&mut self) {
+        self.scroll_spring.snap(self.scroll_target_y);
+        self.scroll_y = self.scroll_target_y;
+        self.nav_pill_y.snap(Self::nav_item_y(self.tab));
+        self.last_tab = self.tab;
+        self.tab_anim = 1.0;
+        if let Some(idx) = self.active_screen_time_target_idx() {
+            self.st_idx_spring.snap(idx as f32);
+            self.st_idx_inited = true;
+        }
+        self.dash_tab_spring.snap(self.dash_activity_tab as f32);
+        self.dash_seg_spring.snap(self.dash_seg_target());
+        let toggles = self.toggle_targets();
+        for i in 0..6 {
+            self.toggle_springs[i].snap(toggles[i]);
+        }
+        self.last_form = self.form;
+        self.form_anim.snap(if self.form != FormKind::None { 1.0 } else { 0.0 });
+    }
+
+    pub fn is_animating(&self) -> bool {
+        let nav_t = Self::nav_item_y(self.tab);
+        let form_t = if self.form != FormKind::None { 1.0 } else { 0.0 };
+        let toggles = self.toggle_targets();
+        let st_anim = self
+            .active_screen_time_target_idx()
+            .is_some_and(|i| !self.st_idx_inited || !self.st_idx_spring.is_settled(i as f32, 0.005, 0.02));
+        !self.scroll_spring.is_settled(self.scroll_target_y, 0.25, 1.0)
+            || !self.nav_pill_y.is_settled(nav_t, 0.15, 0.5)
+            || self.tab_anim < 0.995
+            || self.tab != self.last_tab
+            || st_anim
+            || !self.dash_tab_spring.is_settled(self.dash_activity_tab as f32, 0.005, 0.02)
+            || !self.dash_seg_spring.is_settled(self.dash_seg_target(), 0.005, 0.02)
+            || (0..6).any(|i| !self.toggle_springs[i].is_settled(toggles[i], 0.005, 0.02))
+            || !self.form_anim.is_settled(form_t, 0.005, 0.02)
+            || self.form != self.last_form
+    }
+
+    pub fn step_animation(&mut self, dt_sec: f32) {
+        let dt = dt_sec.clamp(0.001, 0.05);
+        if self.tab != self.last_tab {
+            self.last_tab = self.tab;
+            self.tab_anim = 0.0;
+        }
+        if self.form != self.last_form {
+            self.last_form = self.form;
+            if self.form != FormKind::None {
+                self.form_anim.snap(0.0);
+            }
+        }
+
+        self.scroll_spring.step_spec(self.scroll_target_y, SCROLL_SMOOTH, dt);
+        self.scroll_spring.settle_if_close(self.scroll_target_y, 0.25, 1.0);
+        self.scroll_y = self.scroll_spring.value.max(0.0);
+
+        let nav_t = Self::nav_item_y(self.tab);
+        self.nav_pill_y.step_spec(nav_t, UI_SNAPPY, dt);
+        self.nav_pill_y.settle_if_close(nav_t, 0.15, 0.5);
+
+        self.tab_anim = exp_smooth(self.tab_anim, 1.0, 18.0, dt);
+        if self.tab_anim >= 0.995 {
+            self.tab_anim = 1.0;
+        }
+
+        if let Some(idx) = self.active_screen_time_target_idx() {
+            let t = idx as f32;
+            if !self.st_idx_inited {
+                self.st_idx_spring.snap(t);
+                self.st_idx_inited = true;
+            } else {
+                self.st_idx_spring.step_spec(t, UI_SNAPPY, dt);
+                self.st_idx_spring.settle_if_close(t, 0.005, 0.02);
+            }
+        }
+
+        let dt_t = self.dash_activity_tab as f32;
+        self.dash_tab_spring.step_spec(dt_t, UI_SNAPPY, dt);
+        self.dash_tab_spring.settle_if_close(dt_t, 0.005, 0.02);
+
+        let ds_t = self.dash_seg_target();
+        self.dash_seg_spring.step_spec(ds_t, UI_SNAPPY, dt);
+        self.dash_seg_spring.settle_if_close(ds_t, 0.005, 0.02);
+
+        let toggles = self.toggle_targets();
+        for i in 0..6 {
+            self.toggle_springs[i].step_spec(toggles[i], UI_SNAPPY, dt);
+            self.toggle_springs[i].settle_if_close(toggles[i], 0.005, 0.02);
+        }
+
+        let form_t = if self.form != FormKind::None { 1.0 } else { 0.0 };
+        self.form_anim.step_spec(form_t, UI_SNAPPY, dt);
+        self.form_anim.settle_if_close(form_t, 0.005, 0.02);
     }
 
     pub fn active_field_mut(&mut self) -> Option<&mut String> {
@@ -258,16 +446,16 @@ impl ConsoleRenderer {
         let mut c = Canvas::new(&mut pm, dpi);
         c.fill_all(pal.canvas);
 
-        self.draw_sidebar(&mut c, vm, &pal, logical_h, hits);
-
         let content_x = SIDEBAR_W;
         let content_w = (logical_w - SIDEBAR_W).max(320.0);
-        self.draw_header(&mut c, vm, &pal, content_x, content_w, hits);
 
+        // Draw page body first so scrolled content clips cleanly behind opaque header and sidebar.
+        let tab_alpha = smoothstep(0.0, 1.0, vm.tab_anim);
         let body_x = content_x + 24.0;
-        let body_y = 66.0 - vm.scroll_y;
+        let body_y = 66.0 - vm.scroll_y + (1.0 - tab_alpha) * 8.0;
         let body_w = (content_w - 48.0).max(280.0);
 
+        c.set_alpha_mul(tab_alpha);
         match vm.tab {
             ConsoleTab::Dashboard => self.draw_dashboard(&mut c, vm, &pal, body_x, body_y, body_w, hits),
             ConsoleTab::Finance => self.draw_finance(&mut c, vm, &pal, body_x, body_y, body_w, hits),
@@ -278,6 +466,12 @@ impl ConsoleRenderer {
             ConsoleTab::Sync => self.draw_sync(&mut c, vm, &pal, body_x, body_y, body_w, hits),
             ConsoleTab::Settings => self.draw_settings(&mut c, vm, &pal, body_x, body_y, body_w, hits),
         }
+        c.set_alpha_mul(1.0);
+
+        // Discard hits covered by header so clicks on Refresh/Sync never hit scrolled cards underneath.
+        hits.retain(|h| h.y + h.h > 54.0 && h.x + h.w > SIDEBAR_W);
+        self.draw_header(&mut c, vm, &pal, content_x, content_w, hits);
+        self.draw_sidebar(&mut c, vm, &pal, logical_h, hits);
 
         if vm.form != FormKind::None {
             self.draw_form_overlay(&mut c, vm, &pal, logical_w, logical_h, hits);
@@ -335,13 +529,15 @@ impl ConsoleRenderer {
         let draw_section_label = |c: &mut Canvas<'_>, fonts: &mut FontBook, lbl: &str, y: f32| {
             c.draw_text(fonts, lbl, 18.0, y, FontFace::InterSemi, 9.8, pal.text_muted);
         };
+        // Smooth sliding active pill behind the 8 nav items.
+        let pill_y = vm.nav_pill_y.value;
+        c.fill_rrect(12.0, pill_y, SIDEBAR_W - 24.0, 32.0, 9.0, pal.surface_elevated);
+        c.stroke_rrect(12.0, pill_y, SIDEBAR_W - 24.0, 32.0, 9.0, 0.9, pal.border);
+
         let mut draw_nav_item = |c: &mut Canvas<'_>, fonts: &mut FontBook, tab: ConsoleTab, label: &str, icon: IconKind, ny: f32| {
             let active = vm.tab == tab;
             let hov = point_in(vm.hover_pos, 12.0, ny, SIDEBAR_W - 24.0, 32.0);
-            if active {
-                c.fill_rrect(12.0, ny, SIDEBAR_W - 24.0, 32.0, 9.0, pal.surface_elevated);
-                c.stroke_rrect(12.0, ny, SIDEBAR_W - 24.0, 32.0, 9.0, 0.9, pal.border);
-            } else if hov {
+            if !active && hov {
                 c.fill_rrect(12.0, ny, SIDEBAR_W - 24.0, 32.0, 9.0, pal.surface_subtle);
             }
             let fg = if active { pal.text_primary } else { pal.text_secondary };
@@ -689,23 +885,28 @@ impl ConsoleRenderer {
                 c.stroke_path_round(&lp, 1.8, stroke_col);
             }
 
-            // Selected point crosshair, marker, tooltip popover, & X-axis labels
-            let sel_idx = vm
-                .screen_time_selected_idx
-                .filter(|&i| i < n)
-                .unwrap_or_else(|| {
-                    points
-                        .iter()
-                        .rposition(|p| p.active_seconds > 0)
-                        .unwrap_or(n - 1)
-                });
-            let (sx_pt, sy_pt) = coords[sel_idx];
+            // Selected point crosshair, marker, tooltip popover, & X-axis labels (gliding smoothly!)
+            let target_idx = vm
+                .active_screen_time_target_idx()
+                .unwrap_or(n - 1);
+            let f = if vm.st_idx_inited {
+                vm.st_idx_spring.value.clamp(0.0, (n - 1) as f32)
+            } else {
+                target_idx as f32
+            };
+            let lo = f.floor() as usize;
+            let hi = (lo + 1).min(n - 1);
+            let frac = f - lo as f32;
+            let sx_pt = coords[lo].0 + (coords[hi].0 - coords[lo].0) * frac;
+            let sy_pt = coords[lo].1 + (coords[hi].1 - coords[lo].1) * frac;
+            let sel_idx = (f.round() as usize).min(n - 1);
+
             c.draw_line(sx_pt, plot_y, sx_pt, plot_bottom, 1.0, if pal.is_dark { Rgba::hex(0x52525B, 220) } else { Rgba::hex(0xA1A1AA, 220) });
             c.fill_circle(sx_pt, sy_pt, 7.0, if pal.is_dark { Rgba::new(255, 255, 255, 36) } else { Rgba::new(9, 9, 11, 24) });
             c.fill_circle(sx_pt, sy_pt, 4.2, pal.text_primary);
             c.stroke_circle(sx_pt, sy_pt, 4.2, 1.2, pal.surface);
 
-            // X-axis sparse labels + active pure-white pill on selected date
+            // X-axis sparse labels + active pure-white pill gliding smoothly with sx_pt
             let step_w = plot_w / (n - 1) as f32;
             for (i, pt) in points.iter().enumerate() {
                 let lx = coords[i].0;
@@ -716,20 +917,19 @@ impl ConsoleRenderer {
                     h: plot_h + 28.0,
                     action: ConsoleAction::SelectScreenTimeDay(i),
                 });
-                if i == sel_idx {
-                    let pill_w = self.fonts.measure(&pt.short_label, FontFace::InterSemi, 10.0) + 20.0;
-                    let pill_x = (lx - pill_w * 0.5).clamp(plot_x, plot_x + plot_w - pill_w);
-                    let pill_bg = if pal.is_dark { Rgba::hex(0xFAFAFA, 255) } else { Rgba::hex(0x09090B, 255) };
-                    let pill_fg = if pal.is_dark { Rgba::hex(0x09090B, 255) } else { Rgba::hex(0xFFFFFF, 255) };
-                    c.fill_rrect(pill_x, plot_bottom + 7.0, pill_w, 22.0, 11.0, pill_bg);
-                    c.draw_text_centered(&mut self.fonts, &pt.short_label, pill_x + pill_w * 0.5, plot_bottom + 21.5, FontFace::InterSemi, 10.0, pill_fg);
-                } else if (i == 0 || i == n - 1 || i % 3 == 0) && (lx - sx_pt).abs() > 68.0 {
+                if i != sel_idx && (i == 0 || i == n - 1 || i % 3 == 0) && (lx - sx_pt).abs() > 68.0 {
                     c.draw_text_centered(&mut self.fonts, &pt.short_label, lx, plot_bottom + 21.0, FontFace::InterReg, 10.0, pal.text_muted);
                 }
             }
+            let sel_pt = &points[sel_idx];
+            let pill_w = self.fonts.measure(&sel_pt.short_label, FontFace::InterSemi, 10.0) + 20.0;
+            let pill_x = (sx_pt - pill_w * 0.5).clamp(plot_x, plot_x + plot_w - pill_w);
+            let pill_bg = if pal.is_dark { Rgba::hex(0xFAFAFA, 255) } else { Rgba::hex(0x09090B, 255) };
+            let pill_fg = if pal.is_dark { Rgba::hex(0x09090B, 255) } else { Rgba::hex(0xFFFFFF, 255) };
+            c.fill_rrect(pill_x, plot_bottom + 7.0, pill_w, 22.0, 11.0, pill_bg);
+            c.draw_text_centered(&mut self.fonts, &sel_pt.short_label, pill_x + pill_w * 0.5, plot_bottom + 21.5, FontFace::InterSemi, 10.0, pill_fg);
 
             // Floating popover tooltip (smart flip so it never clips outside card)
-            let sel_pt = &points[sel_idx];
             let tip_w = 152.0;
             let tip_h = if sel_pt.top_app.is_empty() { 50.0 } else { 64.0 };
             let tip_x = if sx_pt + 14.0 + tip_w <= plot_x + plot_w {
@@ -773,6 +973,7 @@ impl ConsoleRenderer {
 
         let tabs_y = r3_y + 56.0;
         let tab_w = (left_w - 40.0) / 3.0;
+        c.draw_line(x + 20.0, tabs_y + 10.0, x + 20.0 + left_w - 40.0, tabs_y + 10.0, 1.0, pal.border);
         for (idx, lbl) in ["Habit", "Jadwal", "Alarm"].iter().enumerate() {
             let tx = x + 20.0 + idx as f32 * tab_w;
             let active = vm.dash_activity_tab == idx;
@@ -785,14 +986,6 @@ impl ConsoleRenderer {
                 11.5,
                 if active { pal.text_primary } else { pal.text_muted },
             );
-            c.draw_line(
-                tx,
-                tabs_y + 10.0,
-                tx + tab_w,
-                tabs_y + 10.0,
-                if active { 2.0 } else { 1.0 },
-                if active { pal.text_primary } else { pal.border },
-            );
             hits.push(ConsoleHit {
                 x: tx,
                 y: tabs_y - 18.0,
@@ -801,16 +994,13 @@ impl ConsoleRenderer {
                 action: ConsoleAction::SelectDashActivityTab(idx),
             });
         }
+        // Smooth sliding underline indicator
+        let ind_x = x + 20.0 + vm.dash_tab_spring.value.clamp(0.0, 2.0) * tab_w;
+        c.draw_line(ind_x, tabs_y + 10.0, ind_x + tab_w, tabs_y + 10.0, 2.0, pal.text_primary);
 
         // Segmented thin progress bar right under tabs
         let seg_y = tabs_y + 18.0;
-        let ratio = match vm.dash_activity_tab {
-            0 if habit_total > 0 => habit_done as f32 / habit_total as f32,
-            1 if !today_scheds.is_empty() => 1.0,
-            2 if !active_alarms.is_empty() => 0.65,
-            _ => 0.25,
-        };
-        let seg_fill = (left_w - 40.0) * ratio.clamp(0.08, 1.0);
+        let seg_fill = (left_w - 40.0) * vm.dash_seg_spring.value.clamp(0.08, 1.0);
         c.fill_rrect(x + 20.0, seg_y, left_w - 40.0, 4.0, 2.0, pal.surface_elevated);
         c.fill_rrect(x + 20.0, seg_y, seg_fill, 4.0, 2.0, pal.text_secondary);
 
@@ -1588,14 +1778,14 @@ impl ConsoleRenderer {
         ];
         let gh = row_h * toggles.len() as f32;
         self.card(c, pal, x, gy, w, gh);
-        for (i, (title, desc, on, act)) in toggles.into_iter().enumerate() {
+        for (i, (title, desc, _on, act)) in toggles.into_iter().enumerate() {
             let ry = gy + i as f32 * row_h;
             if i > 0 {
                 c.draw_line(x + 16.0, ry, x + w - 16.0, ry, 1.0, pal.border);
             }
             c.draw_text(&mut self.fonts, title, x + 16.0, ry + 19.0, FontFace::InterSemi, 12.2, pal.text_primary);
             c.draw_text(&mut self.fonts, desc, x + 16.0, ry + 35.0, FontFace::InterReg, 10.5, pal.text_muted);
-            c.draw_toggle_switch(x + w - 54.0, ry + 12.0, on, pal);
+            c.draw_toggle_switch_animated(x + w - 54.0, ry + 12.0, vm.toggle_springs[i].value, pal);
             hits.push(ConsoleHit { x, y: ry, w, h: row_h, action: act });
         }
 
@@ -1648,7 +1838,8 @@ impl ConsoleRenderer {
         win_h: f32,
         hits: &mut Vec<ConsoleHit>,
     ) {
-        c.fill_rrect(0.0, 0.0, win_w, win_h, 0.0, Rgba::new(0, 0, 0, 145));
+        let f = vm.form_anim.value.clamp(0.0, 1.0);
+        c.fill_rrect(0.0, 0.0, win_w, win_h, 0.0, Rgba::new(0, 0, 0, (145.0 * f) as u8));
         let (title, labels, opt_label): (&str, Vec<&str>, Option<&str>) = match vm.form {
             FormKind::AddWallet => ("Tambah Dompet", vec!["Nama Dompet", "Jenis (cash/bank/ewallet)", "Saldo Awal (Rp)"], None),
             FormKind::AddTransaction => ("Tambah Transaksi", vec!["Nominal (Rp)", "Kategori", "Catatan", "Tanggal (YYYY-MM-DD)"], Some(if vm.form_flag { "Tipe: Pemasukan" } else { "Tipe: Pengeluaran" })),
@@ -1666,7 +1857,9 @@ impl ConsoleRenderer {
         let fw = 440.0;
         let fh = 128.0 + labels.len() as f32 * 56.0 + if opt_label.is_some() { 38.0 } else { 0.0 };
         let fx = (win_w - fw) * 0.5;
-        let fy = (win_h - fh) * 0.5;
+        let fy = (win_h - fh) * 0.5 + (1.0 - f) * 12.0;
+        let prev_alpha = c.alpha_mul;
+        c.set_alpha_mul(prev_alpha * f);
         c.fill_rrect(fx, fy, fw, fh, 14.0, pal.surface);
         c.stroke_rrect(fx, fy, fw, fh, 14.0, 1.5, pal.border_strong);
         c.draw_text(&mut self.fonts, title, fx + 20.0, fy + 30.0, FontFace::InterBold, 15.0, pal.text_primary);
@@ -1700,6 +1893,7 @@ impl ConsoleRenderer {
         }
         self.btn(c, vm, pal, fx + fw - 116.0, cy + 16.0, 96.0, 32.0, "Simpan", true, ConsoleAction::SubmitForm, hits);
         self.btn(c, vm, pal, fx + fw - 216.0, cy + 16.0, 92.0, 32.0, "Batal", false, ConsoleAction::CloseForm, hits);
+        c.set_alpha_mul(prev_alpha);
     }
 
     fn card(&self, c: &mut Canvas<'_>, pal: &ThemePalette, x: f32, y: f32, w: f32, h: f32) {
@@ -1908,6 +2102,7 @@ pub fn render_console_previews(out_dir: &Path, snap: &AppSnapshot) -> Result<(),
         (ConsoleTab::Settings, "21-console-settings.png"),
     ] {
         vm.tab = tab;
+        vm.snap_animations();
         renderer.render_to_bgra(&vm, lw, lh, dpi, &mut bgra, fb_w, fb_h, &mut hits);
         crate::gfx::copy_premul_bgra_to_straight_rgba(&bgra, &mut rgba);
         image::save_buffer(out_dir.join(file), &rgba, fb_w, fb_h, image::ColorType::Rgba8)

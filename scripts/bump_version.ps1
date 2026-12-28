@@ -129,57 +129,24 @@ $r2 = Update-ManifestPattern `
 if ($r2) { $results.Add($r2) }
 
 $r3 = Update-ManifestPattern `
-    -RelativePath 'desktop-rust\package.json' `
-    -Pattern '(?m)(^  "version":\s*")[^"]+(")' `
-    -NewValue $targetVersion `
-    -Required $false
-if ($r3) { $results.Add($r3) }
-
-$r4 = Update-ManifestPattern `
-    -RelativePath 'desktop-rust\src-tauri\Cargo.toml' `
+    -RelativePath 'desktop-rust\Cargo.toml' `
     -Pattern '(?s)(\[package\].*?\r?\nversion\s*=\s*")[^"]+(")' `
     -NewValue $targetVersion
-if ($r4) { $results.Add($r4) }
-
-$r5 = Update-ManifestPattern `
-    -RelativePath 'desktop-rust\src-tauri\tauri.conf.json' `
-    -Pattern '(?m)(^  "version":\s*")[^"]+(")' `
-    -NewValue $targetVersion `
-    -Required $false
-if ($r5) { $results.Add($r5) }
+if ($r3) { $results.Add($r3) }
 
 $rSparse = Update-ManifestPattern `
-    -RelativePath 'desktop-rust\src-tauri\sparse\AppxManifest.xml' `
+    -RelativePath 'desktop-rust\sparse\AppxManifest.xml' `
     -Pattern '(?s)(<Identity\b[^>]*?\bVersion=")[^"]+(")' `
     -NewValue "$targetVersion.0" `
     -Required $false
 if ($rSparse) { $results.Add($rSparse) }
 
 $rWinManifest = Update-ManifestPattern `
-    -RelativePath 'desktop-rust\src-tauri\assets\awaken.manifest' `
+    -RelativePath 'desktop-rust\assets\awaken.manifest' `
     -Pattern '(?s)(<assemblyIdentity\b[^>]*?\bversion=")[^"]+(")' `
     -NewValue "$targetVersion.0" `
     -Required $false
 if ($rWinManifest) { $results.Add($rWinManifest) }
-
-$lockPath = Join-Path $repoRoot 'desktop-rust\package-lock.json'
-if (Test-Path -LiteralPath $lockPath) {
-    $lockContent = [System.IO.File]::ReadAllText($lockPath, $utf8NoBom)
-    $rxTop = [regex]::new('(?m)(^  "version":\s*")[^"]+(")')
-    $rxPkg = [regex]::new('(?s)("packages":\s*\{\s*"":\s*\{\s*"name":\s*"awaken-desktop",\s*\r?\n\s*"version":\s*")[^"]+(")')
-    if ($rxTop.IsMatch($lockContent) -and $rxPkg.IsMatch($lockContent)) {
-        $updatedLock = $rxTop.Replace($lockContent, { param($m) $m.Groups[1].Value + $targetVersion + $m.Groups[2].Value }, 1)
-        $updatedLock = $rxPkg.Replace($updatedLock, { param($m) $m.Groups[1].Value + $targetVersion + $m.Groups[2].Value }, 1)
-        if ($PSCmdlet.ShouldProcess('desktop-rust\package-lock.json', "Ubah versi ke $targetVersion")) {
-            [System.IO.File]::WriteAllText($lockPath, $updatedLock, $utf8NoBom)
-        }
-        $results.Add([pscustomobject]@{
-            File = 'desktop-rust\package-lock.json'
-            From = $currentVersion
-            To   = $targetVersion
-        })
-    }
-}
 
 $rReadme = Update-ManifestPattern `
     -RelativePath 'README.md' `
@@ -193,4 +160,4 @@ Write-Host "AWAKEN Version Bump: v$currentVersion+$curBuild -> v$targetVersion+$
 $results | Format-Table -AutoSize
 Write-Host "Langkah lanjutan:" -ForegroundColor Yellow
 Write-Host "  1. Perbarui catatan rilis pada CHANGELOG.md."
-Write-Host "  2. Jalankan 'cargo test --lib' di desktop-rust/src-tauri untuk menyegarkan Cargo.lock."
+Write-Host "  2. Jalankan 'cargo test --lib' di desktop-rust untuk menyegarkan Cargo.lock."

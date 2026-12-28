@@ -26,7 +26,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $sparseDir = $PSScriptRoot
-$srcTauriDir = Split-Path -Parent $sparseDir
+$desktopDir = Split-Path -Parent $sparseDir
 $manifestPath = Join-Path $sparseDir 'AppxManifest.xml'
 $packageName = 'Nerium.AWAKEN.Desktop'
 $certSubject = 'CN=AWAKEN Local'
@@ -50,8 +50,8 @@ if (-not (Test-Path -LiteralPath $manifestPath)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($ExternalLocation)) {
-    $releaseDir = Join-Path $srcTauriDir 'target\release'
-    $debugDir = Join-Path $srcTauriDir 'target\debug'
+    $releaseDir = Join-Path $desktopDir 'target\release'
+    $debugDir = Join-Path $desktopDir 'target\debug'
     if (Test-Path -LiteralPath (Join-Path $releaseDir 'awaken-desktop.exe')) {
         $ExternalLocation = $releaseDir
     }
@@ -73,7 +73,7 @@ $assetsDir = Join-Path $sparseDir 'Assets'
 if (-not (Test-Path -LiteralPath $assetsDir)) {
     New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null
 }
-$sourceIcon = Join-Path $srcTauriDir 'icons\icon.png'
+$sourceIcon = Join-Path $desktopDir 'icons\icon.png'
 foreach ($logoName in @('Square44x44Logo.png', 'Square150x150Logo.png')) {
     $destLogo = Join-Path $assetsDir $logoName
     if ((-not (Test-Path -LiteralPath $destLogo)) -and (Test-Path -LiteralPath $sourceIcon)) {

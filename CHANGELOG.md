@@ -6,6 +6,15 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-29
+
+### Changed
+- **Pembersihan Struktur 100% Pure Rust Desktop (`desktop-rust/`):** meratakan seluruh crate Rust dari `desktop-rust/src-tauri/` langsung ke `desktop-rust/` (`Cargo.toml`, `Cargo.lock`, `build.rs`, `src/`, `assets/`, `icons/`, `sparse/`) sambil memindahkan `target/release/data/` (`awaken.db` & `.secrets.json`) secara utuh.
+- **Pembaruan Tooling, CI & Pedoman:** memperbarui jalur `desktop-rust/` di `win_notifications.rs`, `sparse/register_sparse_identity.ps1`, `scripts/bump_version.ps1`, `.github/workflows/ci.yml`, `.gitignore`, `AGENTS.md`, `docs/BRANCHING.md`, dan `README.md`, serta menyelaraskan manifest ke `v3.2.1+19`.
+
+### Removed
+- **Sisa Artefak Tauri/Node & Runner Flutter Windows Warisan:** menghapus `desktop-rust/src-tauri/`, `desktop-rust/node_modules/`, `desktop-rust/dist/`, `desktop-rust/src-tauri/gen/`, dan folder C++/CMake `windows/` agar repositori hanya memiliki satu stack desktop (**Pure Rust + Win32 + `tiny-skia` + `fontdue`**) dan satu stack mobile (**Flutter Android**).
+
 ## [3.2.0] - 2026-12-28
 
 ### Added

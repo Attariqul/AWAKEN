@@ -1155,18 +1155,18 @@ pub fn open_windows_notification_settings_uri() -> Result<(), String> {
 fn resolve_sparse_script_path() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
-        // target/{release|debug}/awaken-desktop.exe -> naik 2 level ke src-tauri/sparse
+        // target/{release|debug}/awaken-desktop.exe -> naik 2 level ke desktop-rust/sparse
         if let Some(target_mode_dir) = exe.parent() {
             candidates.push(target_mode_dir.join("sparse").join("register_sparse_identity.ps1"));
             if let Some(target_dir) = target_mode_dir.parent() {
-                if let Some(src_tauri) = target_dir.parent() {
-                    candidates.push(src_tauri.join("sparse").join("register_sparse_identity.ps1"));
+                if let Some(desktop_root) = target_dir.parent() {
+                    candidates.push(desktop_root.join("sparse").join("register_sparse_identity.ps1"));
                 }
             }
         }
     }
     candidates.push(PathBuf::from(
-        r"D:\laporan antigravity\projects\AWAKEN\desktop-rust\src-tauri\sparse\register_sparse_identity.ps1",
+        r"D:\laporan antigravity\projects\AWAKEN\desktop-rust\sparse\register_sparse_identity.ps1",
     ));
 
     for cand in candidates {

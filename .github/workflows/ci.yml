@@ -20,7 +20,7 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        working-directory: desktop-rust/src-tauri
+        working-directory: desktop-rust
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,7 +31,7 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop-rust/src-tauri
+          workspaces: desktop-rust
 
       - name: Run Rust unit tests
         run: cargo test --lib

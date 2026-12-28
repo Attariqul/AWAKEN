@@ -17,6 +17,7 @@ import '../../data/models/habit_log_model.dart';
 import '../../data/models/habit_model.dart';
 import '../../data/models/paired_device_model.dart';
 import '../../data/models/schedule_item_model.dart';
+import '../../data/models/screen_time_models.dart';
 import '../../data/models/sync_log_model.dart';
 import '../../data/models/transaction_model.dart';
 import '../../data/models/wallet_model.dart';
@@ -25,11 +26,13 @@ import '../../data/repositories/alarm_repository.dart';
 import '../../data/repositories/finance_repository.dart';
 import '../../data/repositories/habit_repository.dart';
 import '../../data/repositories/schedule_repository.dart';
+import '../../data/repositories/screen_time_repository.dart';
 import '../../data/repositories/sync_repository.dart';
 import '../../domain/services/ai_token_service.dart';
 import '../../domain/services/alarm_scheduler.dart';
 import '../../domain/services/excel_schedule_importer.dart';
 import '../../domain/services/finance_calculator.dart';
+import '../../domain/services/screen_time_service.dart';
 import '../../domain/services/streak_engine.dart';
 import '../../sync/lan_discovery.dart';
 import '../../sync/lan_sync_client.dart';
@@ -82,6 +85,10 @@ final aiTokenRepositoryProvider = Provider<AiTokenRepository>(
   ),
 );
 
+final screenTimeRepositoryProvider = Provider<ScreenTimeRepository>(
+  (ref) => ScreenTimeRepository(ref.watch(appDatabaseProvider)),
+);
+
 // ---------------------------------------------------------------------------
 // Domain Services
 // ---------------------------------------------------------------------------
@@ -112,6 +119,10 @@ final excelScheduleImporterProvider = Provider<ExcelScheduleImporter>(
 
 final aiTokenServiceProvider = Provider<AiTokenService>(
   (ref) => AiTokenService(ref.watch(aiTokenRepositoryProvider)),
+);
+
+final screenTimeServiceProvider = Provider<ScreenTimeService>(
+  (ref) => ScreenTimeService(ref.watch(screenTimeRepositoryProvider)),
 );
 
 // ---------------------------------------------------------------------------
@@ -161,7 +172,7 @@ final lanDiscoveryServiceProvider = Provider<LanDiscoveryService>((ref) {
 // UI & Sync Runtime State Providers
 // ---------------------------------------------------------------------------
 
-final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.system);
+final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.dark);
 
 final syncHostActiveProvider = StateProvider<bool>((ref) => false);
 
@@ -237,6 +248,10 @@ final aiUsageHistoryProvider =
   return ref.watch(aiTokenRepositoryProvider).getUsageHistory(accountId, limit: 30);
 });
 
+final screenTimeSummaryProvider = FutureProvider<ScreenTimeSummary>((ref) async {
+  return ref.watch(screenTimeServiceProvider).syncFromAndroidAndLoadSummary();
+});
+
 final quietHoursProvider = FutureProvider<QuietHoursConfig>((ref) async {
   final raw = await ref.watch(appDatabaseProvider).getMeta(_kQuietHoursMetaKey);
   if (raw == null || raw.isEmpty) {
@@ -300,6 +315,7 @@ void invalidateAllData(WidgetRef ref) {
   ref.invalidate(syncLogsProvider);
   ref.invalidate(quietHoursProvider);
   ref.invalidate(aiAccountsProvider);
+  ref.invalidate(screenTimeSummaryProvider);
 }
 
 /// Invalidasi seluruh data reaktif dari sisi `Ref` (container/provider).
@@ -316,4 +332,5 @@ void invalidateAllDataContainer(Ref ref) {
   ref.invalidate(syncLogsProvider);
   ref.invalidate(quietHoursProvider);
   ref.invalidate(aiAccountsProvider);
+  ref.invalidate(screenTimeSummaryProvider);
 }

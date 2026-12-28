@@ -1,6 +1,6 @@
 # PRD — AWAKEN Next Update Roadmap (`v2.2.0` → `v2.3.x` → `v3.x.x` → `v4.0.0`)
 
-**Status:** Active Roadmap · `v3.0.1+16` Implemented & Verified  
+**Status:** Active Roadmap · `v3.2.1+19` Implemented & Verified  
 **Tanggal Pembaruan:** 2026-12-09  
 **Repositori:** `d:\laporan antigravity\projects\AWAKEN` (`origin/main` · baseline commit `9a9197d` / `abb6f3c`)  
 
@@ -52,7 +52,7 @@ Semua fitur selanjutnya dikerjakan **berurutan** sesuai keputusan produk yang su
 - **`MINOR` (Angka 2):** Penambahan fitur baru yang kompatibel ke belakang (mereset `PATCH` ke `0`).
 - **`PATCH` (Angka 3):** Perbaikan bug, penambalan keamanan, optimasi performa, & perbaikan konfigurasi build.
 
-### 3.2 Audit Posisi Versi Saat Ini (`v3.0.1`, `versionCode 16`)
+### 3.2 Audit Posisi Versi Saat Ini (`v3.2.1`, `versionCode 19`)
 
 | Versi | Basis Commit / Rilis | Tipe | Cakupan Utama |
 | :--- | :--- | :--- | :--- |
@@ -72,7 +72,16 @@ Semua fitur selanjutnya dikerjakan **berurutan** sesuai keputusan produk yang su
 | `v2.3.0` | `2026-12-09` | Minor | *Desktop Per-App Notification Routing* (Notch vs Windows Banner), Sparse MSIX Identity, Auto-Peek Toast + Fullscreen Guard |
 | `v2.3.1` | `2026-12-09` | Patch | Fix animasi hover Notch (`backgroundThrottling: "disabled"`, `.notch-shell-morph`, Win32 hysteresis) + antrean & navigasi cepat pop-out toast |
 | `v3.0.0` | `2026-12-09` | Major | **Online Hybrid AI Token & Kuota Tracking (Fase 1 Desktop):** 6 provider AI, Credential Vault lokal, SQLite cache + Recharts, peringatan kuota Notch |
-| **`v3.0.1`** | `2026-12-09` | **Patch** | Kembalikan tema kaca pra-palet (*Deep Slate / Cool Slate*) + indikator tengah Compact Notch (ikon AI aktif glow + persentase sisa token) |
+| `v3.0.1` | `140d1c5` (2026-12-09) | Patch | Kembalikan tema kaca pra-palet (*Deep Slate / Cool Slate*) + indikator tengah Compact Notch (ikon AI aktif glow + persentase sisa token) |
+| `v3.0.2` | `a524594` (2026-12-13) | Patch | Alur kerja branching Multi-AI (`AGENTS.md`, `docs/BRANCHING.md`, `.github/workflows/ci.yml`) & perbaikan CI `flutter analyze --no-fatal-infos` |
+| `v3.1.0` | `836b9b5` (2026-12-27) | Minor | **Pure Rust Native Dynamic Island (Phase 1):** migrasi desktop penuh ke Pure Rust + Win32 + `tiny-skia` + `fontdue`, Pill/Flush Notch, Ultra-Mini, Multi-Monitor, DWM VSync |
+| `v3.1.1` | `c18247a` (2026-12-27) | Patch | **Luna Land Phase 2:** SMTC Media Player, Lirik Sinkron v3 (LRCLIB/NetEase), terjemahan ID/EN ber-cache di `D:`, System HUD & WASAPI Audio Output Switcher |
+| `v3.1.2` | `8bbbfef` (2026-12-28) | Patch | Redesign ikon brand `AwakenMark` monokrom (PNG/ICO), 6-bar mint waveform, karaoke wipe, ikon transport double-triangle, & kartu visual pengaturan |
+| `v3.1.3` | `877f735` (2026-12-28) | Patch | Tema **Obsidian Carbon Monochrome** (`#09090B`/`#0E0E11`/`#141417`) & fitur lokal **Durasi Penggunaan Layar** (`screen_time_daily`, grafik 14 hari + 3 KPI) |
+| `v3.1.4` | `4a9cb6d` (2026-12-28) | Patch | Fisika pegas substepped (`anim.rs`), fade `Canvas::alpha_mul`, toggle pill-stretch, zero-hitch DIB/Pixmap morph, & loop VSync `DwmFlush()` Console |
+| `v3.1.5` | `0526be6` (2026-12-28) | Patch | **Deteksi Lagu Bot Discord Jockie Music:** toast interceptor + all-endpoint WASAPI + isolated `Discord.exe` process loopback + pure-Rust Shazam `0xCAFE2580`, cover art, 1-klik re-detect, & CLI `--probe-discord-song` |
+| `v3.2.0` | `e143096` (2026-12-28) | Minor | **Paritas Android `v3.2.0+18`:** tema Obsidian Carbon Monochrome, ikon `AwakenMark` & launcher/splash baru, SQLite v4 `screen_time_daily` + bridge `UsageStatsManager`, 3 KPI atas, & grafik Durasi Penggunaan Layar 14 hari interaktif |
+| **`v3.2.1`** | `HEAD` (2026-12-29) | **Patch** | **Pembersihan Struktur Pure Rust Desktop:** meratakan `desktop-rust/src-tauri/` ke `desktop-rust/`, menghapus sisa Tauri/Node (`node_modules/`, `dist/`, `gen/`) & runner warisan `windows/`, memperbarui CI/skrip/dokumen |
 
 ### 3.3 Spesifikasi Perubahan Milestone 0
 1. Sinkronkan ke **`2.2.0`** pada seluruh manifest:

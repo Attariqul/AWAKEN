@@ -13,10 +13,15 @@ import '../../data/models/alarm_model.dart';
 import '../../data/models/habit_log_model.dart';
 import '../../data/models/habit_model.dart';
 import '../../data/models/schedule_item_model.dart';
+import '../../data/models/screen_time_models.dart';
+import '../../data/models/transaction_model.dart';
+import '../../data/models/wallet_model.dart';
 import '../../domain/services/alarm_scheduler.dart';
+import '../../domain/services/finance_calculator.dart';
 import '../../domain/services/streak_engine.dart';
 import '../ai_tokens/ai_tokens_screen.dart';
 import '../alarms/excel_import_dialog.dart';
+import 'screen_time_chart_card.dart';
 
 /// Halaman utama Dashboard AWAKEN: Bento grid saldo, jadwal hari ini, alarm terdekat, dan habit.
 class DashboardScreen extends ConsumerWidget {
@@ -32,6 +37,7 @@ class DashboardScreen extends ConsumerWidget {
     final scheduleAsync = ref.watch(scheduleItemsProvider);
     final quietHoursAsync = ref.watch(quietHoursProvider);
     final aiAccountsAsync = ref.watch(aiAccountsProvider);
+    final screenTimeAsync = ref.watch(screenTimeSummaryProvider);
 
     final calculator = ref.watch(financeCalculatorProvider);
     final streakEngine = ref.watch(streakEngineProvider);
@@ -57,23 +63,7 @@ class DashboardScreen extends ConsumerWidget {
       appBar: AppBar(
         title: Row(
           children: <Widget>[
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: <Color>[t.heroStart, t.primary],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.bolt_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-            ),
+            const AwakenMark(size: 34),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
@@ -136,6 +126,43 @@ class DashboardScreen extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
+                      // 0. Tiga Kategori KPI Atas (Saldo · Konsistensi Habit · Sisa Kuota AI / Agenda)
+                      _buildTopKpiRow(
+                        context: context,
+                        wallets: walletsAsync.valueOrNull ?? const [],
+                        transactions: transactionsAsync.valueOrNull ?? const [],
+                        habits: habitsAsync.valueOrNull ?? const [],
+                        habitLogs: habitLogsAsync.valueOrNull ?? const [],
+                        alarms: alarmsAsync.valueOrNull ?? const [],
+                        scheduleItems: scheduleAsync.valueOrNull ?? const [],
+                        aiAccounts: aiAccountsAsync.valueOrNull ?? const [],
+                        calculator: calculator,
+                        streakEngine: streakEngine,
+                        todayYmd: todayYmd,
+                        now: now,
+                        isWide: isWide,
+                      ),
+
+                      const SizedBox(height: AwakenSpace.md),
+
+                      // 0b. Centerpiece: Grafik Durasi Penggunaan Layar 14 Hari (Monokrom Obsidian)
+                      screenTimeAsync.when(
+                        data: (summary) => ScreenTimeChartCard(
+                          summary: summary,
+                          onOpenUsageSettings: () => ref
+                              .read(screenTimeServiceProvider)
+                              .openUsageAccessSettings(),
+                        ),
+                        loading: () => const ScreenTimeChartCard(
+                          summary: ScreenTimeSummary.empty,
+                        ),
+                        error: (_, _) => const ScreenTimeChartCard(
+                          summary: ScreenTimeSummary.empty,
+                        ),
+                      ),
+
+                      const SizedBox(height: AwakenSpace.lg),
+
                       // 1. Hero Saldo & Arus Kas
                       walletsAsync.when(
                         data: (wallets) => transactionsAsync.when(
@@ -248,6 +275,149 @@ class DashboardScreen extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Widget _buildTopKpiRow({
+    required BuildContext context,
+    required List<WalletModel> wallets,
+    required List<TransactionModel> transactions,
+    required List<HabitModel> habits,
+    required List<HabitLogModel> habitLogs,
+    required List<AlarmModel> alarms,
+    required List<ScheduleItemModel> scheduleItems,
+    required List<AiAccountWithLatest> aiAccounts,
+    required FinanceCalculator calculator,
+    required StreakEngine streakEngine,
+    required String todayYmd,
+    required DateTime now,
+    required bool isWide,
+  }) {
+    final t = context.tokens;
+    final cashFlow = calculator.calculateCashFlowSummary(
+      wallets,
+      transactions,
+      referenceDateYmd: todayYmd,
+    );
+    final totalBalance = cashFlow.totalBalance;
+    final monthlyIncome = cashFlow.monthlyIncome;
+    final monthlyExpense = cashFlow.monthlyExpense;
+    final int netFlow = monthlyIncome - monthlyExpense;
+    final double savingsPct = monthlyIncome > 0
+        ? ((netFlow / monthlyIncome) * 100.0).clamp(-99.0, 99.0)
+        : 0.0;
+
+    var habitDone = 0;
+    var bestStreak = 0;
+    var rateSum = 0.0;
+    for (final habit in habits) {
+      final hLogs = habitLogs.where((l) => l.habitId == habit.id).toList();
+      final report = streakEngine.evaluate(habit, hLogs, todayYmd: todayYmd);
+      if (report.todayEffectiveStatus == HeatmapCellStatus.done) {
+        habitDone++;
+      }
+      if (report.currentStreak > bestStreak) {
+        bestStreak = report.currentStreak;
+      }
+      final activeCells = report.heatmap28
+          .where((c) =>
+              c.status == HeatmapCellStatus.done ||
+              c.status == HeatmapCellStatus.missed)
+          .length;
+      final doneCells = report.heatmap28
+          .where((c) => c.status == HeatmapCellStatus.done)
+          .length;
+      rateSum += activeCells == 0 ? 0.0 : (doneCells / activeCells) * 100.0;
+    }
+    final avgRate = habits.isEmpty ? 0.0 : rateSum / habits.length;
+
+    final todaySchedCount =
+        scheduleItems.where((s) => s.dayOfWeek == now.weekday).length;
+    final activeAlarmCount = alarms.where((a) => a.enabled).length;
+
+    AiAccountWithLatest? primaryAi;
+    final enabledAi = aiAccounts.where((a) => a.account.enabled).toList();
+    if (enabledAi.isNotEmpty) {
+      enabledAi.sort((a, b) {
+        final pa = a.latest?.remainingPct ?? 999.0;
+        final pb = b.latest?.remainingPct ?? 999.0;
+        return pa.compareTo(pb);
+      });
+      primaryAi = enabledAi.first;
+    } else if (aiAccounts.isNotEmpty) {
+      primaryAi = aiAccounts.first;
+    }
+
+    final gap = isWide ? AwakenSpace.md : 8.0;
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: _TopKpiCard(
+            title: isWide ? 'Saldo Total' : 'Saldo',
+            value: _formatCompactRupiah(totalBalance),
+            badge: '${savingsPct.abs().toStringAsFixed(0)}%',
+            positive: netFlow >= 0,
+            subtitle: netFlow >= 0
+                ? '+${_formatCompactRupiah(netFlow)}'
+                : _formatCompactRupiah(netFlow),
+            compact: !isWide,
+            onTap: () => context.go('/finance'),
+          ),
+        ),
+        SizedBox(width: gap),
+        Expanded(
+          child: _TopKpiCard(
+            title: isWide ? 'Konsistensi Habit' : 'Habit',
+            value: '${avgRate.toStringAsFixed(0)}%',
+            badge: '${bestStreak}h',
+            positive: habitDone > 0 || avgRate >= 50.0,
+            subtitle: '$habitDone/${habits.length} hari ini',
+            compact: !isWide,
+            onTap: () => context.go('/habits'),
+          ),
+        ),
+        SizedBox(width: gap),
+        Expanded(
+          child: primaryAi != null
+              ? _TopKpiCard(
+                  title: isWide ? 'Sisa Kuota AI' : 'Kuota AI',
+                  value:
+                      '${(primaryAi.latest?.remainingPct ?? 0.0).clamp(0.0, 100.0).toStringAsFixed(0)}%',
+                  badge: primaryAi.latest?.balanceUsd != null
+                      ? formatUsd(primaryAi.latest!.balanceUsd)
+                      : '${aiAccounts.length} akun',
+                  positive: (primaryAi.latest?.remainingPct ?? 100.0) > 25.0,
+                  subtitle: primaryAi.account.label,
+                  compact: !isWide,
+                  accentColor: t.accent,
+                  onTap: () => context.push('/ai-tokens'),
+                )
+              : _TopKpiCard(
+                  title: isWide ? 'Agenda & Alarm' : 'Agenda',
+                  value: '${todaySchedCount}j',
+                  badge: '$activeAlarmCount aktif',
+                  positive: true,
+                  subtitle: '$activeAlarmCount alarm',
+                  compact: !isWide,
+                  onTap: () => context.go('/alarms'),
+                ),
+        ),
+      ],
+    );
+  }
+
+  static String _formatCompactRupiah(int amount) {
+    final neg = amount < 0 ? '-' : '';
+    final abs = amount.abs().toDouble();
+    if (abs >= 1000000000) {
+      return '${neg}Rp ${(abs / 1000000000).toStringAsFixed(1)}M';
+    }
+    if (abs >= 1000000) {
+      return '${neg}Rp ${(abs / 1000000).toStringAsFixed(1)}jt';
+    }
+    if (abs >= 1000) {
+      return '${neg}Rp ${(abs / 1000).toStringAsFixed(0)}rb';
+    }
+    return '${neg}Rp ${amount.abs()}';
   }
 
   Widget _buildTodayScheduleCard({
@@ -887,6 +1057,116 @@ class DashboardScreen extends ConsumerWidget {
       label: 'Mode Offline',
       icon: Icons.cloud_off_rounded,
       color: tokens.textMuted,
+    );
+  }
+}
+
+class _TopKpiCard extends StatelessWidget {
+  final String title;
+  final String value;
+  final String badge;
+  final bool positive;
+  final String subtitle;
+  final bool compact;
+  final Color? accentColor;
+  final VoidCallback onTap;
+
+  const _TopKpiCard({
+    required this.title,
+    required this.value,
+    required this.badge,
+    required this.positive,
+    required this.subtitle,
+    required this.compact,
+    required this.onTap,
+    this.accentColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final badgeColor = positive ? (accentColor ?? t.accent) : t.danger;
+    return AwakenSurfaceCard(
+      onTap: onTap,
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 11 : 16,
+        vertical: compact ? 11 : 14,
+      ),
+      radius: AwakenSpace.radiusMd,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: compact ? 10.5 : 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: t.textSecondary,
+                  ),
+                ),
+              ),
+              if (!compact) ...<Widget>[
+                const SizedBox(width: 6),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: badgeColor.withValues(alpha: t.isDark ? 0.16 : 0.10),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    badge,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AwakenTheme.tabular(
+                      TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: badgeColor,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          SizedBox(height: compact ? 6 : 10),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: AwakenTheme.tabular(
+                TextStyle(
+                  fontSize: compact ? 16.5 : 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
+                  color: t.textPrimary,
+                ),
+              ),
+            ),
+          ),
+          SizedBox(height: compact ? 3 : 4),
+          Text(
+            compact ? '$badge · $subtitle' : subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AwakenTheme.tabular(
+              TextStyle(
+                fontSize: compact ? 9.8 : 11,
+                color: compact ? badgeColor : t.textMuted,
+                fontWeight: compact ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

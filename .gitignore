@@ -47,19 +47,16 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# Local SQLite databases & Windows ephemeral build symlinks
+# Local SQLite databases
 *.db
 *.db-wal
 *.db-shm
-windows/flutter/ephemeral/
 
-# Rust / Tauri Desktop build artifacts & local secrets
-desktop-rust/node_modules/
-desktop-rust/dist/
-desktop-rust/src-tauri/target/
-desktop-rust/src-tauri/gen/
+# Pure Rust Desktop build artifacts & local secrets
+desktop-rust/target/
 secrets_fallback.json
-desktop-rust/src-tauri/sparse/cert/
+desktop-rust/sparse/cert/
+desktop-rust/sparse/Assets/
 *.cer
 *.pfx
 *.msix

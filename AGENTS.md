@@ -31,27 +31,24 @@ main (Stabil · Siap Rilis · Protected)
 
 Karena `AWAKEN` memiliki dua aplikasi yang saling terhubung (`desktop-rust/` dan `lib/`), hindari mengedit file inti berikut secara bersamaan oleh lebih dari satu AI pada waktu yang sama:
 
-- **Skema SQLite & Merger:** `desktop-rust/src-tauri/src/db.rs`, `lib/core/database/app_database.dart`, `lib/sync/lww_merger.dart`
-- **Protokol LAN Sync & Kripto:** `desktop-rust/src-tauri/src/sync.rs`, `desktop-rust/src-tauri/src/crypto.rs`, `lib/sync/lan_sync_server.dart`, `lib/sync/lan_sync_client.dart`, `lib/core/crypto/aes_hmac_crypto.dart`
-- **Kontrak IPC & Model Data:** `desktop-rust/src-tauri/src/models.rs`, `desktop-rust/src/types.ts`, `desktop-rust/src/api.ts`
+- **Skema SQLite & Merger:** `desktop-rust/src/db.rs`, `lib/core/database/app_database.dart`, `lib/sync/lww_merger.dart`
+- **Protokol LAN Sync & Kripto:** `desktop-rust/src/sync.rs`, `desktop-rust/src/crypto.rs`, `lib/sync/lan_sync_server.dart`, `lib/sync/lan_sync_client.dart`, `lib/core/crypto/aes_hmac_crypto.dart`
+- **Kontrak Model Data:** `desktop-rust/src/models.rs`, `desktop-rust/src/events.rs`, `lib/data/models/`
 
-Setiap perubahan pada skema SQLite, payload LAN Sync/Backup, atau kontrak IPC Rust ↔ React wajib ditinjau dan diselaraskan oleh **Gemini** di branch `integration`.
+Setiap perubahan pada skema SQLite, payload LAN Sync/Backup, atau kontrak model Rust Desktop ↔ Flutter Android wajib ditinjau dan diselaraskan oleh **Gemini** di branch `integration`.
 
 ## 4. Verifikasi Wajib Sebelum Membuat PR ke `integration`
 
 Jalankan perintah sesuai bagian yang diubah sebelum menandai tugas selesai:
 
-- **Rust Desktop** (di `desktop-rust/src-tauri/`):
+- **Rust Desktop (Pure Rust + Win32 + `tiny-skia`)** (di `desktop-rust/`):
   ```powershell
   cargo test --lib
-  ```
-- **Frontend Desktop** (di `desktop-rust/`):
-  ```powershell
-  npm run build
+  cargo build --release
   ```
 - **Flutter Android / Mobile** (di root `AWAKEN/`):
   ```powershell
-  flutter analyze --no-pub
+  flutter analyze --no-pub --no-fatal-infos
   flutter test --no-pub
   ```
 

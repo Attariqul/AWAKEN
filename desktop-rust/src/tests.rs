@@ -1,0 +1,1449 @@
+#[cfg(test)]
+mod tests {
+    use crate::crypto;
+    use crate::db::AppDatabase;
+    use crate::finance;
+    use crate::models::ScheduleItemInput;
+    use crate::streak;
+    use serde_json::{json, Map, Value};
+    use std::collections::HashMap;
+
+    #[test]
+    fn sqlite_v2_schema_and_lww_merge_work() {
+        let db1 = AppDatabase::open_in_memory(Some("dev-a"), Some("PC A"), Some("windows")).unwrap();
+        let db2 = AppDatabase::open_in_memory(Some("dev-b"), Some("HP B"), Some("android")).unwrap();
+
+        let w = db1.create_wallet("Dompet Tunai", "cash", 500_000).unwrap();
+        db1.create_transaction(&w.id, None, "expense", "Makan", 75_000, "2026-12-08", "Bakso")
+            .unwrap();
+
+        let delta = db1.get_local_delta(None).unwrap();
+        let (ins, upd, skip) = db2.merge_tables(&delta).unwrap();
+        assert_eq!(ins, 2);
+        assert_eq!(upd, 0);
+        assert_eq!(skip, 0);
+
+        let w2 = db2.get_wallets(false).unwrap();
+        let t2 = db2.get_transactions().unwrap();
+        let bal = finance::calculate_all_wallet_balances(&w2, &t2);
+        assert_eq!(bal.get(&w.id).copied(), Some(425_000));
+    }
+
+    #[test]
+    fn finance_timeline_aggregates_all_four_timelines() {
+        let db = AppDatabase::open_in_memory(Some("dev-fin"), Some("PC"), Some("windows")).unwrap();
+        let w = db.create_wallet("BCA", "bank", 1_000_000).unwrap();
+        db.create_transaction(&w.id, None, "income", "Gaji", 2_000_000, "2026-12-07", "").unwrap();
+        db.create_transaction(&w.id, None, "expense", "Makan", 120_000, "2026-12-08", "").unwrap();
+        db.create_transaction(&w.id, None, "expense", "Transport", 80_000, "2026-12-02", "").unwrap();
+        db.create_transaction(&w.id, None, "income", "Bonus", 900_000, "2025-06-15", "").unwrap();
+
+        let txs = db.get_transactions().unwrap();
+
+        let daily = finance::calculate_timeline_series(&txs, "daily", "2026-12-09", 0);
+        assert_eq!(daily.buckets.len(), 7);
+        assert_eq!(daily.total_income, 2_000_000);
+        assert_eq!(daily.total_expense, 120_000);
+
+        let weekly = finance::calculate_timeline_series(&txs, "weekly", "2026-12-09", 0);
+        assert_eq!(weekly.buckets.len(), 6);
+        assert_eq!(weekly.total_expense, 200_000);
+
+        let monthly = finance::calculate_timeline_series(&txs, "monthly", "2026-12-09", 0);
+        assert_eq!(monthly.buckets.len(), 12);
+        assert_eq!(monthly.period_title, "Tahun 2026");
+
+        let yearly = finance::calculate_timeline_series(&txs, "yearly", "2026-12-09", 0);
+        assert_eq!(yearly.buckets.len(), 5);
+        assert_eq!(yearly.total_income, 2_900_000);
+    }
+
+    #[test]
+    fn streak_and_schedule_batch_work() {
+        let db = AppDatabase::open_in_memory(Some("dev-st"), Some("PC"), Some("windows")).unwrap();
+        let h = db
+            .create_habit("Olahraga", "Kesehatan", "daily", json!({}), "2026-12-06", 1)
+            .unwrap();
+        db.upsert_habit_log(&h.id, "2026-12-06", "done", "").unwrap();
+        db.upsert_habit_log(&h.id, "2026-12-07", "done", "").unwrap();
+        db.upsert_habit_log(&h.id, "2026-12-08", "done", "").unwrap();
+
+        let logs = db.get_habit_logs().unwrap();
+        let rep = streak::evaluate_habit(&h, &logs, "2026-12-08");
+        assert_eq!(rep.current_streak, 3);
+        assert_eq!(rep.best_streak, 3);
+        assert_eq!(rep.today_status, "done");
+
+        let (ins, skip) = db
+            .import_schedule_batch(
+                &[ScheduleItemInput {
+                    title: "Algoritma".into(),
+                    day_of_week: 2,
+                    start_time: "08:00".into(),
+                    end_time: "09:40".into(),
+                    category: "Kuliah".into(),
+                    location: "R.301".into(),
+                    note: "".into(),
+                    source: "manual".into(),
+                    linked_alarm_id: None,
+                }],
+                true,
+            )
+            .unwrap();
+        assert_eq!(ins, 1);
+        assert_eq!(skip, 0);
+    }
+
+    #[test]
+    fn crypto_ecdh_aes_gcm_hmac_and_backup_roundtrip() {
+        let alice = crypto::generate_ephemeral_keypair();
+        let bob = crypto::generate_ephemeral_keypair();
+        let pin = "482910";
+
+        let s_alice = crypto::derive_pairing_shared_secret(&alice.secret, &bob.public_bytes, pin).unwrap();
+        let s_bob = crypto::derive_pairing_shared_secret(&bob.secret, &alice.public_bytes, pin).unwrap();
+        assert_eq!(s_alice, s_bob);
+
+        let proof = crypto::compute_pair_proof(&s_alice, "dev-1", pin);
+        assert!(crypto::verify_pair_proof(&s_bob, "dev-1", pin, &proof));
+
+        let env = crypto::encrypt_and_sign(&s_alice, "POST", "/api/v1/sync", "{\"ok\":true}", 1_765_000_000).unwrap();
+        let clear = crypto::verify_and_decrypt(&s_bob, "POST", "/api/v1/sync", &env).unwrap();
+        assert_eq!(clear, "{\"ok\":true}");
+
+        let ws_tok = crypto::compute_ws_token(&s_alice, "dev-1", 1_765_000_000, "abc");
+        assert!(crypto::verify_ws_token(&s_bob, "dev-1", 1_765_000_000, "abc", &ws_tok));
+
+        let backup = crypto::encrypt_backup_json("rahasia123", "{\"tables\":{}}").unwrap();
+        let restored = crypto::decrypt_backup_json("rahasia123", &backup).unwrap();
+        assert_eq!(restored, "{\"tables\":{}}");
+        assert!(crypto::decrypt_backup_json("salah123", &backup).is_err());
+
+        // Ensure unused HashMap/Map helpers compile cleanly
+        let _unused: HashMap<String, Vec<Map<String, Value>>> = HashMap::new();
+    }
+
+    #[test]
+    fn secret_store_persists_and_ws_token_matches_dart_padding() {
+        let dir = std::env::current_dir().unwrap().join("target").join("test_tmp");
+        let _ = std::fs::create_dir_all(&dir);
+        let fallback = dir.join("secrets_fallback_test.json");
+        let _ = std::fs::remove_file(&fallback);
+
+        let dev_id = "test-android-peer-1234";
+        let secret = [0x5Au8; 32];
+        crypto::save_peer_secret(&fallback, dev_id, &secret).unwrap();
+
+        let loaded = crypto::read_peer_secret(&fallback, dev_id).expect("secret harus terbaca kembali");
+        assert_eq!(loaded, secret);
+        assert!(fallback.exists(), "fallback JSON harus tertulis di D:");
+
+        crypto::delete_peer_secret(&fallback, dev_id);
+        let _ = std::fs::remove_file(&fallback);
+
+        let ws_tok = crypto::compute_ws_token(&secret, dev_id, 1_765_000_000, "nonce123");
+        assert_eq!(ws_tok.len(), 44);
+        assert!(ws_tok.ends_with('='));
+        assert!(crypto::verify_ws_token(&secret, dev_id, 1_765_000_000, "nonce123", &ws_tok));
+        assert!(crypto::verify_ws_token(
+            &secret,
+            dev_id,
+            1_765_000_000,
+            "nonce123",
+            ws_tok.trim_end_matches('='),
+        ));
+    }
+
+    #[test]
+    fn media_privacy_name_parser_and_read_work() {
+        assert_eq!(
+            crate::media_privacy::format_consent_app_name(
+                r"C:#Users#Mbud#AppData#Local#Discord#app-1.0.9267#Discord.exe"
+            ),
+            "Discord"
+        );
+        assert_eq!(
+            crate::media_privacy::format_consent_app_name(
+                r"C:#Program Files#Google#Chrome#Application#chrome.exe"
+            ),
+            "chrome"
+        );
+        assert_eq!(
+            crate::media_privacy::format_consent_app_name("5319275A.WhatsAppDesktop_cv1g1gvanyjgm"),
+            "WhatsAppDesktop"
+        );
+        assert_eq!(
+            crate::media_privacy::format_consent_app_name("Microsoft.WindowsCamera_8wekyb3d8bbwe"),
+            "WindowsCamera"
+        );
+        let status = crate::media_privacy::read_media_privacy_status();
+        assert_eq!(status.mic_active, !status.mic_apps.is_empty());
+        assert_eq!(status.camera_active, !status.camera_apps.is_empty());
+    }
+
+    #[test]
+    fn cargo_pkg_version_is_valid_semver() {
+        let ver = env!("CARGO_PKG_VERSION");
+        assert!(!ver.is_empty(), "CARGO_PKG_VERSION tidak boleh kosong");
+        let parts: Vec<&str> = ver.split('.').collect();
+        assert_eq!(parts.len(), 3, "Versi harus berformat SemVer MAJOR.MINOR.PATCH: {ver}");
+        for part in parts {
+            assert!(
+                part.parse::<u32>().is_ok(),
+                "Komponen versi harus numerik: {part} (dalam {ver})"
+            );
+        }
+    }
+
+    #[test]
+    fn notification_app_rules_default_off_crud_and_not_synced() {
+        let db = AppDatabase::open_in_memory(Some("dev-notif"), Some("PC"), Some("windows")).unwrap();
+
+        // Aplikasi baru wajib otomatis berstatus Notch = OFF (Opt-in)
+        let (wa_init, wa_is_new) = db
+            .ensure_notification_app_discovered(
+                "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+                "WhatsApp",
+                Some(true),
+            )
+            .unwrap();
+        assert!(wa_is_new);
+        assert!(!wa_init.show_in_notch, "Default aplikasi baru wajib show_in_notch = false");
+        assert!(wa_init.auto_peek);
+        assert!(wa_init.allow_windows_banner);
+        assert!(!wa_init.clear_from_action_center);
+
+        let (chrome_init, ch_is_new) = db
+            .ensure_notification_app_discovered("Chrome", "Google Chrome", Some(true))
+            .unwrap();
+        assert!(ch_is_new);
+        assert!(!chrome_init.show_in_notch);
+
+        // Aktifkan WhatsApp (Notch ON, Banner Windows OFF) & pertahankan Chrome (Notch OFF, Banner ON)
+        let mut wa_custom = wa_init.clone();
+        wa_custom.show_in_notch = true;
+        wa_custom.allow_windows_banner = false;
+        wa_custom.clear_from_action_center = true;
+        let saved_wa = db.upsert_notification_app_rule(&wa_custom).unwrap();
+        assert!(saved_wa.show_in_notch);
+        assert!(!saved_wa.allow_windows_banner);
+        assert!(saved_wa.clear_from_action_center);
+
+        // Pemindaian ulang tidak boleh menimpa preferensi show_in_notch pengguna
+        let (wa_rediscovered, is_new_again) = db
+            .ensure_notification_app_discovered(
+                "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+                "WhatsApp",
+                None,
+            )
+            .unwrap();
+        assert!(!is_new_again);
+        assert!(wa_rediscovered.show_in_notch);
+        assert!(wa_rediscovered.clear_from_action_center);
+
+        let all = db.get_notification_app_rules().unwrap();
+        assert_eq!(all.len(), 2);
+
+        // Pastikan notification_app_rules bersifat lokal Desktop dan TIDAK ikut payload sync Android
+        let delta = db.get_local_delta(None).unwrap();
+        assert!(!delta.contains_key("notification_app_rules"));
+    }
+
+    #[test]
+    fn notification_aumid_parser_and_routing_matrix_with_fullscreen_guard() {
+        use crate::models::NotificationAppRule;
+        use crate::win_notifications::{
+            evaluate_notification_routing, friendly_name_from_aumid, should_ignore_aumid,
+        };
+
+        assert_eq!(
+            friendly_name_from_aumid("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"),
+            "WhatsApp"
+        );
+        assert_eq!(friendly_name_from_aumid("Chrome"), "Google Chrome");
+        assert_eq!(
+            friendly_name_from_aumid("com.squirrel.Discord.Discord"),
+            "Discord"
+        );
+        assert_eq!(
+            friendly_name_from_aumid(r"C:\Program Files\MyCoolApp\MyCoolApp.exe"),
+            "My Cool App"
+        );
+        assert!(should_ignore_aumid("Nerium.AWAKEN.Desktop_abc123!AwakenDesktop"));
+        assert!(should_ignore_aumid("com.nerium.awaken.desktop"));
+        assert!(!should_ignore_aumid("Chrome"));
+
+        let mut rule = NotificationAppRule {
+            app_id: "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".into(),
+            display_name: "WhatsApp".into(),
+            show_in_notch: false,
+            auto_peek: true,
+            allow_windows_banner: true,
+            clear_from_action_center: false,
+            updated_at: "2026-12-09T00:00:00Z".into(),
+        };
+
+        // 1. Notch OFF -> diabaikan penuh
+        let off_res = evaluate_notification_routing(&rule, false, false);
+        assert!(!off_res.add_to_notch_inbox);
+        assert!(!off_res.trigger_auto_peek);
+        assert!(!off_res.remove_from_action_center);
+
+        // 2. Notch ON + Normal Desktop -> masuk tab Notifikasi + Auto-Peek aktif
+        rule.show_in_notch = true;
+        rule.allow_windows_banner = false;
+        rule.clear_from_action_center = true;
+        let normal_res = evaluate_notification_routing(&rule, false, false);
+        assert!(normal_res.add_to_notch_inbox);
+        assert!(normal_res.trigger_auto_peek);
+        assert!(normal_res.remove_from_action_center);
+
+        // 3. Notch ON + Game Fullscreen -> tetap masuk tab Notifikasi secara senyap (tanpa Auto-Peek)
+        let fullscreen_res = evaluate_notification_routing(&rule, true, false);
+        assert!(fullscreen_res.add_to_notch_inbox);
+        assert!(!fullscreen_res.trigger_auto_peek);
+
+        // 4. Notch ON + Jam Hening -> tetap masuk tab Notifikasi secara senyap (tanpa Auto-Peek)
+        let quiet_res = evaluate_notification_routing(&rule, false, true);
+        assert!(quiet_res.add_to_notch_inbox);
+        assert!(!quiet_res.trigger_auto_peek);
+    }
+
+    #[test]
+    fn ai_accounts_vault_crud_snapshots_and_not_synced() {
+        use crate::db::SYNC_TABLES;
+        use crate::models::{AiProviderAccountInput, AiUsageSnapshot};
+
+        assert!(!SYNC_TABLES.contains(&"ai_provider_accounts"));
+        assert!(!SYNC_TABLES.contains(&"ai_usage_snapshots"));
+
+        let db = AppDatabase::open_in_memory(Some("dev-ai"), Some("PC AI"), Some("windows")).unwrap();
+        let unique_id = format!("test-ai-{}", uuid::Uuid::new_v4());
+        let saved = db
+            .upsert_ai_account(&AiProviderAccountInput {
+                id: Some(unique_id.clone()),
+                provider: "openrouter".into(),
+                label: "OpenRouter Test".into(),
+                api_key: Some("sk-or-v1-secret9876543210".into()),
+                base_url: None,
+                org_or_project_id: None,
+                monthly_budget_usd: Some(25.0),
+                token_quota_limit: None,
+                alert_threshold_pct: Some(20.0),
+                refresh_interval_sec: Some(300),
+                enabled: Some(true),
+            })
+            .unwrap();
+
+        assert_eq!(saved.api_key_masked, "sk-o••••3210");
+        let secret = crypto::read_named_secret(
+            &db.secrets_fallback_path(),
+            &format!("ai_key:{}", saved.id),
+        );
+        assert_eq!(secret.as_deref(), Some("sk-or-v1-secret9876543210"));
+
+        // Update without replacing API key preserves secret and masked display
+        let edited = db
+            .upsert_ai_account(&AiProviderAccountInput {
+                id: Some(saved.id.clone()),
+                provider: "openrouter".into(),
+                label: "OpenRouter Renamed".into(),
+                api_key: None,
+                base_url: None,
+                org_or_project_id: None,
+                monthly_budget_usd: Some(30.0),
+                token_quota_limit: None,
+                alert_threshold_pct: Some(15.0),
+                refresh_interval_sec: Some(600),
+                enabled: Some(true),
+            })
+            .unwrap();
+        assert_eq!(edited.label, "OpenRouter Renamed");
+        assert_eq!(edited.api_key_masked, "sk-o••••3210");
+
+        let snap = AiUsageSnapshot {
+            id: "snap-1".into(),
+            account_id: saved.id.clone(),
+            fetched_at: "2026-12-09T10:00:00Z".into(),
+            status: "ok".into(),
+            metric_kind: "balance_usd".into(),
+            balance_usd: Some(18.5),
+            spent_usd: Some(6.5),
+            limit_usd: Some(25.0),
+            tokens_used: None,
+            tokens_remaining: None,
+            tokens_limit: None,
+            requests_remaining: None,
+            requests_limit: None,
+            remaining_pct: Some(74.0),
+            reset_at: None,
+            error_message: None,
+        };
+        db.insert_ai_usage_snapshot(&snap).unwrap();
+
+        let list = db.get_ai_accounts().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].latest.as_ref().unwrap().balance_usd, Some(18.5));
+
+        let delta = db.get_local_delta(None).unwrap();
+        assert!(!delta.contains_key("ai_provider_accounts"));
+        assert!(!delta.contains_key("ai_usage_snapshots"));
+
+        db.delete_ai_account(&saved.id).unwrap();
+        assert!(db.get_ai_accounts().unwrap().is_empty());
+        assert!(crypto::read_named_secret(
+            &db.secrets_fallback_path(),
+            &format!("ai_key:{}", saved.id)
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn ai_provider_parsers_and_low_quota_alert_work() {
+        use crate::ai_tokens::{
+            parse_anthropic_admin_usage, parse_deepseek_usage, parse_openai_admin_usage,
+            parse_openrouter_usage, parse_rate_limit_provider_usage,
+            should_trigger_low_quota_alert,
+        };
+        use crate::models::AiProviderAccount;
+        use reqwest::header::{HeaderMap, HeaderValue};
+
+        let or_credits = json!({ "data": { "total_credits": 20.0, "total_usage": 17.0 } });
+        let or_snap = parse_openrouter_usage("acc-1", Some(&or_credits), None, None).unwrap();
+        assert!((or_snap.balance_usd.unwrap() - 3.0).abs() < 1e-6);
+        assert!((or_snap.remaining_pct.unwrap() - 15.0).abs() < 1e-6);
+
+        let ds_json = json!({
+            "is_available": true,
+            "balance_infos": [{
+                "currency": "USD",
+                "total_balance": "12.50",
+                "granted_balance": "5.00",
+                "topped_up_balance": "10.00"
+            }]
+        });
+        let ds_snap = parse_deepseek_usage("acc-2", &ds_json, Some(25.0)).unwrap();
+        assert!((ds_snap.balance_usd.unwrap() - 12.5).abs() < 1e-6);
+        assert!((ds_snap.remaining_pct.unwrap() - 50.0).abs() < 1e-6);
+
+        let oai_costs = json!({
+            "data": [{ "results": [{ "amount": { "value": 4.25, "currency": "usd" } }] }]
+        });
+        let oai_usage = json!({
+            "data": [{ "results": [{ "input_tokens": 12000, "output_tokens": 3000 }] }]
+        });
+        let oai_snap =
+            parse_openai_admin_usage("acc-3", &oai_costs, Some(&oai_usage), Some(20.0), None)
+                .unwrap();
+        assert!((oai_snap.spent_usd.unwrap() - 4.25).abs() < 1e-6);
+        assert_eq!(oai_snap.tokens_used, Some(15000));
+        assert!((oai_snap.remaining_pct.unwrap() - 78.75).abs() < 1e-6);
+
+        let ant_costs = json!({
+            "data": [{ "results": [{ "amount": "6.00", "currency": "USD" }] }]
+        });
+        let ant_usage = json!({
+            "data": [{ "results": [{ "uncached_input_tokens": 5000, "output_tokens": 1500 }] }]
+        });
+        let ant_snap =
+            parse_anthropic_admin_usage("acc-4", &ant_costs, Some(&ant_usage), Some(30.0), None)
+                .unwrap();
+        assert!((ant_snap.spent_usd.unwrap() - 6.0).abs() < 1e-6);
+        assert_eq!(ant_snap.tokens_used, Some(6500));
+        assert!((ant_snap.remaining_pct.unwrap() - 80.0).abs() < 1e-6);
+
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert("x-ratelimit-remaining-tokens", HeaderValue::from_static("15000"));
+        hdrs.insert("x-ratelimit-limit-tokens", HeaderValue::from_static("100000"));
+        hdrs.insert("x-ratelimit-remaining-requests", HeaderValue::from_static("28"));
+        hdrs.insert("x-ratelimit-limit-requests", HeaderValue::from_static("30"));
+        hdrs.insert("x-ratelimit-reset-tokens", HeaderValue::from_static("12s"));
+        let rl_snap = parse_rate_limit_provider_usage("acc-5", &hdrs, None, true);
+        assert_eq!(rl_snap.tokens_remaining, Some(15000));
+        assert_eq!(rl_snap.tokens_used, Some(85000));
+        assert!((rl_snap.remaining_pct.unwrap() - 15.0).abs() < 1e-6);
+
+        let mut acc = AiProviderAccount {
+            id: "acc-1".into(),
+            provider: "openrouter".into(),
+            label: "OpenRouter".into(),
+            base_url: None,
+            org_or_project_id: None,
+            monthly_budget_usd: None,
+            token_quota_limit: None,
+            alert_threshold_pct: 20.0,
+            refresh_interval_sec: 300,
+            enabled: true,
+            api_key_masked: "sk-o••••1234".into(),
+            last_alerted_date: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        assert!(should_trigger_low_quota_alert(&acc, &or_snap, "2026-12-09"));
+        acc.last_alerted_date = Some("2026-12-09".into());
+        assert!(!should_trigger_low_quota_alert(&acc, &or_snap, "2026-12-09"));
+    }
+
+    #[test]
+    fn event_bus_delivers_events_to_multiple_subscribers() {
+        use crate::events::{AppEvent, EventBus, ShortcutAction};
+        let bus = EventBus::new();
+        let rx_island = bus.subscribe_island();
+        let rx_console = bus.subscribe_console();
+
+        bus.emit(AppEvent::DataChanged);
+        bus.emit(AppEvent::Shortcut(ShortcutAction::ToggleExpand));
+
+        assert!(matches!(rx_island.try_recv(), Ok(AppEvent::DataChanged)));
+        assert!(matches!(
+            rx_island.try_recv(),
+            Ok(AppEvent::Shortcut(ShortcutAction::ToggleExpand))
+        ));
+        assert!(matches!(rx_console.try_recv(), Ok(AppEvent::DataChanged)));
+        assert!(matches!(
+            rx_console.try_recv(),
+            Ok(AppEvent::Shortcut(ShortcutAction::ToggleExpand))
+        ));
+
+        bus.unsubscribe_console();
+        bus.emit(AppEvent::AiTokensUpdated);
+        assert!(matches!(rx_island.try_recv(), Ok(AppEvent::AiTokensUpdated)));
+        assert!(rx_console.try_recv().is_err());
+    }
+
+    #[test]
+    fn shell_overlay_classes_never_trigger_fullscreen_hide() {
+        use crate::win_sys::is_windows_shell_overlay_class;
+        for cls in [
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "TaskSwitcherWnd",
+            "ForegroundStaging",
+            "Windows.UI.Core.CoreWindow",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Progman",
+            "WorkerW",
+        ] {
+            assert!(is_windows_shell_overlay_class(cls), "expected shell overlay: {cls}");
+        }
+        for app_cls in ["Chrome_WidgetWin_1", "UnrealWindow", "UnityWndClass", "SDL_app"] {
+            assert!(
+                !is_windows_shell_overlay_class(app_cls),
+                "real app must not be treated as shell overlay: {app_cls}"
+            );
+        }
+    }
+
+    #[test]
+    fn island_renderer_all_states_and_ultra_mini_never_panic() {
+        use crate::app_core::IslandSettings;
+        use crate::island_ui::{CanvasMode, IslandRenderer, IslandTab, IslandViewModel};
+        use crate::island_win::mock_snapshot;
+        use crate::models::NotchToastPayload;
+
+        let snap = mock_snapshot();
+        let mut renderer = IslandRenderer::new();
+        let mut hits = Vec::new();
+        let dpi = 1.25f32;
+
+        for notch_mode in [true, false] {
+            let mut vm = IslandViewModel::new(IslandSettings {
+                theme_mode: "dark".into(),
+                notch_mode,
+                monitor_mode: "primary".into(),
+                fullscreen_auto_hide: true,
+                auto_start: false,
+                ..Default::default()
+            });
+            vm.snapshot = Some(snap.clone());
+            vm.privacy = snap.media_privacy.clone();
+
+            // Compact, Ultra-Mini, Narrow transition sizes
+            for (w, h) in [(48.0f32, 9.0f32), (78.0, 9.0), (140.0, 28.0), (284.0, 36.0)] {
+                vm.cur_w = w;
+                vm.cur_h = h;
+                vm.cur_r = h * 0.5;
+                let (lw, lh) = IslandViewModel::canvas_logical_size(CanvasMode::Compact);
+                let fb_w = (lw * dpi).round() as u32;
+                let fb_h = (lh * dpi).round() as u32;
+                let mut buf = vec![0u8; (fb_w * fb_h * 4) as usize];
+                renderer.render_to_bgra(&vm, dpi, CanvasMode::Compact, &mut buf, fb_w, fb_h, &mut hits);
+            }
+
+            // Peek, Toast, Alarm
+            vm.hovered = true;
+            vm.cur_w = 360.0; vm.cur_h = 76.0; vm.cur_r = 22.0;
+            let (lw, lh) = IslandViewModel::canvas_logical_size(CanvasMode::Toast);
+            let fb_w = (lw * dpi).round() as u32;
+            let fb_h = (lh * dpi).round() as u32;
+            let mut buf = vec![0u8; (fb_w * fb_h * 4) as usize];
+            renderer.render_to_bgra(&vm, dpi, CanvasMode::Toast, &mut buf, fb_w, fb_h, &mut hits);
+
+            vm.hovered = false;
+            vm.push_toast(NotchToastPayload {
+                id: "t1".into(),
+                app_id: "WhatsApp".into(),
+                app_name: "WhatsApp".into(),
+                title: "Halo".into(),
+                body: "Pesan uji toast native".into(),
+                timestamp: String::new(),
+            });
+            vm.cur_w = 396.0; vm.cur_h = 118.0; vm.cur_r = 24.0;
+            renderer.render_to_bgra(&vm, dpi, CanvasMode::Toast, &mut buf, fb_w, fb_h, &mut hits);
+
+            vm.toast_queue.clear();
+            vm.active_alarm = snap.alarms.first().cloned();
+            vm.cur_w = 414.0; vm.cur_h = 128.0; vm.cur_r = 26.0;
+            renderer.render_to_bgra(&vm, dpi, CanvasMode::Toast, &mut buf, fb_w, fb_h, &mut hits);
+
+            // All 4 Expanded tabs
+            vm.active_alarm = None;
+            vm.expanded = true;
+            vm.cur_w = 544.0; vm.cur_h = 346.0; vm.cur_r = 26.0;
+            let (flw, flh) = IslandViewModel::canvas_logical_size(CanvasMode::Full);
+            let ffw = (flw * dpi).round() as u32;
+            let ffh = (flh * dpi).round() as u32;
+            let mut fbuf = vec![0u8; (ffw * ffh * 4) as usize];
+            for tab in IslandTab::ALL {
+                vm.active_tab = tab;
+                renderer.render_to_bgra(&vm, dpi, CanvasMode::Full, &mut fbuf, ffw, ffh, &mut hits);
+                assert!(!hits.is_empty(), "expanded tab {tab:?} must expose hit targets");
+            }
+        }
+    }
+
+    #[test]
+    fn console_renderer_all_pages_and_charts_never_panic() {
+        use crate::app_core::IslandSettings;
+        use crate::console_ui::{ConsoleRenderer, ConsoleVm, DEFAULT_CONSOLE_H, DEFAULT_CONSOLE_W};
+        use crate::events::ConsoleTab;
+        use crate::island_win::mock_snapshot;
+        use crate::models::{AiUsageSnapshot, FinanceChartBucket, FinanceTimelineSeries, PairingSessionInfo};
+
+        let snap = mock_snapshot();
+        let mut renderer = ConsoleRenderer::new();
+        let mut hits = Vec::new();
+        let lw = DEFAULT_CONSOLE_W;
+        let lh = DEFAULT_CONSOLE_H;
+        let dpi = 1.0f32;
+        let fb_w = lw as u32;
+        let fb_h = lh as u32;
+        let mut buf = vec![0u8; (fb_w * fb_h * 4) as usize];
+
+        let tabs = [
+            ConsoleTab::Dashboard,
+            ConsoleTab::Finance,
+            ConsoleTab::Habits,
+            ConsoleTab::Alarms,
+            ConsoleTab::Notifications,
+            ConsoleTab::AiTokens,
+            ConsoleTab::Sync,
+            ConsoleTab::Settings,
+        ];
+
+        for mode in ["dark", "light"] {
+            let mut vm = ConsoleVm::new(IslandSettings {
+                theme_mode: mode.into(),
+                notch_mode: true,
+                monitor_mode: "primary".into(),
+                fullscreen_auto_hide: true,
+                auto_start: false,
+                ..Default::default()
+            });
+            vm.snapshot = Some(snap.clone());
+            vm.finance_series = Some(FinanceTimelineSeries {
+                timeline: "monthly".into(),
+                period_title: "Tahun 2026".into(),
+                range_start_ymd: "2026-01-01".into(),
+                range_end_ymd: "2026-12-31".into(),
+                buckets: (1..=6)
+                    .map(|m| FinanceChartBucket {
+                        key: format!("{m}"),
+                        label: format!("B{m}"),
+                        sub_label: None,
+                        full_label: format!("Bulan {m}"),
+                        start_date_ymd: String::new(),
+                        end_date_ymd: String::new(),
+                        income: 2_000_000,
+                        expense: 1_100_000,
+                        net: 900_000,
+                        transaction_count: 4,
+                    })
+                    .collect(),
+                total_income: 12_000_000,
+                total_expense: 6_600_000,
+                total_net: 5_400_000,
+                expense_by_category: snap.cash_flow.expense_by_category.clone(),
+                active_bucket_index: Some(5),
+            });
+            vm.ai_history = vec![
+                AiUsageSnapshot {
+                    id: "1".into(),
+                    account_id: "ai-1".into(),
+                    fetched_at: String::new(),
+                    status: "ok".into(),
+                    metric_kind: "balance_usd".into(),
+                    balance_usd: Some(20.0),
+                    spent_usd: None,
+                    limit_usd: Some(25.0),
+                    tokens_used: None,
+                    tokens_remaining: None,
+                    tokens_limit: None,
+                    requests_remaining: None,
+                    requests_limit: None,
+                    remaining_pct: Some(80.0),
+                    reset_at: None,
+                    error_message: None,
+                },
+                AiUsageSnapshot {
+                    id: "2".into(),
+                    account_id: "ai-1".into(),
+                    fetched_at: String::new(),
+                    status: "ok".into(),
+                    metric_kind: "balance_usd".into(),
+                    balance_usd: Some(15.0),
+                    spent_usd: None,
+                    limit_usd: Some(25.0),
+                    tokens_used: None,
+                    tokens_remaining: None,
+                    tokens_limit: None,
+                    requests_remaining: None,
+                    requests_limit: None,
+                    remaining_pct: Some(60.0),
+                    reset_at: None,
+                    error_message: None,
+                },
+            ];
+            vm.pairing = Some(PairingSessionInfo {
+                pin: "123456".into(),
+                expires_at: String::new(),
+                remaining_seconds: 40,
+                attempts_used: 0,
+                max_attempts: 3,
+                is_locked: false,
+                host_device_id: "pc".into(),
+                host_device_name: "PC".into(),
+                host_platform: "windows".into(),
+                port: 54321,
+                host_ips: vec!["192.168.1.2".into()],
+                qr_payload: r#"{"v":1,"ip":"192.168.1.2","port":54321,"pin":"123456"}"#.into(),
+            });
+
+            for tab in tabs {
+                vm.tab = tab;
+                renderer.render_to_bgra(&vm, lw, lh, dpi, &mut buf, fb_w, fb_h, &mut hits);
+                assert!(!hits.is_empty(), "console tab {tab:?} ({mode}) must render hits");
+            }
+        }
+    }
+
+    #[test]
+    fn media_clock_anti_timewarp_pause_resume_and_stale_track_change() {
+        use crate::win_media::{MediaClock, MediaSnapshot};
+        use std::time::{Duration, Instant};
+
+        let snap_at = |raw_pos: f64, upd_ticks: i64, now_ticks: i64, playing: bool, sampled_at: Instant| {
+            MediaSnapshot {
+                available: true,
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                album: "Blonde".into(),
+                app: "Spotify.exe".into(),
+                position: raw_pos,
+                duration: 307.0,
+                playing,
+                playback_rate: 1.0,
+                raw_position: raw_pos,
+                last_updated_ticks: upd_ticks,
+                sampled_utc_ticks: now_ticks,
+                has_timeline: true,
+                sampled_at,
+                ..Default::default()
+            }
+        };
+
+        let t0 = Instant::now();
+        let base_ticks: i64 = 134_400_000_000_000_000;
+        let mut clock = MediaClock::default();
+
+        // Start playing at 60.0s
+        let s1 = snap_at(60.0, base_ticks, base_ticks, true, t0);
+        assert!(clock.apply(&s1, true, t0));
+        assert!((clock.position(t0, 307.0) - 60.0).abs() < 0.01);
+
+        // Pause at +2s -> 62.0s
+        let t_pause = t0 + Duration::from_secs(2);
+        let pause_ticks = base_ticks + 20_000_000;
+        let s_pause = snap_at(62.0, pause_ticks, pause_ticks, false, t_pause);
+        assert!(clock.apply(&s_pause, false, t_pause));
+        assert!((clock.position(t_pause + Duration::from_secs(15), 307.0) - 62.0).abs() < 0.01);
+
+        // Resume 15s later with stale pause_ticks -> must NOT warp to 77.0s
+        let t_resume = t_pause + Duration::from_secs(15);
+        let resume_ticks = pause_ticks + 150_000_000;
+        let s_resume_stale = snap_at(62.02, pause_ticks, resume_ticks, true, t_resume);
+        clock.apply(&s_resume_stale, false, t_resume);
+        let pos_after_resume = clock.position(t_resume, 307.0);
+        assert!(
+            (pos_after_resume - 62.02).abs() < 0.1,
+            "pause/resume timewarp detected: {pos_after_resume:.2}s"
+        );
+
+        // Track change carrying previous song's IDENTICAL stale (raw_pos, last_updated_ticks) -> must reset to 0.0s
+        let t_next = t_resume + Duration::from_secs(2);
+        let mut s_next_stale = snap_at(62.02, pause_ticks, resume_ticks + 20_000_000, true, t_next);
+        s_next_stale.title = "Self Control".into();
+        s_next_stale.duration = 249.0;
+        assert!(clock.apply(&s_next_stale, true, t_next));
+        assert!(clock.position(t_next, 249.0) < 0.1);
+    }
+
+    #[test]
+    fn parse_lrc_enhanced_tags_and_multi_timestamps() {
+        use crate::lyrics::{active_lyric_index, parse_lrc};
+
+        let lines = parse_lrc(
+            "[01:02.50]Second\n[00:10.00][00:20.00]<00:10.00>Repeat <00:10.50>word\n",
+        );
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].text, "Repeat word");
+        assert!((lines[0].seconds - 10.0).abs() < 0.01);
+        assert!((lines[1].seconds - 20.0).abs() < 0.01);
+        assert_eq!(lines[2].text, "Second");
+        assert_eq!(active_lyric_index(&lines, 9.0), None);
+        assert_eq!(active_lyric_index(&lines, 10.0), Some(0));
+        assert_eq!(active_lyric_index(&lines, 21.0), Some(1));
+        assert_eq!(active_lyric_index(&lines, 63.0), Some(2));
+    }
+
+    #[test]
+    fn lyric_sync_store_persistence_and_default_cleanup() {
+        use crate::lyrics::LyricSyncStore;
+
+        let dir = std::env::temp_dir().join(format!(
+            "awaken_lyric_sync_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut store = LyricSyncStore::default();
+        store.set("Nights", "Frank Ocean", -1.4, 2);
+        store.save(&dir).expect("save lyric-sync.json");
+
+        let reloaded = LyricSyncStore::load(&dir);
+        let pref = reloaded
+            .get("nights ", " FRANK OCEAN")
+            .expect("case-insensitive lookup");
+        assert!((pref.offset - (-1.4)).abs() < 0.01);
+        assert_eq!(pref.candidate_idx, 2);
+
+        let mut s2 = reloaded;
+        s2.set("Nights", "Frank Ocean", 0.0, 0);
+        assert!(s2.get("Nights", "Frank Ocean").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_track_query_and_lrclib_scoring_rejects_variants_and_overflow() {
+        use crate::lyrics::{clean_track_query, score_lrclib_candidate};
+
+        assert_eq!(
+            clean_track_query("Frank Ocean - Nights (Official Music Video) | 4K"),
+            "Frank Ocean - Nights"
+        );
+        assert_eq!(clean_track_query("Artist - Topic"), "Artist");
+
+        let good_lrc = "[00:10.00]Line one\n[00:30.00]Line two\n[01:50.00]Line three\n";
+        let overflow_lrc = "[00:10.00]One\n[01:00.00]Two\n[05:30.00]Past end\n";
+        let studio = score_lrclib_candidate(
+            "Nights Frank Ocean",
+            "Nights",
+            "Frank Ocean",
+            "Blonde",
+            180.0,
+            "Nights",
+            "Frank Ocean",
+            "Blonde",
+            180.0,
+            good_lrc,
+            0,
+        )
+        .expect("studio candidate must score");
+        let sped_up = score_lrclib_candidate(
+            "Nights Frank Ocean",
+            "Nights",
+            "Frank Ocean",
+            "Blonde",
+            180.0,
+            "Nights (Sped Up)",
+            "Frank Ocean",
+            "",
+            180.0,
+            good_lrc,
+            1,
+        )
+        .expect("sped up still valid but penalized");
+        assert!(studio < sped_up, "studio ({studio}) must beat sped up ({sped_up})");
+        assert!(
+            score_lrclib_candidate(
+                "Nights Frank Ocean",
+                "Nights",
+                "Frank Ocean",
+                "",
+                180.0,
+                "Nights",
+                "Frank Ocean",
+                "",
+                180.0,
+                overflow_lrc,
+                0
+            )
+            .is_none(),
+            "overflowing lyric timestamps must be rejected"
+        );
+    }
+
+    #[test]
+    fn is_active_download_file_ignores_stale_and_accepts_growing() {
+        use crate::win_sys::is_active_download_file;
+
+        assert!(!is_active_download_file("old.exe.crdownload", 4096, Some(4096), Some(7200)));
+        assert!(!is_active_download_file("stale.zip.part", 1024, None, Some(120)));
+        assert!(!is_active_download_file("done.pdf", 9999, None, Some(1)));
+        assert!(is_active_download_file("fresh.zip.crdownload", 500_000, None, Some(5)));
+        assert!(is_active_download_file("growing.mp4.part", 2_000_000, Some(1_500_000), Some(90)));
+    }
+
+    #[test]
+    fn phase2_island_renderer_handles_hud_lyrics_music_and_controls() {
+        use crate::app_core::IslandSettings;
+        use crate::events::HudKind;
+        use crate::island_ui::{CanvasMode, ControlSubTab, IslandRenderer, IslandTab, IslandViewModel};
+        use crate::island_win::mock_snapshot;
+        use crate::lyrics::parse_lrc;
+        use crate::win_audio::AudioOutputDevice;
+        use crate::win_media::{DecodedCover, MediaSnapshot};
+        use crate::win_sys::SystemStats;
+
+        let mut renderer = IslandRenderer::new();
+        let mut hits = Vec::new();
+        let mut vm = IslandViewModel::new(IslandSettings::default());
+        vm.snapshot = Some(mock_snapshot());
+        vm.album_cover = Some(DecodedCover {
+            sig: 1,
+            width: 64,
+            height: 64,
+            premul_rgba: vec![128u8; 64 * 64 * 4],
+        });
+        vm.media = MediaSnapshot {
+            available: true,
+            title: "Nights".into(),
+            artist: "Frank Ocean".into(),
+            app: "Spotify.exe".into(),
+            position: 15.0,
+            duration: 240.0,
+            playing: true,
+            has_timeline: true,
+            ..Default::default()
+        };
+        vm.media_pos = 15.0;
+        vm.lyric_lines = parse_lrc("[00:10.00]Hello\n[00:14.00]World\n[00:20.00]Again\n");
+        vm.lyric_translations = vec!["Halo".into(), "Dunia".into(), "Lagi".into()];
+        vm.settings.lyrics_translate = true;
+        vm.recompute_active_lyric();
+
+        // Lyrics strip
+        let (lw, lh) = IslandViewModel::canvas_logical_size(CanvasMode::LyricsStrip);
+        let mut buf = vec![0u8; (lw as usize) * (lh as usize) * 4];
+        let (tw, th, tr) = vm.target_geometry();
+        vm.cur_w = tw; vm.cur_h = th; vm.cur_r = tr;
+        renderer.render_to_bgra(&vm, 1.0, CanvasMode::LyricsStrip, &mut buf, lw as u32, lh as u32, &mut hits);
+        assert!(!hits.is_empty());
+
+        // HUD variants
+        for hud in [
+            HudKind::Volume { pct: 50, muted: false },
+            HudKind::Brightness { pct: 80 },
+            HudKind::Charger { plugged: true, battery_pct: Some(75) },
+            HudKind::AudioDevice { name: "AirPods Pro".into(), is_bluetooth: true, battery_pct: Some(90) },
+            HudKind::Download { name: "file.zip".into(), bytes: 1_500_000, count: 2 },
+        ] {
+            vm.push_hud(hud);
+            let (tw, th, tr) = vm.target_geometry();
+            vm.cur_w = tw; vm.cur_h = th; vm.cur_r = tr;
+            renderer.render_to_bgra(&vm, 1.0, CanvasMode::LyricsStrip, &mut buf, lw as u32, lh as u32, &mut hits);
+        }
+
+        // Expanded Music & Controls sub-tabs
+        vm.active_hud = None;
+        vm.expanded = true;
+        vm.sys_stats = SystemStats { cpu_pct: 32, ram_pct: 55, ram_used_gb: 8.8, ram_total_gb: 16.0 };
+        vm.audio_devices = vec![AudioOutputDevice {
+            id: "1".into(),
+            name: "Speakers".into(),
+            is_default: true,
+            is_bluetooth: false,
+            battery_pct: None,
+        }];
+        let (tw, th, tr) = vm.target_geometry();
+        vm.cur_w = tw; vm.cur_h = th; vm.cur_r = tr;
+        let (flw, flh) = IslandViewModel::canvas_logical_size(CanvasMode::Full);
+        let mut fbuf = vec![0u8; (flw as usize) * (flh as usize) * 4];
+
+        vm.active_tab = IslandTab::Music;
+        renderer.render_to_bgra(&vm, 1.0, CanvasMode::Full, &mut fbuf, flw as u32, flh as u32, &mut hits);
+        assert!(!hits.is_empty());
+
+        vm.active_tab = IslandTab::Controls;
+        for st in [ControlSubTab::System, ControlSubTab::Audio, ControlSubTab::Downloads] {
+            vm.control_subtab = st;
+            renderer.render_to_bgra(&vm, 1.0, CanvasMode::Full, &mut fbuf, flw as u32, flh as u32, &mut hits);
+            assert!(!hits.is_empty());
+        }
+    }
+
+    #[test]
+    fn generate_brand_icon_assets_writes_valid_png_and_ico() {
+        let dir = std::env::temp_dir().join(format!(
+            "awaken_icon_gen_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        crate::gfx::generate_brand_icon_assets(&dir).expect("generate icons");
+        let png = std::fs::read(dir.join("icon.png")).expect("read icon.png");
+        let ico = std::fs::read(dir.join("icon.ico")).expect("read icon.ico");
+        assert!(png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]), "valid PNG signature");
+        assert_eq!(&ico[0..4], &[0, 0, 1, 0], "valid ICO header");
+        let count = u16::from_le_bytes([ico[4], ico[5]]);
+        assert_eq!(count, 7, "7 multi-resolution frames (16..256)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn screen_time_format_duration_and_friendly_process_names() {
+        use crate::screen_time::{format_duration_id, friendly_process_name};
+
+        assert_eq!(format_duration_id(0), "0m");
+        assert_eq!(format_duration_id(2280), "38m");
+        assert_eq!(format_duration_id(7200), "2j");
+        assert_eq!(format_duration_id(16920), "4j 42m");
+        assert_eq!(friendly_process_name(r"C:\Program Files\Microsoft VS Code\Code.exe"), "VS Code");
+        assert_eq!(friendly_process_name("chrome.exe"), "Chrome");
+        assert_eq!(friendly_process_name("WindowsTerminal.exe"), "Terminal");
+        assert_eq!(friendly_process_name("customapp.exe"), "Customapp");
+    }
+
+    #[test]
+    fn screen_time_daily_upsert_and_14d_summary_math() {
+        use crate::db::AppDatabase;
+        use std::collections::HashMap;
+
+        let db = AppDatabase::open_in_memory(Some("pc-test"), Some("PC"), Some("windows"))
+            .expect("open in-memory db");
+
+        let mut d1_apps = HashMap::new();
+        d1_apps.insert("VS Code".into(), 3600i64);
+        d1_apps.insert("Chrome".into(), 1800i64);
+        db.add_screen_time("2026-12-20", 5400, &d1_apps).unwrap();
+
+        let mut d2_apps = HashMap::new();
+        d2_apps.insert("VS Code".into(), 4800i64);
+        d2_apps.insert("Spotify".into(), 1200i64);
+        db.add_screen_time("2026-12-27", 6000, &d2_apps).unwrap();
+
+        let mut d2_more = HashMap::new();
+        d2_more.insert("VS Code".into(), 600i64);
+        db.add_screen_time("2026-12-27", 600, &d2_more).unwrap();
+
+        let sum = db.get_screen_time_summary("2026-12-27", 14).unwrap();
+        assert_eq!(sum.points.len(), 14);
+        assert_eq!(sum.total_14d_seconds, 12000);
+        assert_eq!(sum.today_seconds, 6600);
+        assert_eq!(sum.top_apps_today[0].app_name, "VS Code");
+        assert_eq!(sum.top_apps_today[0].active_seconds, 5400);
+        assert!(sum.delta_pct > 20.0, "expected positive 7d delta, got {}", sum.delta_pct);
+    }
+
+    #[test]
+    fn spring_physics_converges_and_is_framerate_invariant() {
+        use crate::anim::{Spring, ISLAND_COLLAPSE, ISLAND_EXPAND};
+
+        let run = |hz: usize, total_sec: f32, spec| -> (f32, f32, f32) {
+            let dt = 1.0 / hz as f32;
+            let mut s = Spring::new(284.0);
+            let mut max_val = s.value;
+            let mut at_150 = 0.0;
+            let steps = (total_sec * hz as f32).round() as usize;
+            let step_150 = (0.15 * hz as f32).round() as usize;
+            for i in 1..=steps {
+                s.step_spec(560.0, spec, dt);
+                assert!(s.value.is_finite() && s.velocity.is_finite());
+                if s.value > max_val {
+                    max_val = s.value;
+                }
+                if i == step_150 {
+                    at_150 = s.value;
+                }
+            }
+            (at_150, max_val, s.value)
+        };
+
+        let (e60, max60, end60) = run(60, 0.8, ISLAND_EXPAND);
+        let (e120, max120, end120) = run(120, 0.8, ISLAND_EXPAND);
+        let (e240, max240, end240) = run(240, 0.8, ISLAND_EXPAND);
+
+        assert!((e60 - e120).abs() < 1.0, "60Hz vs 120Hz drift: {e60} vs {e120}");
+        assert!((e120 - e240).abs() < 1.0, "120Hz vs 240Hz drift: {e120} vs {e240}");
+        assert!((end60 - 560.0).abs() < 0.1 && (end120 - 560.0).abs() < 0.1 && (end240 - 560.0).abs() < 0.1);
+        assert!(max60 <= 560.0 * 1.05 && max120 <= 560.0 * 1.05 && max240 <= 560.0 * 1.05);
+
+        // Collapse must be critically damped with zero meaningful overshoot below target.
+        let mut c = Spring::new(560.0);
+        let mut min_val = c.value;
+        for _ in 0..90 {
+            c.step_spec(284.0, ISLAND_COLLAPSE, 1.0 / 60.0);
+            if c.value < min_val {
+                min_val = c.value;
+            }
+        }
+        assert!(min_val >= 284.0 - 0.15, "collapse overshot too far: {min_val}");
+        assert!((c.value - 284.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn island_and_console_animations_settle_to_zero_idle_cpu() {
+        use crate::app_core::IslandSettings;
+        use crate::console_ui::{ConsoleVm, FormKind};
+        use crate::events::ConsoleTab;
+        use crate::island_ui::{CanvasMode, IslandViewModel};
+        use crate::screen_time::{ScreenTimePoint, ScreenTimeSummary};
+
+        let mut ivm = IslandViewModel::new(IslandSettings::default());
+        assert!(!ivm.is_animating());
+        ivm.expanded = true;
+        assert!(ivm.is_animating());
+        for _ in 0..90 {
+            ivm.step_animation(1.0 / 60.0);
+        }
+        assert!(!ivm.is_animating(), "island expand must settle cleanly");
+        assert_eq!(ivm.cur_w, 560.0);
+        assert_eq!(ivm.cur_h, 366.0);
+        assert_eq!(ivm.tab_fade, 1.0);
+
+        ivm.expanded = false;
+        assert!(ivm.is_animating());
+        for _ in 0..90 {
+            ivm.step_animation(1.0 / 60.0);
+        }
+        assert!(!ivm.is_animating(), "island collapse must settle cleanly");
+        assert_eq!(ivm.cur_w, 284.0);
+        assert_eq!(ivm.cur_h, 36.0);
+        assert_eq!(ivm.canvas_mode(), CanvasMode::Compact);
+
+        let mut cvm = ConsoleVm::new(IslandSettings::default());
+        cvm.screen_time = Some(ScreenTimeSummary {
+            points: (0..14)
+                .map(|i| ScreenTimePoint {
+                    date_ymd: format!("2026-12-{:02}", 15 + i),
+                    short_label: format!("{} Des", 15 + i),
+                    full_label: format!("{} Des 2026", 15 + i),
+                    active_seconds: 3600 * ((i % 5) + 1) as i64,
+                    top_app: "VS Code".into(),
+                })
+                .collect(),
+            ..Default::default()
+        });
+        cvm.snap_animations();
+        assert!(!cvm.is_animating());
+
+        cvm.tab = ConsoleTab::Settings;
+        cvm.scroll_target_y = 240.0;
+        cvm.settings.hud_osd = !cvm.settings.hud_osd;
+        cvm.screen_time_selected_idx = Some(4);
+        cvm.form = FormKind::AddHabit;
+        assert!(cvm.is_animating());
+        for _ in 0..90 {
+            cvm.step_animation(1.0 / 60.0);
+        }
+        assert!(!cvm.is_animating(), "console animations must settle cleanly");
+        assert_eq!(cvm.scroll_y, 240.0);
+        let expected_toggle = if cvm.settings.hud_osd { 1.0 } else { 0.0 };
+        assert_eq!(cvm.toggle_springs[0].value, expected_toggle);
+        assert_eq!(cvm.form_anim.value, 1.0);
+    }
+
+    #[test]
+    fn discord_jockie_parser_handles_all_formats_and_timestamps() {
+        use crate::discord_jockie::{
+            parse_discord_ui_lines, parse_jockie_text, DiscordJockieEvent,
+        };
+
+        // Standard "Started playing **Title** by **Artist**"
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Started playing **Nights** by **Frank Ocean**"),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: None,
+                duration: None,
+                dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
+            })
+        );
+
+        // Last " by " split, markdown link, shortcode emoji, duration, requester suffix
+        assert_eq!(
+            parse_jockie_text(
+                "Jockie Music (1)",
+                ":spotify: Started playing [Stand by Me](https://open.spotify.com/track/1) by Ben E. King (02:58) · requested by @budi"
+            ),
+            Some(DiscordJockieEvent::Started {
+                title: "Stand by Me".into(),
+                artist: "Ben E. King".into(),
+                position: None,
+                duration: Some(178.0),
+                dedup_key: "stand by me::ben e. king".into(),
+                cover_bytes: None,
+            })
+        );
+
+        // Artist - Title fallback
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Started playing Frank Ocean - Nights"),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: None,
+                duration: None,
+                dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
+            })
+        );
+
+        // m!np embed with live mm:ss / mm:ss timestamp sync
+        assert_eq!(
+            parse_jockie_text(
+                "Jockie Music",
+                "Now playing: Nights by Frank Ocean\n01:24 / 05:07"
+            ),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: Some(84.0),
+                duration: Some(307.0),
+                dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
+            })
+        );
+
+        // Voice channel status with music emoji
+        assert_eq!(
+            parse_jockie_text("", "🎵 Nights by Frank Ocean"),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: None,
+                duration: None,
+                dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
+            })
+        );
+
+        // Control events
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Paused the player"),
+            Some(DiscordJockieEvent::Paused)
+        );
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Resumed the player"),
+            Some(DiscordJockieEvent::Resumed)
+        );
+        assert_eq!(
+            parse_jockie_text("Jockie Music", "Queue has ended, leaving soon"),
+            Some(DiscordJockieEvent::Stopped)
+        );
+
+        // Split-span reverse-order UIA lines stitching
+        let lines = vec![
+            "Frank Ocean".to_string(),
+            "by".to_string(),
+            "Nights".to_string(),
+            "Started playing".to_string(),
+            "Jockie Music (1)".to_string(),
+        ];
+        assert_eq!(
+            parse_discord_ui_lines(&lines),
+            Some(DiscordJockieEvent::Started {
+                title: "Nights".into(),
+                artist: "Frank Ocean".into(),
+                position: None,
+                duration: None,
+                dedup_key: "nights::frank ocean".into(),
+                cover_bytes: None,
+            })
+        );
+
+        // Regular chat messages must NOT trigger false positives
+        assert_eq!(parse_jockie_text("Budi", "halo guys lagi main apa nih?"), None);
+        assert_eq!(parse_jockie_text("Andi", "playing valorant malam ini"), None);
+        assert_eq!(parse_jockie_text("Sari", "paused sebentar ya mau makan"), None);
+    }
+
+    #[test]
+    fn discord_jockie_session_clock_seek_hydration_and_stop() {
+        use crate::discord_jockie::{DiscordJockieEvent, DiscordJockieSession};
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        let mut sess = DiscordJockieSession::default();
+        assert!(!sess.active);
+
+        let ev = DiscordJockieEvent::Started {
+            title: "Nights".into(),
+            artist: "Frank Ocean".into(),
+            position: None,
+            duration: None,
+            dedup_key: "nights::frank ocean".into(),
+            cover_bytes: None,
+        };
+        assert!(sess.apply_event(ev.clone(), t0));
+        assert!(sess.active && sess.playing);
+        assert!((sess.current_position(t0) - 1.0).abs() < 0.01);
+
+        // Duplicate Started event with no position must be ignored
+        assert!(!sess.apply_event(ev, t0 + Duration::from_secs(3)));
+
+        // Advance clock by 10s
+        let t10 = t0 + Duration::from_secs(10);
+        assert!((sess.current_position(t10) - 11.0).abs() < 0.01);
+
+        // Hydrate real duration from LRCLIB/NetEase
+        assert!(sess.hydrate_duration(307.0));
+        assert_eq!(sess.duration, 307.0);
+
+        // Nudge +5s & seek to 50%
+        sess.nudge(5.0, t10);
+        assert!((sess.current_position(t10) - 16.0).abs() < 0.01);
+        sess.seek_ratio(0.5, t10);
+        assert!((sess.current_position(t10) - 153.5).abs() < 0.05);
+
+        // Pause freezes playhead
+        sess.toggle_pause(t10);
+        assert!(!sess.playing);
+        let t20 = t10 + Duration::from_secs(10);
+        assert!((sess.current_position(t20) - 153.5).abs() < 0.05);
+
+        // m!np resync re-anchors playhead and resumes
+        let resync = DiscordJockieEvent::Started {
+            title: "Nights".into(),
+            artist: "Frank Ocean".into(),
+            position: Some(90.0),
+            duration: Some(307.0),
+            dedup_key: "nights::frank ocean".into(),
+            cover_bytes: None,
+        };
+        assert!(sess.apply_event(resync, t20));
+        assert!(sess.playing);
+        assert!((sess.current_position(t20) - 90.0).abs() < 0.05);
+
+        // Stop clears active session
+        assert!(sess.apply_event(DiscordJockieEvent::Stopped, t20));
+        assert!(!sess.active && !sess.playing);
+    }
+
+    #[test]
+    fn discord_jockie_notification_interceptor_emits_even_when_toast_disabled() {
+        use crate::alarm::AlarmEngine;
+        use crate::db::AppDatabase;
+        use crate::discord_jockie::DiscordJockieEvent;
+        use crate::events::{AppEvent, EventBus};
+        use crate::models::NotificationAppRule;
+        use crate::sync::SyncManager;
+        use crate::win_notifications::WinNotificationRouter;
+
+        let db = AppDatabase::open_in_memory(Some("pc-jockie"), Some("PC"), Some("windows"))
+            .expect("open in-memory db");
+        let events = EventBus::new();
+        let rx = events.subscribe_island();
+        let sync = SyncManager::new(db.clone(), events.clone());
+        let alarm = AlarmEngine::new(db.clone(), sync, events.clone());
+        let router = WinNotificationRouter::new(db.clone(), alarm);
+
+        let aumid = "com.squirrel.Discord.Discord";
+        db.upsert_notification_app_rule(&NotificationAppRule {
+            app_id: aumid.into(),
+            display_name: "Discord".into(),
+            show_in_notch: false,
+            auto_peek: false,
+            allow_windows_banner: true,
+            clear_from_action_center: false,
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let (_rule, outcome) = router
+            .route_incoming_notification(
+                &events,
+                aumid,
+                Some("Discord"),
+                "Jockie Music (#music)",
+                "Started playing Nights by Frank Ocean",
+            )
+            .expect("route discord notif");
+
+        assert!(!outcome.add_to_notch_inbox, "Discord toast must stay disabled");
+        match rx.try_recv() {
+            Ok(AppEvent::DiscordJockie(DiscordJockieEvent::Started {
+                title, artist, ..
+            })) => {
+                assert_eq!(title, "Nights");
+                assert_eq!(artist, "Frank Ocean");
+            }
+            other => panic!("expected DiscordJockie Started event, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shazam_fft_signature_crc_and_binary_header_valid() {
+        use crate::shazam::{crc32_ieee, SignatureGenerator, SAMPLE_RATE_HZ};
+        use base64::Engine;
+
+        let n = (SAMPLE_RATE_HZ as usize) * 4;
+        let mut pcm = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f64 / SAMPLE_RATE_HZ as f64;
+            let env = 0.55 + 0.45 * (2.0 * std::f64::consts::PI * 1.8 * t).sin();
+            let sig = 0.35 * (2.0 * std::f64::consts::PI * 440.0 * t).sin()
+                + 0.30 * (2.0 * std::f64::consts::PI * 880.0 * t).sin()
+                + 0.25 * (2.0 * std::f64::consts::PI * 1760.0 * t).sin()
+                + 0.20 * (2.0 * std::f64::consts::PI * 3520.0 * t).sin();
+            pcm.push((sig * env * 12000.0) as i16);
+        }
+
+        let mut gen = SignatureGenerator::new();
+        gen.process_samples(&pcm);
+        let non_empty_bands = gen.bands.iter().filter(|b| !b.is_empty()).count();
+        assert!(
+            non_empty_bands >= 2,
+            "expected >=2 active bands, got {non_empty_bands} ({:?})",
+            gen.bands.iter().map(Vec::len).collect::<Vec<_>>()
+        );
+
+        let bin = gen.encode_binary();
+        let uri = gen.encode_uri();
+        assert!(uri.starts_with("data:audio/vnd.shazam.sig;base64,"));
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(uri.strip_prefix("data:audio/vnd.shazam.sig;base64,").unwrap())
+            .unwrap();
+        assert_eq!(bin, decoded);
+        assert!(bin.len() >= 56);
+
+        let read_u32 = |off: usize| u32::from_le_bytes(bin[off..off + 4].try_into().unwrap());
+        assert_eq!(read_u32(0), 0xCAFE_2580);
+        assert_eq!(read_u32(4), crc32_ieee(&bin[8..]));
+        assert_eq!(read_u32(8), (bin.len() - 48) as u32);
+        assert_eq!(read_u32(12), 0x9411_9C00);
+        assert_eq!(read_u32(28), 3u32 << 27);
+        assert_eq!(read_u32(44), 0x007C_0000);
+        assert_eq!(read_u32(48), 0x4000_0000);
+        assert_eq!(read_u32(52), (bin.len() - 48) as u32);
+    }
+}

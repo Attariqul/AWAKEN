@@ -34,16 +34,20 @@ class AwakenApp extends ConsumerStatefulWidget {
   ConsumerState<AwakenApp> createState() => _AwakenAppState();
 }
 
-class _AwakenAppState extends ConsumerState<AwakenApp> {
+class _AwakenAppState extends ConsumerState<AwakenApp>
+    with WidgetsBindingObserver {
   late final GoRouter _router;
   StreamSubscription<AlarmRingEvent>? _ringSub;
   StreamSubscription<RemoteSyncEvent>? _clientWsSub;
   StreamSubscription<RemoteSyncEvent>? _serverWsSub;
   bool _ringDialogVisible = false;
+  DateTime _sessionStartedAt = DateTime.now();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _sessionStartedAt = DateTime.now();
     _router = GoRouter(
       navigatorKey: _rootNavigatorKey,
       initialLocation: '/dashboard',
@@ -375,7 +379,28 @@ class _AwakenAppState extends ConsumerState<AwakenApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      final elapsed = DateTime.now().difference(_sessionStartedAt).inSeconds;
+      if (elapsed >= 5) {
+        _sessionStartedAt = DateTime.now();
+        unawaited(
+          ref
+              .read(screenTimeServiceProvider)
+              .recordLocalSessionSeconds(elapsed)
+              .catchError((_) {}),
+        );
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      _sessionStartedAt = DateTime.now();
+      ref.invalidate(screenTimeSummaryProvider);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ringSub?.cancel();
     _clientWsSub?.cancel();
     _serverWsSub?.cancel();
@@ -530,7 +555,9 @@ class _ResponsiveNavigationShell extends ConsumerWidget {
             curve: Curves.easeOutCubic,
             width: extended ? 236 : 80,
             decoration: BoxDecoration(
-              color: t.surface,
+              color: t.isDark
+                  ? const Color(0xFF09090B)
+                  : const Color(0xFFF4F4F5),
               border: Border(right: BorderSide(color: t.border)),
             ),
             child: SafeArea(
@@ -548,23 +575,7 @@ class _ResponsiveNavigationShell extends ConsumerWidget {
                           ? MainAxisAlignment.start
                           : MainAxisAlignment.center,
                       children: <Widget>[
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: <Color>[t.heroStart, t.primary],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: const Icon(
-                            Icons.bolt_rounded,
-                            color: Colors.white,
-                            size: 22,
-                          ),
-                        ),
+                        const AwakenMark(size: 40),
                         if (extended) ...<Widget>[
                           const SizedBox(width: 12),
                           Expanded(

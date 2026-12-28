@@ -6,6 +6,78 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-29
+
+### Changed
+- **Pembersihan Struktur 100% Pure Rust Desktop (`desktop-rust/`):** meratakan seluruh crate Rust dari `desktop-rust/src-tauri/` langsung ke `desktop-rust/` (`Cargo.toml`, `Cargo.lock`, `build.rs`, `src/`, `assets/`, `icons/`, `sparse/`) sambil memindahkan `target/release/data/` (`awaken.db` & `.secrets.json`) secara utuh.
+- **Pembaruan Tooling, CI & Pedoman:** memperbarui jalur `desktop-rust/` di `win_notifications.rs`, `sparse/register_sparse_identity.ps1`, `scripts/bump_version.ps1`, `.github/workflows/ci.yml`, `.gitignore`, `AGENTS.md`, `docs/BRANCHING.md`, dan `README.md`, serta menyelaraskan manifest ke `v3.2.1+19`.
+
+### Removed
+- **Sisa Artefak Tauri/Node & Runner Flutter Windows Warisan:** menghapus `desktop-rust/src-tauri/`, `desktop-rust/node_modules/`, `desktop-rust/dist/`, `desktop-rust/src-tauri/gen/`, dan folder C++/CMake `windows/` agar repositori hanya memiliki satu stack desktop (**Pure Rust + Win32 + `tiny-skia` + `fontdue`**) dan satu stack mobile (**Flutter Android**).
+
+## [3.2.0] - 2026-12-28
+
+### Added
+- **Paritas Tema & Fitur Android `v3.2.0+18` (Tanpa Smart Notch):** menyelaraskan antarmuka **AWAKEN Android** ke tema gelap **Obsidian Carbon Monochrome** (`#09090B` / `#0E0E11` / `#141417`) dan mode terang *zinc*, menambahkan ikon brand vektor **`AwakenMark`** serta pembaruan ikon peluncur Android (`mipmap-mdpi`..`xxxhdpi`) dan splash screen `#09090B`.
+- **Durasi Penggunaan Layar Native Android (`screen_time_daily` SQLite v4):** menambahkan tabel lokal non-sync `screen_time_daily` di SQLite v4, jembatan native `MethodChannel("com.nerium.awaken/screen_time")` ke `UsageStatsManager` (`MainActivity.kt` & `PACKAGE_USAGE_STATS` opt-in), serta pelacakan fallback sesi aktif lokal via `WidgetsBindingObserver`.
+- **Dashboard 3 KPI Atas & Grafik Area 14 Hari Interaktif:** menambahkan 3 kartu KPI sejajar di bagian atas Dashboard (**Saldo Total**, **Konsistensi Habit**, **Sisa Kuota AI / Agenda**) serta kartu centerpiece **Durasi Penggunaan Layar** dengan grafik area gradien monokrom 14 hari yang mendukung tap/drag scrubbing, garis crosshair halus, tooltip tanggal + durasi, dan pill aplikasi teratas.
+- **Pengujian Otomatis (`test/screen_time_test.dart`):** menambahkan unit & widget test untuk `formatDurationId`, agregasi 14 hari `ScreenTimeRepository` (termasuk pengecualian dari `syncTables`), rendering `AwakenMark`, serta interaksi `ScreenTimeChartCard` di tema Gelap/Terang (`390×844` & `1280×800`).
+
+### Changed
+- **Transisi & Kontrol Monokrom Android:** menambahkan gaya `SwitchThemeData` pill monokrom, `CupertinoPageTransitionsBuilder` pada Android/iOS, `AwakenHeroCard` bernuansa Obsidian Carbon, serta default `themeModeProvider` ke `ThemeMode.dark`.
+- **Penyelarasan Versi `v3.2.0+18`:** memutakhirkan seluruh manifest (`pubspec.yaml`, `app_constants.dart`, `Cargo.toml`, `Cargo.lock`, `AppxManifest.xml`, `awaken.manifest`, `README.md`, dan `docs/PRD-NEXT-UPDATE.md`) ke `3.2.0`.
+
+## [3.1.5] - 2026-12-28
+
+### Added
+- **Deteksi Lagu Bot Discord Jockie Music & Shazam Fingerprinting (`ad6c67a`, `322c310`):** menambahkan deteksi trek otomatis dari Discord melalui toast interceptor, pemindaian seluruh endpoint WASAPI (`EnumAudioEndpoints`), perekaman terisolasi proses `Discord.exe` via `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`, serta *acoustic fingerprinting* Shazam `0xCAFE2580` murni Rust (2048-pt FFT + IEEE CRC-32 di `src/shazam.rs` & `src/discord_jockie.rs`).
+- **Sinkronisasi Lirik, Cover Art & Alat Diagnostik:** menambahkan tampilan cover art, tombol *re-detect* 1-klik pada panel musik Dynamic Island, serta flag CLI `--probe-discord-song` untuk pengujian deteksi langsung dari terminal.
+
+### Changed
+- **Penyelarasan Versi Rilis `v3.1.5+17`:** memperbarui seluruh manifest aplikasi (`pubspec.yaml`, `lib/core/constants/app_constants.dart`, `desktop-rust/src-tauri/Cargo.toml`, `Cargo.lock`, `sparse/AppxManifest.xml`, `assets/awaken.manifest`, `README.md`, dan `scripts/bump_version.ps1`) agar konsisten dengan arsitektur Pure Rust Desktop.
+
+## [3.1.4] - 2026-12-28
+
+### Added
+- **Fisika Pegas Substepped & Animasi Halus (`4a9cb6d`):** menambahkan modul `anim.rs` dengan integrasi semi-implicit Euler ter-substep (`<= 1/240s`), transisi pudar via `Canvas::alpha_mul`, serta animasi *pill-stretch* pada kontrol toggle.
+
+### Changed
+- **Zero-Hitch Morphs & Loop VSync Console:** mengoptimalkan ulang penggunaan DIB/Pixmap envelope pada Dynamic Island serta menerapkan pacing `DwmFlush()` VSync, penanganan `WM_ERASEBKGND`, dan *mouse coalescing* di Island maupun Console penuh (0% CPU saat idle).
+
+## [3.1.3] - 2026-12-28
+
+### Changed
+- **Tema Monokrom Obsidian Carbon (`877f735`):** menyelaraskan antarmuka Console Desktop ke palet gelap monokrom (`#09090B` / `#0E0E11` / `#141417`) dengan aksen minimal dan kontras tinggi.
+
+### Added
+- **Durasi Penggunaan Layar Lokal (`screen_time.rs`):** menambahkan pelacakan waktu layar lokal ke tabel SQLite `screen_time_daily` (non-sync) lengkap dengan grafik area gradien monokrom 14 hari dan 3 kartu KPI atas yang selaras.
+
+## [3.1.2] - 2026-12-28
+
+### Changed
+- **Redesign Ikon Brand & UI Vektor Ala Luna Land (`8bbbfef`):** memperkenalkan ikon `AwakenMark` monokrom squircle (512×512 `icon.png` + 7-frame `icon.ico`), *waveform* mint 6-bar, efek karaoke wipe pada lirik, ikon transport *double-triangle*, dan kartu visual pada halaman Pengaturan.
+
+## [3.1.1] - 2026-12-27
+
+### Added
+- **Luna Land Phase 2 — Media SMTC, Lirik Sinkron v3 & System HUD (`c18247a`):** menambahkan integrasi Windows SMTC (`win_media.rs`), lirik sinkron dari LRCLIB & NetEase dengan terjemahan ID/EN ber-cache lokal di Drive `D:` (`lyrics.rs`), HUD sistem untuk Volume/Kecerahan/Baterai/Daya (`win_sys.rs`), serta pemilih output audio WASAPI (`win_audio.rs`).
+
+## [3.1.0] - 2026-12-27
+
+### Changed
+- **Migrasi Desktop ke Pure Rust Native Dynamic Island (`836b9b5`):** menggantikan runtime Tauri/WebView2/Node dengan mesin native Pure Rust + Win32 + `tiny-skia` + `fontdue` (Phase 1) berjejak RAM jauh lebih ringan.
+
+### Added
+- **Mode Pill/Flush Notch, Ultra-Mini & Multi-Monitor:** mendukung mode *Dynamic Pill* dan *Flush Notch*, mode Ultra-Mini, pemilihan monitor, serta pacing DWM VSync.
+
+## [3.0.2] - 2026-12-13
+
+### Added
+- **Alur Kerja Branching Multi-AI & CI (`6f67b26`):** menambahkan pedoman `AGENTS.md`, `CLAUDE.md`, `docs/BRANCHING.md`, dan workflow GitHub Actions `.github/workflows/ci.yml`.
+
+### Fixed
+- **Perbaikan CI `flutter analyze` (`a524594`):** menambahkan flag `--no-fatal-infos` pada workflow CI agar info depresiasi Flutter 3.50 tidak menggagalkan pipeline.
+
 ## [3.0.1] - 2026-12-09
 
 ### Changed

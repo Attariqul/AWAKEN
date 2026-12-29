@@ -321,12 +321,13 @@ AiUsageSnapshot parseAnthropicAdminUsage(
         for (final r in results) {
           if (r is Map<String, dynamic>) {
             final amt = _valDouble(r['amount']);
-            if (amt != null && amt > 0) spentUsd += amt;
+            // Anthropic cost_report mengembalikan nominal dalam sen USD.
+            if (amt != null && amt > 0) spentUsd += amt / 100.0;
           }
         }
       } else {
         final amt = _valDouble(bucket['amount']);
-        if (amt != null && amt > 0) spentUsd += amt;
+        if (amt != null && amt > 0) spentUsd += amt / 100.0;
       }
     }
   }
@@ -457,9 +458,17 @@ AiUsageSnapshot parseRateLimitProviderUsage(
 class AiTokenService {
   final AiTokenRepository _repo;
   final http.Client _client;
+  final bool _ownsClient;
 
   AiTokenService(this._repo, {http.Client? client})
-      : _client = client ?? http.Client();
+      : _client = client ?? http.Client(),
+        _ownsClient = client == null;
+
+  void dispose() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
 
   String _resolveBaseUrl(AiProviderAccount account) {
     final custom = account.baseUrl?.trim();
@@ -467,6 +476,55 @@ class AiTokenService {
       return custom.replaceAll(RegExp(r'/+$'), '');
     }
     return account.provider.defaultBaseUrl;
+  }
+
+  bool _isHttpsUrl(String url) =>
+      url.trim().toLowerCase().startsWith('https://');
+
+  Future<Map<String, dynamic>> _fetchAnthropicPaginated({
+    required String url,
+    required Map<String, String> headers,
+    required String startIso,
+    required String endIso,
+    required Duration timeout,
+  }) async {
+    final allData = <dynamic>[];
+    String? cursor;
+    final seenCursors = <String>{};
+
+    for (var page = 0; page < 12; page++) {
+      final params = <String, String>{
+        'starting_at': startIso,
+        'ending_at': endIso,
+        'bucket_width': '1d',
+        'limit': '31',
+        'page': ?cursor,
+      };
+      final uri = Uri.parse(url).replace(queryParameters: params);
+      final resp = await _client.get(uri, headers: headers).timeout(timeout);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw FormatException(
+          _mapAuthError(AiProviderId.anthropicAdmin, resp.statusCode),
+        );
+      }
+      final json = jsonDecode(resp.body) as Map<String, dynamic>;
+      final data = json['data'];
+      if (data is List) {
+        allData.addAll(data);
+      }
+      final hasMore = json['has_more'] == true;
+      final nextPage = (json['next_page'] as String?)?.trim();
+      if (hasMore &&
+          nextPage != null &&
+          nextPage.isNotEmpty &&
+          seenCursors.add(nextPage)) {
+        cursor = nextPage;
+        continue;
+      }
+      break;
+    }
+
+    return <String, dynamic>{'data': allData};
   }
 
   String _mapAuthError(AiProviderId provider, int status) {
@@ -516,6 +574,13 @@ class AiTokenService {
     final base = _resolveBaseUrl(account);
     if (base.isEmpty) {
       return _errorSnapshot(account.id, metricKind, 'Base URL provider kosong.');
+    }
+    if (!_isHttpsUrl(base)) {
+      return _errorSnapshot(
+        account.id,
+        metricKind,
+        'Base URL provider wajib menggunakan https://.',
+      );
     }
 
     const timeout = Duration(seconds: 12);
@@ -653,39 +718,23 @@ class AiTokenService {
             'x-api-key': apiKey,
             'anthropic-version': '2023-06-01',
           };
-          final costUri = Uri.parse('$base/organizations/cost_report').replace(
-            queryParameters: <String, String>{
-              'starting_at': startIso,
-              'ending_at': endIso,
-              'bucket_width': '1d',
-            },
+          final costJson = await _fetchAnthropicPaginated(
+            url: '$base/organizations/cost_report',
+            headers: headers,
+            startIso: startIso,
+            endIso: endIso,
+            timeout: timeout,
           );
-          final costResp =
-              await _client.get(costUri, headers: headers).timeout(timeout);
-          if (costResp.statusCode < 200 || costResp.statusCode >= 300) {
-            return _errorSnapshot(
-              account.id,
-              metricKind,
-              _mapAuthError(AiProviderId.anthropicAdmin, costResp.statusCode),
-            );
-          }
-          final costJson = jsonDecode(costResp.body) as Map<String, dynamic>;
 
           Map<String, dynamic>? usageJson;
-          final usageUri =
-              Uri.parse('$base/organizations/usage_report/messages').replace(
-            queryParameters: <String, String>{
-              'starting_at': startIso,
-              'ending_at': endIso,
-              'bucket_width': '1d',
-            },
-          );
           try {
-            final usageResp =
-                await _client.get(usageUri, headers: headers).timeout(timeout);
-            if (usageResp.statusCode >= 200 && usageResp.statusCode < 300) {
-              usageJson = jsonDecode(usageResp.body) as Map<String, dynamic>;
-            }
+            usageJson = await _fetchAnthropicPaginated(
+              url: '$base/organizations/usage_report/messages',
+              headers: headers,
+              startIso: startIso,
+              endIso: endIso,
+              timeout: timeout,
+            );
           } catch (_) {}
 
           return parseAnthropicAdminUsage(
@@ -726,11 +775,15 @@ class AiTokenService {
           );
 
         case AiProviderId.gemini:
-          final uri = Uri.parse('$base/models').replace(
-            queryParameters: <String, String>{'key': apiKey},
-          );
-          final resp =
-              await _client.get(uri, headers: _baseHeaders()).timeout(timeout);
+          final resp = await _client
+              .get(
+                Uri.parse('$base/models'),
+                headers: <String, String>{
+                  ..._baseHeaders(),
+                  'x-goog-api-key': apiKey,
+                },
+              )
+              .timeout(timeout);
           if (resp.statusCode >= 200 && resp.statusCode < 300) {
             return parseRateLimitProviderUsage(
               account.id,

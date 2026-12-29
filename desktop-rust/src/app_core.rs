@@ -48,7 +48,7 @@ pub struct IslandSettings {
     pub hud_osd: bool,
     #[serde(default = "default_true")]
     pub show_downloads_pill: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub discord_jockie_lyrics: bool,
 }
 
@@ -65,7 +65,7 @@ impl Default for IslandSettings {
             lyrics_lang: default_lyrics_lang(),
             hud_osd: true,
             show_downloads_pill: true,
-            discord_jockie_lyrics: true,
+            discord_jockie_lyrics: false,
         }
     }
 }
@@ -130,8 +130,8 @@ impl IslandSettings {
             .get_meta("island_discord_jockie_lyrics")
             .ok()
             .flatten()
-            .map(|v| v != "0" && v != "false")
-            .unwrap_or(true);
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
         let auto_start = win_sys::is_autostart_enabled();
         Self {
             theme_mode,
@@ -574,7 +574,7 @@ impl AppCore {
     // ---- Notifications ----
     pub fn scan_windows_notification_apps(&self) -> Result<Vec<NotificationAppRule>, String> {
         let rules = self.notif_router.scan_and_sync_registry_apps()?;
-        self.events.emit(AppEvent::NotificationRulesUpdated(rules.clone()));
+        self.events.emit(AppEvent::NotificationRulesUpdated);
         Ok(rules)
     }
 
@@ -592,8 +592,8 @@ impl AppCore {
             self.request_exit();
         } else {
             self.notif_router.notify_wake();
-            let info = self.notif_router.access_info();
-            self.events.emit(AppEvent::NotificationAccessChanged(info));
+            let _info = self.notif_router.access_info();
+            self.events.emit(AppEvent::NotificationAccessChanged);
         }
         Ok(msg)
     }
@@ -820,10 +820,15 @@ impl AppCore {
     }
 
     pub fn remove_paired_device(&self, peer_id: &str) -> Result<(), String> {
+        self.sync.disconnect_peer_ws(peer_id);
         crypto::delete_peer_secret(&self.db.secrets_fallback_path(), peer_id);
         self.db.remove_paired_device(peer_id)?;
         self.events.emit(AppEvent::DataChanged);
         Ok(())
+    }
+
+    pub fn dismiss_alarm_by_id(&self, alarm_id: &str, from_remote: bool) {
+        self.alarm.dismiss_alarm_by_id(alarm_id, from_remote);
     }
 
     pub fn export_encrypted_backup(&self, passphrase: &str) -> Result<String, String> {

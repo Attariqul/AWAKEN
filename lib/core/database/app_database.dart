@@ -4,8 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart'
-    show databaseFactoryFfi, sqfliteFfiInit;
 import 'package:uuid/uuid.dart';
 
 /// Pengelola basis data SQLite lokal AWAKEN (Android & Desktop Windows/Linux/macOS).
@@ -27,8 +25,6 @@ class AppDatabase {
     'schedule_items',
   ];
 
-  static bool _ffiInitialized = false;
-
   final Database db;
   final String localDeviceId;
   final String localDeviceName;
@@ -40,17 +36,6 @@ class AppDatabase {
     required this.localDeviceName,
     required this.localPlatform,
   });
-
-  /// Inisialisasi sqflite FFI untuk platform desktop (Windows, Linux, macOS).
-  static void _ensureFfiInitialized() {
-    if (_ffiInitialized) return;
-    if (!kIsWeb &&
-        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
-      sqfliteFfiInit();
-      databaseFactory = databaseFactoryFfi;
-    }
-    _ffiInitialized = true;
-  }
 
   static String _detectPlatform() {
     if (kIsWeb) return 'linux';
@@ -78,7 +63,6 @@ class AppDatabase {
 
   /// Membuka basis data permanen `awaken.db` di direktori support aplikasi.
   static Future<AppDatabase> openDefault() async {
-    _ensureFfiInitialized();
     final dir = await getApplicationSupportDirectory();
     if (!await dir.exists()) {
       await dir.create(recursive: true);
@@ -101,7 +85,6 @@ class AppDatabase {
     String? deviceName,
     String? platform,
   }) async {
-    _ensureFfiInitialized();
     final db = await openDatabase(
       inMemoryDatabasePath,
       version: _schemaVersion,

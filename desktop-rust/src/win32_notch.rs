@@ -143,11 +143,6 @@ fn should_suppress_shortcuts() -> bool {
         return true;
     }
     unsafe {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-        };
         use windows::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
         };
@@ -164,40 +159,25 @@ fn should_suppress_shortcuts() -> bool {
         if !fg.0.is_null() && IsWindowVisible(fg).as_bool() && !IsIconic(fg).as_bool() {
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(fg, Some(&mut pid));
-            if pid != 0 {
-                if let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                    let mut path_buf = [0u16; 512];
-                    let mut len = path_buf.len() as u32;
-                    let ok = QueryFullProcessImageNameW(
-                        proc,
-                        PROCESS_NAME_WIN32,
-                        windows::core::PWSTR(path_buf.as_mut_ptr()),
-                        &mut len,
-                    )
-                    .is_ok();
-                    let _ = CloseHandle(proc);
-                    if ok {
-                        let full = String::from_utf16_lossy(&path_buf[..len as usize]).to_lowercase();
-                        let base = full.rsplit(['\\', '/']).next().unwrap_or("");
-                        const BLOCKED_OFFICE: [&str; 13] = [
-                            "winword.exe",
-                            "excel.exe",
-                            "powerpnt.exe",
-                            "outlook.exe",
-                            "onenote.exe",
-                            "msaccess.exe",
-                            "mspub.exe",
-                            "visio.exe",
-                            "olk.exe",
-                            "soffice.bin",
-                            "wps.exe",
-                            "et.exe",
-                            "wpp.exe",
-                        ];
-                        if BLOCKED_OFFICE.contains(&base) {
-                            return true;
-                        }
-                    }
+            if let Some(base) = crate::win_sys::process_basename_from_pid(pid) {
+                let lower = base.to_ascii_lowercase();
+                const BLOCKED_OFFICE: [&str; 13] = [
+                    "winword.exe",
+                    "excel.exe",
+                    "powerpnt.exe",
+                    "outlook.exe",
+                    "onenote.exe",
+                    "msaccess.exe",
+                    "mspub.exe",
+                    "visio.exe",
+                    "olk.exe",
+                    "soffice.bin",
+                    "wps.exe",
+                    "et.exe",
+                    "wpp.exe",
+                ];
+                if BLOCKED_OFFICE.contains(&lower.as_str()) {
+                    return true;
                 }
             }
         }
@@ -246,10 +226,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         CTRL_PLUS_HELD.store(false, Ordering::SeqCst);
                     } else if wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN {
                         let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-                        if ctrl_down
-                            && !should_suppress_shortcuts()
-                            && !CTRL_PLUS_HELD.swap(true, Ordering::SeqCst)
-                        {
+                        if ctrl_down && !CTRL_PLUS_HELD.swap(true, Ordering::SeqCst) {
                             let msg_hwnd = HOOK_MSG_HWND.load(Ordering::SeqCst);
                             if msg_hwnd != 0 {
                                 let _ = PostMessageW(
@@ -344,7 +321,7 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
             } else if msg.message == WM_VOL_HUD_EVENT {
                 if HUD_OSD_ENABLED.load(Ordering::Relaxed) {
                     let _ = crate::win_sys::suppress_legacy_osd_window();
-                    events.emit(AppEvent::VolumeKeyPressed(msg.wParam.0 as u32));
+                    events.emit(AppEvent::VolumeKeyPressed);
                 }
             } else {
                 let _ = TranslateMessage(&msg);

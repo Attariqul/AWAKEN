@@ -44,6 +44,23 @@ class AlarmRepository {
         (normalizedConfig['anchor_date'] == null ||
             (normalizedConfig['anchor_date'] as String).isEmpty)) {
       normalizedConfig['anchor_date'] = DateTimeUtils.todayLocalYmd();
+    } else if (repeatRule == AlarmRepeatRule.once) {
+      final rawDate = normalizedConfig['date'];
+      if (rawDate is! String || !DateTimeUtils.isValidDateYmd(rawDate)) {
+        final now = DateTime.now();
+        final parts = timeHhmm.split(':');
+        final candidateToday = DateTime(
+          now.year,
+          now.month,
+          now.day,
+          int.parse(parts[0]),
+          int.parse(parts[1]),
+        );
+        final target = candidateToday.isAfter(now)
+            ? candidateToday
+            : DateTime(now.year, now.month, now.day + 1);
+        normalizedConfig['date'] = DateTimeUtils.toLocalDateString(target);
+      }
     }
 
     final now = DateTimeUtils.nowUtcIso();

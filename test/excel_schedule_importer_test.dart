@@ -218,5 +218,27 @@ void main() {
       expect(itemsB.first.title, 'Basis Data');
       expect(itemsB.first.source, 'excel');
     });
+
+    test('v3.2.2 rejects OLE2 .xls, parses 00:01-00:14 serial floats, and multiline quoted CSV', () {
+      const importer = ExcelScheduleImporter();
+
+      // OLE2 magic must throw FormatException (not fall through to CSV parser)
+      final ole2Bytes = Uint8List.fromList(<int>[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+      expect(
+        () => importer.decodeWorkbook(ole2Bytes, fileName: 'jadwal.xls'),
+        throwsFormatException,
+      );
+
+      // 00:05 serial = 5 / 1440 = 0.0034722 (contains '.00', previously rejected!)
+      expect(ExcelScheduleImporter.parseSingleTime('0.003472222'), '00:05');
+
+      // Multiline quoted CSV cell
+      final csvBytes = Uint8List.fromList(
+        utf8.encode('Mata Kuliah,Hari,Mulai,Selesai\n"Kalkulus\nLanjut",Senin,08:00,09:40\n'),
+      );
+      final decoded = importer.decodeWorkbook(csvBytes, fileName: 'jadwal.csv');
+      expect(decoded.sheets['CSV']!.length, 2);
+      expect(decoded.sheets['CSV']![1][0], 'Kalkulus\nLanjut');
+    });
   });
 }

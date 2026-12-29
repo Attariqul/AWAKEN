@@ -488,5 +488,104 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(receivedEvents.length, 1);
     });
+
+    test('v3.2.2 clock skew -15s still syncs, >16KB pair rejected 413, concurrent PIN race locks at 3, disconnectPeer closes WS, sync_logs pruned', () async {
+      // 1. Open pairing window, then >16 KB body to /api/v1/pair returns HTTP 413
+      await server.openPairingWindow(
+        hostIps: const <String>['127.0.0.1'],
+      );
+      final oversizedResp = await http.post(
+        Uri.parse('http://127.0.0.1:$port/api/v1/pair'),
+        headers: const <String, String>{'Content-Type': 'application/json'},
+        body: 'x' * (17 * 1024),
+      );
+      expect(oversizedResp.statusCode, 413);
+
+      // 2. Concurrent parallel wrong-PIN attempts lock out at 3 (423) without race bypass
+      final raceStatuses = await Future.wait(
+        List<Future<int>>.generate(5, (i) async {
+          final resp = await http.post(
+            Uri.parse('http://127.0.0.1:$port/api/v1/pair'),
+            headers: const <String, String>{'Content-Type': 'application/json'},
+            body: jsonEncode(<String, dynamic>{
+              'device_id': 'race-$i',
+              'device_name': 'Race Phone $i',
+              'platform': 'android',
+              'client_public_key_b64': base64Encode(List<int>.filled(32, i + 1)),
+              'proof_b64': base64Encode(List<int>.filled(32, 0xFF)),
+            }),
+          );
+          return resp.statusCode;
+        }),
+      );
+      final lockedCount = raceStatuses.where((s) => s == 423).length;
+      final unauthCount = raceStatuses.where((s) => s == 401).length;
+      expect(lockedCount, 3);
+      expect(unauthCount, 2);
+
+      // 3. Pair on fresh window & verify -15s client clock skew still pushes/merges via 35s overlap
+      final session = await server.openPairingWindow(
+        hostIps: const <String>['127.0.0.1'],
+      );
+      final pairedHost = await client.pairWithHost(
+        host: '127.0.0.1',
+        port: port,
+        pin: session.pin,
+      );
+      await client.syncWithPeer(pairedHost);
+
+      // Skew client clock -15s behind serverNow and add a host wallet written within the window
+      final hostWalletRepo = FinanceRepository(hostDb);
+      final wSkew = await hostWalletRepo.createWallet(
+        name: 'Dompet Skew',
+        type: WalletType.cash,
+        initialBalance: 25000,
+      );
+      // Force client's last_sync_at slightly ahead (+15s) to simulate -15s skew on next pull
+      await clientSyncRepo.updateLastSyncAt(
+        pairedHost.deviceId,
+        serverNow.add(const Duration(seconds: 15)).toIso8601String(),
+      );
+      clientNow = serverNow.subtract(const Duration(seconds: 15));
+      await client.syncWithPeer(pairedHost);
+      final pulledWallets = await FinanceRepository(clientDb).getWallets();
+      expect(pulledWallets.any((w) => w.id == wSkew.id), isTrue);
+      clientNow = serverNow;
+
+      // 4. server.disconnectPeer(deviceId) drops active WS connection
+      final secret = await clientSecrets.readSecret(pairedHost.deviceId);
+      expect(secret, isNotNull);
+      final wsTs = serverNow.millisecondsSinceEpoch ~/ 1000;
+      const wsNonce = 'ws-disconnect-nonce';
+      final wsToken = await crypto.computeWsToken(
+        sharedSecret: secret!,
+        deviceId: clientDb.localDeviceId,
+        ts: wsTs,
+        nonce: wsNonce,
+      );
+      final wsUrl =
+          'ws://127.0.0.1:$port/api/v1/ws?device_id=${Uri.encodeQueryComponent(clientDb.localDeviceId)}&ts=$wsTs&nonce=$wsNonce&token=${Uri.encodeQueryComponent(wsToken)}';
+      final ws = await WebSocket.connect(wsUrl);
+      final closed = Completer<void>();
+      ws.listen((_) {}, onDone: () {
+        if (!closed.isCompleted) closed.complete();
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await server.disconnectPeer(clientDb.localDeviceId);
+      await closed.future.timeout(const Duration(seconds: 2));
+
+      // 5. sync_logs pruning keeps <= 300 rows
+      for (var i = 0; i < 305; i++) {
+        await hostSyncRepo.addSyncLog(
+          peerDeviceId: pairedHost.deviceId,
+          pushedCount: 1,
+          pulledCount: 0,
+          status: 'success',
+          detail: 'prune-$i',
+        );
+      }
+      final logs = await hostSyncRepo.getSyncLogs(limit: 500);
+      expect(logs.length, lessThanOrEqualTo(300));
+    });
   });
 }

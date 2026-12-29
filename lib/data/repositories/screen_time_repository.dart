@@ -83,50 +83,45 @@ class ScreenTimeRepository {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    await pruneOlderThan();
   }
 
-  /// Memperbarui snapshot harian dari Android `UsageStatsManager` tanpa menghilangkan data lebih besar lokal.
+  /// Memperbarui snapshot harian dari Android `UsageStatsManager` secara langsung (overwrite)
+  /// agar koreksi partisi tengah malam lokal / WIB tidak terkunci oleh nilai ganda sebelumnya.
   Future<void> upsertDailySnapshot(
     String dateYmd,
     int activeSeconds,
     Map<String, int> apps,
   ) async {
     if (activeSeconds <= 0 && apps.isEmpty) return;
-    final rows = await _appDb.db.query(
-      'screen_time_daily',
-      where: 'date_ymd = ?',
-      whereArgs: <Object?>[dateYmd],
-      limit: 1,
-    );
-
-    var nextSeconds = activeSeconds;
-    final mergedApps = <String, int>{};
-
-    if (rows.isNotEmpty) {
-      final existingSec = (rows.first['active_seconds'] as num?)?.toInt() ?? 0;
-      if (existingSec > nextSeconds) {
-        nextSeconds = existingSec;
-      }
-      mergedApps.addAll(_decodeApps(rows.first['app_breakdown_json'] as String?));
-    }
-
-    for (final entry in apps.entries) {
-      if (entry.value <= 0) continue;
-      final existing = mergedApps[entry.key] ?? 0;
-      if (entry.value >= existing) {
-        mergedApps[entry.key] = entry.value;
-      }
-    }
+    final cleanApps = <String, int>{
+      for (final entry in apps.entries)
+        if (entry.value > 0) entry.key: entry.value,
+    };
 
     await _appDb.db.insert(
       'screen_time_daily',
       <String, Object?>{
         'date_ymd': dateYmd,
-        'active_seconds': nextSeconds,
-        'app_breakdown_json': jsonEncode(mergedApps),
+        'active_seconds': activeSeconds,
+        'app_breakdown_json': jsonEncode(cleanApps),
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await pruneOlderThan();
+  }
+
+  /// Menghapus data screen time lokal yang lebih lama dari [retentionDays] hari.
+  Future<void> pruneOlderThan({int retentionDays = 90, DateTime? now}) async {
+    final today = (now ?? DateTime.now()).toLocal();
+    final cutoff =
+        DateTime(today.year, today.month, today.day - retentionDays);
+    final cutoffYmd = formatYmd(cutoff);
+    await _appDb.db.delete(
+      'screen_time_daily',
+      where: 'date_ymd < ?',
+      whereArgs: <Object?>[cutoffYmd],
     );
   }
 

@@ -5,7 +5,29 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ProbeCooldown {
+    last_probe_at: Option<Instant>,
+}
+
+impl ProbeCooldown {
+    pub(crate) const fn new() -> Self {
+        Self { last_probe_at: None }
+    }
+
+    pub(crate) fn is_ready(&self, min_wait: Duration) -> bool {
+        match self.last_probe_at {
+            None => true,
+            Some(prev) => prev.elapsed() >= min_wait,
+        }
+    }
+
+    pub(crate) fn mark(&mut self, now: Instant) {
+        self.last_probe_at = Some(now);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DiscordJockieEvent {
@@ -227,7 +249,6 @@ impl DiscordJockieSession {
             artist: self.artist.clone(),
             album: String::new(),
             app: "Discord · Jockie".into(),
-            position: pos,
             duration: self.duration,
             playing: self.playing,
             playback_rate: 1.0,
@@ -693,7 +714,7 @@ pub fn parse_jockie_text(author_hint: &str, body: &str) -> Option<DiscordJockieE
     None
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn parse_discord_ui_lines(lines: &[String]) -> Option<DiscordJockieEvent> {
     let limit = lines.len().min(80);
     for i in 0..limit {
@@ -817,10 +838,11 @@ pub fn probe_discord_song_once(rt: &tokio::runtime::Runtime) -> Result<String, S
 
 #[cfg(windows)]
 mod imp {
-    use super::DiscordJockieEvent;
+    use super::{DiscordJockieEvent, ProbeCooldown};
     use crate::events::{AppEvent, EventBus};
     use crate::lyrics;
     use crate::shazam;
+    use crate::win_sys::{process_basename_from_pid, ComGuard};
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::sync::{
@@ -829,7 +851,6 @@ mod imp {
     };
     use std::time::{Duration, Instant};
     use windows::core::{GUID, HRESULT, Interface, PROPVARIANT};
-    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
         eRender, ActivateAudioInterfaceAsync, AudioSessionStateActive,
@@ -843,13 +864,7 @@ mod imp {
         PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
         WAVEFORMATEX, WAVE_FORMAT_PCM,
     };
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-    };
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
     const POLL_INTERVAL: Duration = Duration::from_millis(400);
     const CAPTURE_MS: u64 = 4200;
@@ -861,21 +876,6 @@ mod imp {
     const IID_IAGILE_OBJECT: GUID = GUID::from_u128(0x94ea_2b94_e9cc_49e0_c0ff_ee64_ca8f_5b90);
     const IID_ACTIVATE_COMPLETION: GUID = GUID::from_u128(0x41d9_49ab_9862_444a_80f6_c261_334d_a5eb);
 
-    struct ComGuard(bool);
-    impl ComGuard {
-        unsafe fn init_mta() -> Self {
-            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-            Self(hr.is_ok())
-        }
-    }
-    impl Drop for ComGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
-
     #[derive(Clone, Copy, Debug)]
     pub struct ActiveDiscordAudio {
         pub pid: u32,
@@ -884,27 +884,7 @@ mod imp {
     }
 
     fn process_basename(pid: u32) -> Option<String> {
-        if pid == 0 {
-            return None;
-        }
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-            let mut buf = [0u16; 260];
-            let mut len = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                windows::core::PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            )
-            .is_ok();
-            let _ = CloseHandle(handle);
-            if !ok || len == 0 {
-                return None;
-            }
-            let full = String::from_utf16_lossy(&buf[..len as usize]);
-            full.rsplit(['\\', '/']).next().map(|s| s.to_ascii_lowercase())
-        }
+        process_basename_from_pid(pid).map(|s| s.to_ascii_lowercase())
     }
 
     fn is_discord_exe(name: &str) -> bool {
@@ -1101,20 +1081,6 @@ mod imp {
             .map_err(|e| format!("Cast IAudioClient failed: {e}"))
     }
 
-    unsafe fn activate_device_loopback_client(device_index: u32) -> Result<IAudioClient, String> {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                .map_err(|e| format!("IMMDeviceEnumerator: {e}"))?;
-        let col = enumerator
-            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-            .map_err(|e| format!("EnumAudioEndpoints: {e}"))?;
-        let dev = col
-            .Item(device_index)
-            .map_err(|e| format!("Device[{device_index}]: {e}"))?;
-        dev.Activate::<IAudioClient>(CLSCTX_ALL, None)
-            .map_err(|e| format!("Device Activate IAudioClient: {e}"))
-    }
-
     fn pcm_format(sample_rate: u32, channels: u16) -> WAVEFORMATEX {
         let block_align = channels * 2;
         WAVEFORMATEX {
@@ -1132,17 +1098,14 @@ mod imp {
     /// Returns `(samples, first_audible_instant, capture_mode_label)`.
     pub fn capture_discord_pcm_16k_mono(
         target_pid: u32,
-        device_index: u32,
+        _device_index: u32,
         duration_ms: u64,
     ) -> Result<(Vec<i16>, Instant, &'static str), String> {
         unsafe {
-            let (client, mode_label) = match activate_process_loopback_client(target_pid) {
-                Ok(c) => (c, "process-loopback"),
-                Err(_) => (
-                    activate_device_loopback_client(device_index)?,
-                    "device-loopback-fallback",
-                ),
-            };
+            let (client, mode_label) = (
+                activate_process_loopback_client(target_pid)?,
+                "process-loopback",
+            );
 
             let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
                 | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
@@ -1248,7 +1211,7 @@ mod imp {
     }
 
     pub fn probe_once(rt: &tokio::runtime::Runtime) -> Result<String, String> {
-        let _com = unsafe { ComGuard::init_mta() };
+        let _com = ComGuard::init_mta();
         let mut out = String::new();
         let Some(audio) = detect_active_discord_audio() else {
             return Ok("STATUS: NO_ACTIVE_DISCORD_AUDIO\n".into());
@@ -1309,12 +1272,12 @@ mod imp {
         events: EventBus,
         stop_flag: Arc<AtomicBool>,
     ) {
-        let _com = unsafe { ComGuard::init_mta() };
+        let _com = ComGuard::init_mta();
         let mut audible_streak = 0u32;
         let mut silence_streak = 0u32;
         let mut saw_gap_since_track = false;
         let mut active_dedup_key = String::new();
-        let mut last_probe_at = Instant::now() - Duration::from_secs(60);
+        let mut probe_cooldown = ProbeCooldown::new();
         let mut probe_failures = 0u32;
 
         while !stop_flag.load(Ordering::Relaxed) {
@@ -1351,7 +1314,6 @@ mod imp {
 
             silence_streak = 0;
             audible_streak = audible_streak.saturating_add(1);
-            let elapsed = last_probe_at.elapsed();
             let retry_backoff = if probe_failures >= 2 {
                 Duration::from_secs(12)
             } else {
@@ -1359,18 +1321,21 @@ mod imp {
             };
 
             let should_probe = manual
-                || (active_dedup_key.is_empty() && audible_streak >= 3 && elapsed >= retry_backoff)
+                || (active_dedup_key.is_empty()
+                    && audible_streak >= 3
+                    && probe_cooldown.is_ready(retry_backoff))
                 || (!active_dedup_key.is_empty()
                     && saw_gap_since_track
                     && audible_streak >= 3
-                    && elapsed >= Duration::from_secs(5))
-                || (!active_dedup_key.is_empty() && elapsed >= Duration::from_secs(22));
+                    && probe_cooldown.is_ready(Duration::from_secs(5)))
+                || (!active_dedup_key.is_empty()
+                    && probe_cooldown.is_ready(Duration::from_secs(22)));
 
             if !should_probe {
                 continue;
             }
 
-            last_probe_at = Instant::now();
+            probe_cooldown.mark(Instant::now());
             saw_gap_since_track = false;
 
             let Ok((samples, captured_at, _mode)) =

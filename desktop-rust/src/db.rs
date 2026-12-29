@@ -17,6 +17,31 @@ pub const SYNC_TABLES: [&str; 7] = [
     "schedule_items",
 ];
 
+fn normalize_ymd_date(raw: &str, field_name: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .map_err(|_| format!("{field_name} harus berformat YYYY-MM-DD."))
+}
+
+fn normalize_hhmm_time(raw: &str, field_name: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split(':');
+    let (Some(hs), Some(ms), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("{field_name} harus berformat HH:MM."));
+    };
+    let h: u32 = hs
+        .parse()
+        .map_err(|_| format!("{field_name} harus berformat HH:MM."))?;
+    let m: u32 = ms
+        .parse()
+        .map_err(|_| format!("{field_name} harus berformat HH:MM."))?;
+    if h >= 24 || m >= 60 {
+        return Err(format!("{field_name} harus berformat HH:MM (00:00–23:59)."));
+    }
+    Ok(format!("{h:02}:{m:02}"))
+}
+
 #[derive(Clone)]
 pub struct AppDatabase {
     conn: Arc<Mutex<Connection>>,
@@ -61,19 +86,22 @@ impl AppDatabase {
     }
 
     fn resolve_data_dir() -> Result<PathBuf, String> {
-        // Keep all project data on drive D: per workspace AGENTS.md rules.
+        // Keep all project data relative to executable directory (Drive D:).
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 return Ok(dir.join("data"));
             }
         }
-        Ok(PathBuf::from(r"D:\laporan antigravity\projects\AWAKEN\desktop-rust\data"))
+        Ok(std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("data"))
     }
 
     fn configure_and_migrate(conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             "
             PRAGMA foreign_keys = ON;
+            PRAGMA busy_timeout = 5000;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
 
@@ -353,7 +381,10 @@ impl AppDatabase {
     }
 
     pub fn save_quiet_hours(&self, config: &QuietHoursConfig) -> Result<(), String> {
-        let raw = serde_json::to_string(config).map_err(|e| e.to_string())?;
+        let mut norm = config.clone();
+        norm.start_hhmm = normalize_hhmm_time(&config.start_hhmm, "Jam mulai hening")?;
+        norm.end_hhmm = normalize_hhmm_time(&config.end_hhmm, "Jam selesai hening")?;
+        let raw = serde_json::to_string(&norm).map_err(|e| e.to_string())?;
         self.set_meta("quiet_hours_config", &raw)
     }
 
@@ -423,22 +454,6 @@ impl AppDatabase {
         Ok(wallet)
     }
 
-    pub fn update_wallet(&self, id: &str, name: &str, wallet_type: &str, initial_balance: i64, is_archived: bool) -> Result<(), String> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return Err("Nama dompet tidak boleh kosong.".into());
-        }
-        let now = Self::now_utc_iso();
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE wallets SET name = ?1, type = ?2, initial_balance = ?3, is_archived = ?4, updated_at = ?5, updated_by_device = ?6
-             WHERE id = ?7",
-            params![trimmed, wallet_type, initial_balance, if is_archived { 1 } else { 0 }, now, self.local_device_id, id],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
     pub fn soft_delete_wallet(&self, id: &str) -> Result<(), String> {
         let now = Self::now_utc_iso();
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -457,8 +472,11 @@ impl AppDatabase {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, wallet_id, transfer_to_wallet_id, tx_type, category, amount, tx_date, note, created_at, updated_at, deleted_at, updated_by_device
-                 FROM transactions WHERE deleted_at IS NULL ORDER BY tx_date DESC, created_at DESC",
+                "SELECT t.id, t.wallet_id, t.transfer_to_wallet_id, t.tx_type, t.category, t.amount, t.tx_date, t.note, t.created_at, t.updated_at, t.deleted_at, t.updated_by_device
+                 FROM transactions t
+                 JOIN wallets w ON w.id = t.wallet_id
+                 WHERE t.deleted_at IS NULL AND w.deleted_at IS NULL
+                 ORDER BY t.tx_date DESC, t.created_at DESC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -509,6 +527,7 @@ impl AppDatabase {
         } else {
             None
         };
+        let norm_date = normalize_ymd_date(tx_date, "Tanggal transaksi")?;
         let now = Self::now_utc_iso();
         let tx = Transaction {
             id: Uuid::new_v4().to_string(),
@@ -517,7 +536,7 @@ impl AppDatabase {
             tx_type: tx_type.to_string(),
             category: trimmed_cat.to_string(),
             amount,
-            tx_date: tx_date.to_string(),
+            tx_date: norm_date,
             note: note.trim().to_string(),
             created_at: now.clone(),
             updated_at: now,
@@ -673,6 +692,7 @@ impl AppDatabase {
         if trimmed.is_empty() {
             return Err("Nama habit wajib diisi.".into());
         }
+        let norm_start = normalize_ymd_date(start_date, "Tanggal mulai habit")?;
         let now = Self::now_utc_iso();
         let habit = Habit {
             id: Uuid::new_v4().to_string(),
@@ -680,7 +700,7 @@ impl AppDatabase {
             category: category.trim().to_string(),
             schedule_type: schedule_type.to_string(),
             schedule_config,
-            start_date: start_date.to_string(),
+            start_date: norm_start,
             freeze_quota: freeze_quota.max(0),
             is_archived: false,
             created_at: now.clone(),
@@ -748,12 +768,13 @@ impl AppDatabase {
     }
 
     pub fn upsert_habit_log(&self, habit_id: &str, log_date: &str, status: &str, note: &str) -> Result<(), String> {
+        let norm_date = normalize_ymd_date(log_date, "Tanggal log habit")?;
         let now = Self::now_utc_iso();
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let existing_id: Option<String> = conn
             .query_row(
                 "SELECT id FROM habit_logs WHERE habit_id = ?1 AND log_date = ?2 AND deleted_at IS NULL",
-                params![habit_id, log_date],
+                params![habit_id, &norm_date],
                 |r| r.get(0),
             )
             .optional()
@@ -769,7 +790,7 @@ impl AppDatabase {
             conn.execute(
                 "INSERT INTO habit_logs (id, habit_id, log_date, status, note, created_at, updated_at, deleted_at, updated_by_device)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, NULL, ?7)",
-                params![id, habit_id, log_date, status, note, now, self.local_device_id],
+                params![id, habit_id, &norm_date, status, note, now, self.local_device_id],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -826,11 +847,12 @@ impl AppDatabase {
         if trimmed.is_empty() {
             return Err("Judul alarm wajib diisi.".into());
         }
+        let norm_time = normalize_hhmm_time(time_hhmm, "Waktu alarm")?;
         let now = Self::now_utc_iso();
         let alarm = Alarm {
             id: Uuid::new_v4().to_string(),
             title: trimmed.to_string(),
-            time_hhmm: time_hhmm.trim().to_string(),
+            time_hhmm: norm_time,
             repeat_rule: repeat_rule.to_string(),
             repeat_config,
             enabled: true,
@@ -952,7 +974,22 @@ impl AppDatabase {
                 skipped += 1;
                 continue;
             }
-            let key = format!("{}_{}_{}", input.day_of_week, input.start_time.trim(), title.to_lowercase());
+            let Ok(norm_start) = normalize_hhmm_time(&input.start_time, "Waktu mulai") else {
+                skipped += 1;
+                continue;
+            };
+            let norm_end = if input.end_time.trim().is_empty() {
+                String::new()
+            } else {
+                match normalize_hhmm_time(&input.end_time, "Waktu selesai") {
+                    Ok(v) => v,
+                    Err(_) => {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            };
+            let key = format!("{}_{}_{}", input.day_of_week, norm_start, title.to_lowercase());
             if skip_duplicates && existing_keys.contains(&key) {
                 skipped += 1;
                 continue;
@@ -966,8 +1003,8 @@ impl AppDatabase {
                     id,
                     title,
                     input.day_of_week,
-                    input.start_time.trim(),
-                    input.end_time.trim(),
+                    norm_start,
+                    norm_end,
                     if input.category.trim().is_empty() { "Umum" } else { input.category.trim() },
                     input.location.trim(),
                     input.note.trim(),
@@ -1071,6 +1108,14 @@ impl AppDatabase {
             params![id, peer_device_id, now, pushed, pulled, status, detail],
         )
         .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM sync_logs
+             WHERE id NOT IN (
+               SELECT id FROM sync_logs ORDER BY synced_at DESC LIMIT 300
+             )",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -1155,19 +1200,38 @@ impl AppDatabase {
                         sanitized.insert(k.clone(), v.clone());
                     }
                 }
-                let Some(id) = sanitized.get("id").and_then(|v| v.as_str()).map(str::to_string) else {
+                let Some(id) = sanitized
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
                     skipped += 1;
                     continue;
                 };
-                let Some(inc_updated_at) = sanitized.get("updated_at").and_then(|v| v.as_str()).map(str::to_string) else {
+                let Some(inc_updated_at) = sanitized
+                    .get("updated_at")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
                     skipped += 1;
                     continue;
                 };
-                let inc_device = sanitized
+                let Some(inc_device) = sanitized
                     .get("updated_by_device")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    skipped += 1;
+                    continue;
+                };
+
+                // Normalize empty-string deleted_at to SQL NULL (active)
+                if sanitized.get("deleted_at").and_then(|v| v.as_str()) == Some("") {
+                    sanitized.insert("deleted_at".to_string(), Value::Null);
+                }
 
                 let existing: Option<(String, String)> = tx
                     .query_row(
@@ -1178,12 +1242,79 @@ impl AppDatabase {
                     .optional()
                     .map_err(|e| e.to_string())?;
 
-                if let Some((ex_ts, ex_dev)) = existing {
-                    let cmp = inc_updated_at.cmp(&ex_ts).then_with(|| inc_device.cmp(&ex_dev));
+                if let Some((ex_ts, ex_dev)) = existing.as_ref() {
+                    let cmp = inc_updated_at.cmp(ex_ts).then_with(|| inc_device.cmp(ex_dev));
                     if cmp != std::cmp::Ordering::Greater {
                         skipped += 1;
                         continue;
                     }
+                }
+
+                // Resolve uq_habit_log_active conflict for BOTH INSERT and UPDATE (resurrection) paths.
+                if table == "habit_logs"
+                    && sanitized.get("deleted_at").map(|v| v.is_null()).unwrap_or(true)
+                {
+                    let (Some(hid), Some(ld)) = (
+                        sanitized
+                            .get("habit_id")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty()),
+                        sanitized
+                            .get("log_date")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty()),
+                    ) else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let conflict: Option<(String, String, String)> = tx
+                        .query_row(
+                            "SELECT id, updated_at, updated_by_device FROM habit_logs
+                             WHERE habit_id = ?1 AND log_date = ?2 AND deleted_at IS NULL AND id != ?3
+                             LIMIT 1",
+                            params![hid, ld, &id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    if let Some((cid, cts, cdev)) = conflict {
+                        if inc_updated_at.cmp(&cts).then_with(|| inc_device.cmp(&cdev))
+                            == std::cmp::Ordering::Greater
+                        {
+                            // Soft-delete losing local row with tombstone so peer converges cleanly.
+                            tx.execute(
+                                "UPDATE habit_logs SET deleted_at = ?1, updated_at = ?1, updated_by_device = ?2 WHERE id = ?3",
+                                params![&inc_updated_at, &inc_device, &cid],
+                            )
+                            .map_err(|e| e.to_string())?;
+                        } else {
+                            // Persist losing incoming row as tombstone to stop resurrection loops.
+                            sanitized.insert("deleted_at".to_string(), Value::String(cts.clone()));
+                            sanitized.insert("updated_at".to_string(), Value::String(cts));
+                            sanitized.insert("updated_by_device".to_string(), Value::String(cdev));
+                            if existing.is_some() {
+                                let cols: Vec<String> = sanitized.keys().filter(|k| k.as_str() != "id").cloned().collect();
+                                if !cols.is_empty() {
+                                    let sets: Vec<String> = cols.iter().enumerate().map(|(i, c)| format!("{c} = ?{}", i + 1)).collect();
+                                    let mut values: Vec<SqlValue> = cols.iter().map(|c| json_to_sql(&sanitized[c])).collect();
+                                    values.push(SqlValue::Text(id.clone()));
+                                    let sql = format!("UPDATE {table} SET {} WHERE id = ?{}", sets.join(", "), values.len());
+                                    tx.execute(&sql, rusqlite::params_from_iter(values)).map_err(|e| e.to_string())?;
+                                }
+                            } else {
+                                let cols: Vec<String> = sanitized.keys().cloned().collect();
+                                let placeholders: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
+                                let values: Vec<SqlValue> = cols.iter().map(|c| json_to_sql(&sanitized[c])).collect();
+                                let sql = format!("INSERT INTO {table} ({}) VALUES ({})", cols.join(", "), placeholders.join(", "));
+                                tx.execute(&sql, rusqlite::params_from_iter(values)).map_err(|e| e.to_string())?;
+                            }
+                            skipped += 1;
+                            continue;
+                        }
+                    }
+                }
+
+                if existing.is_some() {
                     let cols: Vec<String> = sanitized.keys().filter(|k| k.as_str() != "id").cloned().collect();
                     if cols.is_empty() {
                         skipped += 1;
@@ -1196,30 +1327,6 @@ impl AppDatabase {
                     tx.execute(&sql, rusqlite::params_from_iter(values)).map_err(|e| e.to_string())?;
                     updated += 1;
                 } else {
-                    if table == "habit_logs" && sanitized.get("deleted_at").map(|v| v.is_null()).unwrap_or(true) {
-                        if let (Some(hid), Some(ld)) = (
-                            sanitized.get("habit_id").and_then(|v| v.as_str()),
-                            sanitized.get("log_date").and_then(|v| v.as_str()),
-                        ) {
-                            let conflict: Option<(String, String, String)> = tx
-                                .query_row(
-                                    "SELECT id, updated_at, updated_by_device FROM habit_logs WHERE habit_id = ?1 AND log_date = ?2 AND deleted_at IS NULL",
-                                    params![hid, ld],
-                                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                                )
-                                .optional()
-                                .map_err(|e| e.to_string())?;
-                            if let Some((cid, cts, cdev)) = conflict {
-                                if inc_updated_at.cmp(&cts).then_with(|| inc_device.cmp(&cdev)) == std::cmp::Ordering::Greater {
-                                    tx.execute("DELETE FROM habit_logs WHERE id = ?1", [cid]).map_err(|e| e.to_string())?;
-                                } else {
-                                    skipped += 1;
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-
                     let cols: Vec<String> = sanitized.keys().cloned().collect();
                     let placeholders: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
                     let values: Vec<SqlValue> = cols.iter().map(|c| json_to_sql(&sanitized[c])).collect();
@@ -1461,16 +1568,28 @@ impl AppDatabase {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, provider, label, base_url, org_or_project_id, monthly_budget_usd,
-                        token_quota_limit, alert_threshold_pct, refresh_interval_sec, enabled,
-                        api_key_masked, last_alerted_date, created_at, updated_at
-                 FROM ai_provider_accounts
-                 ORDER BY enabled DESC, label COLLATE NOCASE ASC",
+                "WITH latest AS (
+                   SELECT id, account_id, fetched_at, status, metric_kind, balance_usd, spent_usd,
+                          limit_usd, tokens_used, tokens_remaining, tokens_limit,
+                          requests_remaining, requests_limit, remaining_pct, reset_at, error_message,
+                          ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY fetched_at DESC, rowid DESC) AS rn
+                   FROM ai_usage_snapshots
+                 )
+                 SELECT a.id, a.provider, a.label, a.base_url, a.org_or_project_id, a.monthly_budget_usd,
+                        a.token_quota_limit, a.alert_threshold_pct, a.refresh_interval_sec, a.enabled,
+                        a.api_key_masked, a.last_alerted_date, a.created_at, a.updated_at,
+                        s.id, s.account_id, s.fetched_at, s.status, s.metric_kind, s.balance_usd, s.spent_usd,
+                        s.limit_usd, s.tokens_used, s.tokens_remaining, s.tokens_limit,
+                        s.requests_remaining, s.requests_limit, s.remaining_pct, s.reset_at, s.error_message
+                 FROM ai_provider_accounts a
+                 LEFT JOIN latest s ON s.account_id = a.id AND s.rn = 1
+                 ORDER BY a.enabled DESC, a.label COLLATE NOCASE ASC",
             )
             .map_err(|e| e.to_string())?;
-        let accounts: Vec<AiProviderAccount> = stmt
+
+        let rows = stmt
             .query_map([], |r| {
-                Ok(AiProviderAccount {
+                let account = AiProviderAccount {
                     id: r.get(0)?,
                     provider: r.get(1)?,
                     label: r.get(2)?,
@@ -1485,52 +1604,32 @@ impl AppDatabase {
                     last_alerted_date: r.get(11)?,
                     created_at: r.get(12)?,
                     updated_at: r.get(13)?,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-
-        let mut latest_stmt = conn
-            .prepare(
-                "SELECT id, account_id, fetched_at, status, metric_kind, balance_usd, spent_usd,
-                        limit_usd, tokens_used, tokens_remaining, tokens_limit,
-                        requests_remaining, requests_limit, remaining_pct, reset_at, error_message
-                 FROM ai_usage_snapshots
-                 WHERE account_id = ?1
-                 ORDER BY fetched_at DESC
-                 LIMIT 1",
-            )
-            .map_err(|e| e.to_string())?;
-
-        let mut out = Vec::with_capacity(accounts.len());
-        for account in accounts {
-            let latest = latest_stmt
-                .query_row(params![account.id], |r| {
+                };
+                let snap_id: Option<String> = r.get(14)?;
+                let latest = snap_id.map(|sid| -> rusqlite::Result<AiUsageSnapshot> {
                     Ok(AiUsageSnapshot {
-                        id: r.get(0)?,
-                        account_id: r.get(1)?,
-                        fetched_at: r.get(2)?,
-                        status: r.get(3)?,
-                        metric_kind: r.get(4)?,
-                        balance_usd: r.get(5)?,
-                        spent_usd: r.get(6)?,
-                        limit_usd: r.get(7)?,
-                        tokens_used: r.get(8)?,
-                        tokens_remaining: r.get(9)?,
-                        tokens_limit: r.get(10)?,
-                        requests_remaining: r.get(11)?,
-                        requests_limit: r.get(12)?,
-                        remaining_pct: r.get(13)?,
-                        reset_at: r.get(14)?,
-                        error_message: r.get(15)?,
+                        id: sid,
+                        account_id: r.get(15)?,
+                        fetched_at: r.get(16)?,
+                        status: r.get(17)?,
+                        metric_kind: r.get(18)?,
+                        balance_usd: r.get(19)?,
+                        spent_usd: r.get(20)?,
+                        limit_usd: r.get(21)?,
+                        tokens_used: r.get(22)?,
+                        tokens_remaining: r.get(23)?,
+                        tokens_limit: r.get(24)?,
+                        requests_remaining: r.get(25)?,
+                        requests_limit: r.get(26)?,
+                        remaining_pct: r.get(27)?,
+                        reset_at: r.get(28)?,
+                        error_message: r.get(29)?,
                     })
-                })
-                .optional()
-                .map_err(|e| e.to_string())?;
-            out.push(AiAccountWithLatest { account, latest });
-        }
-        Ok(out)
+                }).transpose()?;
+                Ok(AiAccountWithLatest { account, latest })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
     pub fn upsert_ai_account(&self, input: &AiProviderAccountInput) -> Result<AiProviderAccount, String> {
@@ -1583,6 +1682,11 @@ impl AppDatabase {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        if let Some(ref url) = base_url {
+            if !crate::ai_tokens::is_https_url(url) {
+                return Err("Base URL kustom wajib menggunakan https://.".into());
+            }
+        }
         let org_or_project_id = input
             .org_or_project_id
             .as_deref()
@@ -1811,6 +1915,15 @@ impl AppDatabase {
             params![date_ymd, next_secs, apps_json, Self::now_utc_iso()],
         )
         .map_err(|e| e.to_string())?;
+        let cutoff = (chrono::NaiveDate::parse_from_str(date_ymd, "%Y-%m-%d")
+            .unwrap_or_else(|_| chrono::Local::now().date_naive())
+            - chrono::Duration::days(90))
+        .format("%Y-%m-%d")
+        .to_string();
+        let _ = conn.execute(
+            "DELETE FROM screen_time_daily WHERE date_ymd < ?1",
+            params![cutoff],
+        );
         Ok(())
     }
 

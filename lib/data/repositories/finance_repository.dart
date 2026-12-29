@@ -89,25 +89,33 @@ class FinanceRepository {
     );
   }
 
-  /// Mengambil daftar transaksi aktif (tidak dihapus).
+  /// Mengambil daftar transaksi aktif (mengecualikan dompet yang sudah di-soft-delete).
   Future<List<TransactionModel>> getTransactions({String? walletId}) async {
-    final String where;
-    final List<Object?> whereArgs;
+    final String sql;
+    final List<Object?> args;
     if (walletId != null && walletId.isNotEmpty) {
-      where =
-          'deleted_at IS NULL AND (wallet_id = ? OR transfer_to_wallet_id = ?)';
-      whereArgs = <Object?>[walletId, walletId];
+      sql = '''
+        SELECT t.*
+        FROM transactions t
+        JOIN wallets w ON w.id = t.wallet_id
+        WHERE t.deleted_at IS NULL
+          AND w.deleted_at IS NULL
+          AND (t.wallet_id = ? OR t.transfer_to_wallet_id = ?)
+        ORDER BY t.tx_date DESC, t.created_at DESC
+      ''';
+      args = <Object?>[walletId, walletId];
     } else {
-      where = 'deleted_at IS NULL';
-      whereArgs = const <Object?>[];
+      sql = '''
+        SELECT t.*
+        FROM transactions t
+        JOIN wallets w ON w.id = t.wallet_id
+        WHERE t.deleted_at IS NULL AND w.deleted_at IS NULL
+        ORDER BY t.tx_date DESC, t.created_at DESC
+      ''';
+      args = const <Object?>[];
     }
 
-    final rows = await _database.db.query(
-      'transactions',
-      where: where,
-      whereArgs: whereArgs,
-      orderBy: 'tx_date DESC, created_at DESC',
-    );
+    final rows = await _database.db.rawQuery(sql, args);
     return rows.map(TransactionModel.fromMap).toList();
   }
 
@@ -259,15 +267,20 @@ class FinanceRepository {
     required List<WalletModel> wallets,
     required List<TransactionModel> transactions,
   }) {
+    final deletedWalletIds = <String>{
+      for (final w in wallets)
+        if (w.isDeleted) w.id,
+    };
     final walletNameById = <String, String>{
-      for (final w in wallets) w.id: w.name,
+      for (final w in wallets)
+        if (!w.isDeleted) w.id: w.name,
     };
 
     final buffer = StringBuffer()
       ..writeln('id,tanggal,tipe,dompet,dompet_tujuan,kategori,nominal,catatan');
 
     for (final tx in transactions) {
-      if (tx.isDeleted) continue;
+      if (tx.isDeleted || deletedWalletIds.contains(tx.walletId)) continue;
       final sourceName = walletNameById[tx.walletId] ?? tx.walletId;
       final targetName = tx.transferToWalletId == null
           ? ''
@@ -277,16 +290,37 @@ class FinanceRepository {
         tx.id,
         tx.txDate,
         tx.txType.dbValue,
-        sourceName,
-        targetName,
-        tx.category,
+        _neutralizeCsvFormula(sourceName),
+        _neutralizeCsvFormula(targetName),
+        _neutralizeCsvFormula(tx.category),
         tx.amount.toString(),
-        tx.note,
+        _neutralizeCsvFormula(tx.note),
       ];
       buffer.writeln(fields.map(_escapeCsvField).join(','));
     }
 
     return buffer.toString();
+  }
+
+  String _neutralizeCsvFormula(String value) {
+    if (value.isEmpty) return value;
+    final first = value[0];
+    if (first == '=' ||
+        first == '+' ||
+        first == '-' ||
+        first == '@' ||
+        first == '\t' ||
+        first == '\r') {
+      return "'$value";
+    }
+    final trimmed = value.trimLeft();
+    if (trimmed.isNotEmpty) {
+      final tf = trimmed[0];
+      if (tf == '=' || tf == '+' || tf == '-' || tf == '@') {
+        return "'$value";
+      }
+    }
+    return value;
   }
 
   String _escapeCsvField(String value) {

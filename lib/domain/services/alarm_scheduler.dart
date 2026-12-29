@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -30,7 +29,6 @@ class QuietHoursConfig {
 
   bool isQuietTime(DateTime dt) {
     if (!enabled) return false;
-    if (!weekdays.contains(dt.weekday)) return false;
     if (!DateTimeUtils.isValidTimeHhmm(startHhmm) ||
         !DateTimeUtils.isValidTimeHhmm(endHhmm)) {
       return false;
@@ -41,10 +39,16 @@ class QuietHoursConfig {
     final curMin = dt.hour * 60 + dt.minute;
 
     if (startMin <= endMin) {
-      return curMin >= startMin && curMin < endMin;
+      return weekdays.contains(dt.weekday) &&
+          curMin >= startMin &&
+          curMin < endMin;
     }
-    // Rentang melewati tengah malam (mis. 22:00 - 06:00)
-    return curMin >= startMin || curMin < endMin;
+    // Rentang melewati tengah malam (mis. 22:00 - 06:00):
+    // dini hari (< endMin) merupakan lanjutan malam sebelumnya.
+    final prevWeekday =
+        dt.weekday == DateTime.monday ? DateTime.sunday : dt.weekday - 1;
+    return (weekdays.contains(dt.weekday) && curMin >= startMin) ||
+        (weekdays.contains(prevWeekday) && curMin < endMin);
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -223,6 +227,9 @@ class AlarmScheduler {
   /// Callback ketika pengguna mematikan alarm secara lokal (untuk broadcast LAN `alarm_dismissed`).
   void Function(String alarmId, String dismissedAtUtc)? onLocalDismiss;
 
+  /// Callback untuk menonaktifkan alarm sekali pakai (`once`) setelah berbunyi atau dimatikan.
+  Future<void> Function(String alarmId)? onDisableOnceAlarm;
+
   Stream<AlarmRingEvent> get ringEvents => _ringController.stream;
 
   /// Menghitung waktu pemicu alarm berikutnya secara deterministik relatif terhadap [now].
@@ -272,6 +279,11 @@ class AlarmScheduler {
         final specificDate = alarm.repeatConfig['date'];
         if (specificDate is String && DateTimeUtils.isValidDateYmd(specificDate)) {
           return DateTimeUtils.toLocalDateString(candidate) == specificDate;
+        }
+        // Legacy 'once' alarm tanpa tanggal eksplisit: jangan berbunyi lagi bila sudah dimatikan setelah dibuat.
+        if (alarm.lastDismissedAt != null &&
+            alarm.lastDismissedAt!.compareTo(alarm.createdAt) >= 0) {
+          return false;
         }
         return true;
 
@@ -331,12 +343,6 @@ class AlarmScheduler {
         }
       } catch (_) {
         _notifications = null;
-      }
-
-      try {
-        await AndroidAlarmManager.initialize();
-      } catch (_) {
-        // Guard untuk lingkungan uji headless.
       }
     }
   }
@@ -472,6 +478,7 @@ class AlarmScheduler {
   }) async {
     if (_disposed) return;
 
+    final prevAlarms = _lastAlarms;
     _lastAlarms = List<AlarmModel>.unmodifiable(alarms);
     _lastQuietHours = quietHours;
     lastScheduleWarning = null;
@@ -484,10 +491,22 @@ class AlarmScheduler {
     final now = DateTime.now();
 
     if (!kIsWeb && Platform.isAndroid && _notifications != null) {
-      try {
-        await _notifications!.cancelAll();
-      } catch (_) {
-        // Abaikan pada lingkungan tanpa channel plugin.
+      // Batalkan per ID agar notifikasi snooze yang sedang aktif tidak ikut terhapus!
+      final activeEnabledIds = alarms
+          .where((a) => a.enabled && !a.isDeleted)
+          .map((a) => a.id)
+          .toSet();
+      final knownIds = <String>{
+        ...prevAlarms.map((a) => a.id),
+        ...alarms.map((a) => a.id),
+      };
+      for (final id in knownIds) {
+        try {
+          await _notifications!.cancel(_notificationIdFor(id));
+          if (!activeEnabledIds.contains(id)) {
+            await _notifications!.cancel(_snoozeNotificationIdFor(id));
+          }
+        } catch (_) {}
       }
     }
 
@@ -592,7 +611,11 @@ class AlarmScheduler {
     _ringController.add(
       AlarmRingEvent(alarm: alarm, triggeredAt: DateTime.now()),
     );
-    if (alarm.repeatRule != AlarmRepeatRule.once) {
+    if (alarm.repeatRule == AlarmRepeatRule.once) {
+      if (onDisableOnceAlarm != null) {
+        unawaited(onDisableOnceAlarm!(alarm.id));
+      }
+    } else {
       unawaited(
         _scheduleSingleAlarm(
           alarm,
@@ -627,18 +650,14 @@ class AlarmScheduler {
       }
     }
 
-    final repeating = _lastAlarms
-        .where(
-          (a) =>
-              a.id == alarmId &&
-              a.enabled &&
-              !a.isDeleted &&
-              a.repeatRule != AlarmRepeatRule.once,
-        )
-        .firstOrNull;
-    if (repeating != null) {
+    final matched = _lastAlarms.where((a) => a.id == alarmId).firstOrNull;
+    if (matched != null && matched.repeatRule == AlarmRepeatRule.once) {
+      if (onDisableOnceAlarm != null) {
+        await onDisableOnceAlarm!(alarmId);
+      }
+    } else if (matched != null && matched.enabled && !matched.isDeleted) {
       await _scheduleSingleAlarm(
-        repeating,
+        matched,
         DateTime.now(),
         quietHours: _lastQuietHours,
       );

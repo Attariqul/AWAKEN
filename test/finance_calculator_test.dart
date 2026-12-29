@@ -303,6 +303,26 @@ void main() {
       );
       expect(csv, contains('id,tanggal,tipe,dompet,dompet_tujuan,kategori,nominal,catatan'));
       expect(csv, contains('Tunai,GoPay,Top Up,50000,"Top up, ""cepat"""'));
+
+      // P1 #14: CSV formula neutralization & soft-deleted wallet transaction exclusion
+      final dangerTx = await repo.createTransaction(
+        walletId: w1.id,
+        txType: TransactionType.expense,
+        category: '=CMD|calc',
+        amount: 2000,
+        txDate: '2026-04-09',
+        note: '+inject',
+      );
+      final dangerCsv = repo.exportTransactionsCsv(
+        wallets: <WalletModel>[w1, w2],
+        transactions: <TransactionModel>[dangerTx],
+      );
+      expect(dangerCsv, contains("'=CMD|calc"));
+      expect(dangerCsv, contains("'+inject"));
+
+      await repo.softDeleteWallet(w1.id);
+      final remaining = await repo.getTransactions();
+      expect(remaining.any((t) => t.walletId == w1.id), isFalse);
     });
   });
 

@@ -14,17 +14,15 @@ mod host {
     use crate::models::{AiProviderAccountInput, DiscoveredPeer, ScheduleItemInput};
     use crate::win32_notch;
     use crate::win_sys;
+    use std::cell::RefCell;
     use std::ffi::c_void;
-    use std::path::PathBuf;
     use std::ptr;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
-        EndPaint, GetDC, HBITMAP, HDC, PAINTSTRUCT, ReleaseDC, SelectObject, SRCCOPY,
-        ValidateRect, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
+        BeginPaint, BitBlt, EndPaint, GetDC, PAINTSTRUCT, ReleaseDC, SRCCOPY, ValidateRect,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -51,74 +49,16 @@ mod host {
     const WM_APP_SET_TAB: u32 = 0x8000 + 30;
     const WM_APP_ASYNC_MSG: u32 = 0x8000 + 31;
 
-    struct DibBuf {
-        hdc: HDC,
-        hbmp: HBITMAP,
-        prev: *mut c_void,
-        bits: *mut u8,
-        w: u32,
-        h: u32,
-    }
-
-    impl DibBuf {
-        unsafe fn new(w: u32, h: u32) -> Option<Self> {
-            let screen = GetDC(ptr::null_mut());
-            let hdc = CreateCompatibleDC(screen);
-            ReleaseDC(ptr::null_mut(), screen);
-            if hdc.is_null() {
-                return None;
-            }
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w as i32,
-                    biHeight: -(h as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    biSizeImage: 0,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                },
-                bmiColors: [std::mem::zeroed(); 1],
-            };
-            let mut bits: *mut c_void = ptr::null_mut();
-            let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-            if hbmp.is_null() || bits.is_null() {
-                DeleteDC(hdc);
-                return None;
-            }
-            let prev = SelectObject(hdc, hbmp);
-            Some(Self {
-                hdc,
-                hbmp,
-                prev,
-                bits: bits as *mut u8,
-                w,
-                h,
-            })
-        }
-
-        fn slice_mut(&mut self) -> &mut [u8] {
-            unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h * 4) as usize) }
-        }
-    }
-
-    impl Drop for DibBuf {
-        fn drop(&mut self) {
-            unsafe {
-                SelectObject(self.hdc, self.prev);
-                DeleteObject(self.hbmp);
-                DeleteDC(self.hdc);
-            }
-        }
-    }
-
     enum AsyncUiMsg {
         Toast(String),
         Discovered(Vec<DiscoveredPeer>),
+    }
+
+    enum DeferredConsoleOp {
+        None,
+        DestroyWindow,
+        PickScheduleFile,
+        PickBackupImportFile,
     }
 
     struct ConsoleState {
@@ -129,7 +69,7 @@ mod host {
         hwnd: HWND,
         vm: ConsoleVm,
         renderer: ConsoleRenderer,
-        dib: Option<DibBuf>,
+        dib: Option<win_sys::DibSurface>,
         hits: Vec<ConsoleHit>,
         dpi: f32,
         logical_w: f32,
@@ -209,7 +149,7 @@ mod host {
                 .map(|d| d.w != fb_w || d.h != fb_h)
                 .unwrap_or(true);
             if need {
-                self.dib = unsafe { DibBuf::new(fb_w, fb_h) };
+                self.dib = unsafe { win_sys::DibSurface::new(fb_w, fb_h) };
             }
             let Some(dib) = self.dib.as_mut() else {
                 return;
@@ -447,7 +387,19 @@ mod host {
             self.refresh_all();
         }
 
-        fn handle_action(&mut self, action: ConsoleAction) {
+        fn focus_search(&mut self) {
+            self.vm.tab = ConsoleTab::Notifications;
+            self.vm.scroll_target_y = 0.0;
+            self.vm.scroll_spring.snap(0.0);
+            self.vm.scroll_y = 0.0;
+            self.vm.screen_time_hover_idx = None;
+            self.vm.form = FormKind::None;
+            self.vm.focused_field = Some(FieldId::Search);
+            self.refresh_all();
+            self.invalidate();
+        }
+
+        fn handle_action(&mut self, action: ConsoleAction) -> DeferredConsoleOp {
             let hwnd_raw = self.hwnd as isize;
             match action {
                 ConsoleAction::Nav(tab) => {
@@ -458,6 +410,9 @@ mod host {
                     self.vm.screen_time_hover_idx = None;
                     self.vm.form = FormKind::None;
                     self.refresh_all();
+                }
+                ConsoleAction::FocusSearch => {
+                    self.focus_search();
                 }
                 ConsoleAction::Refresh => {
                     self.refresh_all();
@@ -477,10 +432,6 @@ mod host {
                     let _ = self.core.update_settings(|s| {
                         s.theme_mode = if s.theme_mode == "light" { "dark" } else { "light" }.into();
                     });
-                    self.vm.settings = self.core.settings();
-                }
-                ConsoleAction::ToggleNotchMode => {
-                    let _ = self.core.update_settings(|s| s.notch_mode = !s.notch_mode);
                     self.vm.settings = self.core.settings();
                 }
                 ConsoleAction::SetNotchMode(is_notch) => {
@@ -525,10 +476,7 @@ mod host {
                 }
                 ConsoleAction::QuitAll => {
                     self.core.request_exit();
-                    unsafe {
-                        DestroyWindow(self.hwnd);
-                    }
-                    return;
+                    return DeferredConsoleOp::DestroyWindow;
                 }
                 ConsoleAction::SetTimeline(tl) => {
                     self.vm.timeline = tl;
@@ -606,17 +554,7 @@ mod host {
                     }
                 }
                 ConsoleAction::ImportScheduleFile => {
-                    if let Some(path) = win_sys::pick_open_file(
-                        hwnd_raw,
-                        "Pilih File Jadwal Excel / CSV",
-                        &[("Excel/CSV", "*.xlsx;*.xls;*.csv"), ("Semua File", "*.*")],
-                    ) {
-                        match self.core.import_schedule_file(&path) {
-                            Ok((ins, skip)) => self.toast(format!("Impor: +{ins}, lewati {skip}")),
-                            Err(e) => self.toast(e),
-                        }
-                        self.refresh_all();
-                    }
+                    return DeferredConsoleOp::PickScheduleFile;
                 }
                 ConsoleAction::DeleteSchedule(id) => {
                     let _ = self.core.delete_schedule_item(&id);
@@ -786,17 +724,10 @@ mod host {
                     self.refresh_all();
                 }
                 ConsoleAction::OpenForm(kind) => {
+                    self.open_form(kind);
                     if kind == FormKind::BackupImport {
-                        self.open_form(kind);
-                        if let Some(p) = win_sys::pick_open_file(
-                            hwnd_raw,
-                            "Pilih File Backup JSON",
-                            &[("JSON", "*.json"), ("Semua File", "*.*")],
-                        ) {
-                            self.vm.fields[1] = p.to_string_lossy().into_owned();
-                        }
-                    } else {
-                        self.open_form(kind);
+                        self.invalidate();
+                        return DeferredConsoleOp::PickBackupImportFile;
                     }
                 }
                 ConsoleAction::CloseForm => {
@@ -853,6 +784,16 @@ mod host {
                 }
             }
             self.invalidate();
+            DeferredConsoleOp::None
+        }
+    }
+
+    unsafe fn state_cell(hwnd: HWND) -> Option<&'static RefCell<ConsoleState>> {
+        let ptr_val = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if ptr_val == 0 {
+            None
+        } else {
+            Some(&*(ptr_val as *const RefCell<ConsoleState>))
         }
     }
 
@@ -862,49 +803,81 @@ mod host {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let ptr_val = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-        if ptr_val == 0 {
+        let Some(cell) = state_cell(hwnd) else {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-        let st = &mut *(ptr_val as *mut ConsoleState);
+        };
 
         match msg {
             WM_APP_EVENT | WM_APP_ASYNC_MSG => {
-                while let Ok(ev) = st.rx.try_recv() {
-                    if matches!(ev, AppEvent::RequestExit) {
-                        DestroyWindow(hwnd);
+                let should_destroy = {
+                    let Ok(mut st) = cell.try_borrow_mut() else {
                         return 0;
+                    };
+                    let mut need_destroy = false;
+                    let mut need_full = false;
+                    let mut need_screen_time = false;
+                    while let Ok(ev) = st.rx.try_recv() {
+                        match ev {
+                            AppEvent::RequestExit => {
+                                need_destroy = true;
+                                break;
+                            }
+                            AppEvent::ScreenTimeUpdated => {
+                                need_screen_time = true;
+                            }
+                            _ => {
+                                need_full = true;
+                            }
+                        }
                     }
-                }
-                while let Ok(amsg) = st.async_rx.try_recv() {
-                    match amsg {
-                        AsyncUiMsg::Toast(m) => st.vm.toast = Some(m),
-                        AsyncUiMsg::Discovered(peers) => st.vm.discovered = peers,
+                    if !need_destroy {
+                        while let Ok(amsg) = st.async_rx.try_recv() {
+                            need_full = true;
+                            match amsg {
+                                AsyncUiMsg::Toast(m) => st.vm.toast = Some(m),
+                                AsyncUiMsg::Discovered(peers) => st.vm.discovered = peers,
+                            }
+                        }
+                        if need_full {
+                            st.refresh_all();
+                            st.invalidate();
+                        } else if need_screen_time {
+                            if let Ok(summary) = st.core.screen_time_summary() {
+                                st.vm.screen_time = Some(summary);
+                            }
+                            if st.vm.tab == ConsoleTab::Dashboard {
+                                st.invalidate();
+                            }
+                        }
                     }
+                    need_destroy
+                };
+                if should_destroy {
+                    DestroyWindow(hwnd);
                 }
-                st.refresh_all();
-                st.invalidate();
                 return 0;
             }
             WM_APP_SET_TAB => {
                 if wparam < 8 {
-                    let tabs = [
-                        ConsoleTab::Dashboard,
-                        ConsoleTab::Finance,
-                        ConsoleTab::Habits,
-                        ConsoleTab::Alarms,
-                        ConsoleTab::Notifications,
-                        ConsoleTab::AiTokens,
-                        ConsoleTab::Sync,
-                        ConsoleTab::Settings,
-                    ];
-                    st.vm.tab = tabs[wparam];
-                    st.vm.scroll_target_y = 0.0;
-                    st.vm.scroll_spring.snap(0.0);
-                    st.vm.scroll_y = 0.0;
-                    st.vm.screen_time_hover_idx = None;
-                    st.refresh_all();
-                    st.invalidate();
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        let tabs = [
+                            ConsoleTab::Dashboard,
+                            ConsoleTab::Finance,
+                            ConsoleTab::Habits,
+                            ConsoleTab::Alarms,
+                            ConsoleTab::Notifications,
+                            ConsoleTab::AiTokens,
+                            ConsoleTab::Sync,
+                            ConsoleTab::Settings,
+                        ];
+                        st.vm.tab = tabs[wparam];
+                        st.vm.scroll_target_y = 0.0;
+                        st.vm.scroll_spring.snap(0.0);
+                        st.vm.scroll_y = 0.0;
+                        st.vm.screen_time_hover_idx = None;
+                        st.refresh_all();
+                        st.invalidate();
+                    }
                 }
                 return 0;
             }
@@ -912,81 +885,139 @@ mod host {
                 return 1;
             }
             WM_SIZE => {
-                st.needs_redraw = true;
-                st.present_now();
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    st.needs_redraw = true;
+                    st.present_now();
+                }
                 return 0;
             }
             WM_DPICHANGED => {
                 let d = (wparam & 0xFFFF) as f32;
                 if d >= 72.0 {
-                    st.dpi = d / 96.0;
-                    st.invalidate();
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        st.dpi = d / 96.0;
+                        st.invalidate();
+                    }
                 }
                 return 0;
             }
             WM_MOUSEMOVE => {
-                if !st.tracking_mouse {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    TrackMouseEvent(&mut tme);
-                    st.tracking_mouse = true;
-                }
-                let lx = (lparam & 0xFFFF) as i16 as f32 / st.dpi;
-                let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / st.dpi;
-                st.vm.hover_pos = Some((lx, ly));
-                let hit_idx = st
-                    .hits
-                    .iter()
-                    .rposition(|h| lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h);
-                let new_st_hover = hit_idx.and_then(|idx| match st.hits[idx].action {
-                    ConsoleAction::SelectScreenTimeDay(day_idx) => Some(day_idx),
-                    _ => None,
-                });
-                let st_hover_changed = new_st_hover != st.vm.screen_time_hover_idx;
-                st.vm.screen_time_hover_idx = new_st_hover;
-                if hit_idx != st.last_hover_hit_idx || st_hover_changed {
-                    st.last_hover_hit_idx = hit_idx;
-                    st.invalidate();
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    if !st.tracking_mouse {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        TrackMouseEvent(&mut tme);
+                        st.tracking_mouse = true;
+                    }
+                    let lx = (lparam & 0xFFFF) as i16 as f32 / st.dpi;
+                    let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / st.dpi;
+                    st.vm.hover_pos = Some((lx, ly));
+                    let hit_idx = st.hits.iter().rposition(|h| {
+                        lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h
+                    });
+                    let new_st_hover = hit_idx.and_then(|idx| match st.hits[idx].action {
+                        ConsoleAction::SelectScreenTimeDay(day_idx) => Some(day_idx),
+                        _ => None,
+                    });
+                    let st_hover_changed = new_st_hover != st.vm.screen_time_hover_idx;
+                    st.vm.screen_time_hover_idx = new_st_hover;
+                    if hit_idx != st.last_hover_hit_idx || st_hover_changed {
+                        st.last_hover_hit_idx = hit_idx;
+                        st.invalidate();
+                    }
                 }
                 return 0;
             }
             WM_MOUSELEAVE => {
-                st.tracking_mouse = false;
-                st.vm.hover_pos = None;
-                st.vm.screen_time_hover_idx = None;
-                st.last_hover_hit_idx = None;
-                st.invalidate();
-                return 0;
-            }
-            WM_LBUTTONDOWN => {
-                let lx = (lparam & 0xFFFF) as i16 as f32 / st.dpi;
-                let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / st.dpi;
-                if let Some(act) = hit_test(&st.hits, lx, ly) {
-                    st.handle_action(act);
-                } else {
-                    st.vm.focused_field = None;
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    st.tracking_mouse = false;
+                    st.vm.hover_pos = None;
+                    st.vm.screen_time_hover_idx = None;
+                    st.last_hover_hit_idx = None;
                     st.invalidate();
                 }
                 return 0;
             }
+            WM_LBUTTONDOWN => {
+                let deferred = {
+                    let Ok(mut st) = cell.try_borrow_mut() else {
+                        return 0;
+                    };
+                    let lx = (lparam & 0xFFFF) as i16 as f32 / st.dpi;
+                    let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / st.dpi;
+                    if let Some(act) = hit_test(&st.hits, lx, ly) {
+                        st.handle_action(act)
+                    } else {
+                        st.vm.focused_field = None;
+                        st.invalidate();
+                        DeferredConsoleOp::None
+                    }
+                };
+                // Execute modal dialogs / DestroyWindow AFTER dropping RefMut to prevent re-entrancy UB.
+                match deferred {
+                    DeferredConsoleOp::None => {}
+                    DeferredConsoleOp::DestroyWindow => {
+                        DestroyWindow(hwnd);
+                    }
+                    DeferredConsoleOp::PickScheduleFile => {
+                        if let Some(path) = win_sys::pick_open_file(
+                            hwnd as isize,
+                            "Pilih File Jadwal Excel / CSV",
+                            &[("Excel/CSV", "*.xlsx;*.xls;*.csv"), ("Semua File", "*.*")],
+                        ) {
+                            if let Some(c2) = state_cell(hwnd) {
+                                if let Ok(mut st) = c2.try_borrow_mut() {
+                                    match st.core.import_schedule_file(&path) {
+                                        Ok((ins, skip)) => {
+                                            st.toast(format!("Impor: +{ins}, lewati {skip}"))
+                                        }
+                                        Err(e) => st.toast(e),
+                                    }
+                                    st.refresh_all();
+                                    st.invalidate();
+                                }
+                            }
+                        }
+                    }
+                    DeferredConsoleOp::PickBackupImportFile => {
+                        if let Some(p) = win_sys::pick_open_file(
+                            hwnd as isize,
+                            "Pilih File Backup JSON",
+                            &[("JSON", "*.json"), ("Semua File", "*.*")],
+                        ) {
+                            if let Some(c2) = state_cell(hwnd) {
+                                if let Ok(mut st) = c2.try_borrow_mut() {
+                                    st.vm.fields[1] = p.to_string_lossy().into_owned();
+                                    st.invalidate();
+                                }
+                            }
+                        }
+                    }
+                }
+                return 0;
+            }
             WM_MOUSEWHEEL => {
-                let delta = ((wparam >> 16) & 0xFFFF) as i16 as f32;
-                st.vm.scroll_target_y = (st.vm.scroll_target_y - delta * 0.55).clamp(0.0, 900.0);
-                st.invalidate();
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    let delta = ((wparam >> 16) & 0xFFFF) as i16 as f32;
+                    st.vm.scroll_target_y = (st.vm.scroll_target_y - delta * 0.55).clamp(0.0, 900.0);
+                    st.invalidate();
+                }
                 return 0;
             }
             WM_CHAR => {
                 let ch_code = wparam as u32;
                 if ch_code >= 32 {
                     if let Some(ch) = char::from_u32(ch_code) {
-                        if let Some(buf) = st.vm.active_field_mut() {
-                            if buf.len() < 512 {
-                                buf.push(ch);
-                                st.invalidate();
+                        if let Ok(mut st) = cell.try_borrow_mut() {
+                            if let Some(buf) = st.vm.active_field_mut() {
+                                if buf.len() + ch.len_utf8() <= 512 {
+                                    buf.push(ch);
+                                    st.invalidate();
+                                }
                             }
                         }
                     }
@@ -996,43 +1027,64 @@ mod host {
             WM_KEYDOWN => {
                 let vk = wparam as u32;
                 let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
-                if vk == 0x08 {
-                    // Backspace
-                    if let Some(buf) = st.vm.active_field_mut() {
-                        buf.pop();
-                        st.invalidate();
-                    }
-                } else if vk == 0x0D && st.vm.form != FormKind::None {
-                    st.submit_form();
-                    st.invalidate();
-                } else if vk == 0x1B {
-                    if st.vm.form != FormKind::None {
-                        st.vm.form = FormKind::None;
-                        st.invalidate();
-                    } else {
-                        DestroyWindow(hwnd);
-                    }
-                } else if ctrl && vk == b'V' as u32 {
-                    if let Some(clip) = win_sys::clipboard_get_text() {
+                let mut should_destroy = false;
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    if vk == 0x08 {
                         if let Some(buf) = st.vm.active_field_mut() {
-                            buf.push_str(clip.trim());
+                            buf.pop();
+                            st.invalidate();
+                        }
+                    } else if vk == 0x0D && st.vm.form != FormKind::None {
+                        st.submit_form();
+                        st.invalidate();
+                    } else if vk == 0x1B {
+                        if st.vm.form != FormKind::None {
+                            st.vm.form = FormKind::None;
+                            st.invalidate();
+                        } else {
+                            should_destroy = true;
+                        }
+                    } else if ctrl && vk == b'K' as u32 && st.vm.form == FormKind::None {
+                        st.focus_search();
+                    } else if ctrl && vk == b'V' as u32 {
+                        if let Some(clip) = win_sys::clipboard_get_text() {
+                            if let Some(buf) = st.vm.active_field_mut() {
+                                let mut changed = false;
+                                for ch in clip.trim().chars() {
+                                    if ch == '\r' || ch == '\n' {
+                                        continue;
+                                    }
+                                    if buf.len() + ch.len_utf8() > 512 {
+                                        break;
+                                    }
+                                    buf.push(ch);
+                                    changed = true;
+                                }
+                                if changed {
+                                    st.invalidate();
+                                }
+                            }
+                        }
+                    } else if ctrl && vk == b'A' as u32 {
+                        if let Some(buf) = st.vm.active_field_mut() {
+                            buf.clear();
                             st.invalidate();
                         }
                     }
-                } else if ctrl && vk == b'A' as u32 {
-                    if let Some(buf) = st.vm.active_field_mut() {
-                        buf.clear();
-                        st.invalidate();
-                    }
+                }
+                if should_destroy {
+                    DestroyWindow(hwnd);
                 }
                 return 0;
             }
             WM_PAINT => {
-                st.render_into_dib();
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
-                if let Some(ref dib) = st.dib {
-                    BitBlt(hdc, 0, 0, dib.w as i32, dib.h as i32, dib.hdc, 0, 0, SRCCOPY);
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    st.render_into_dib();
+                    if let Some(ref dib) = st.dib {
+                        BitBlt(hdc, 0, 0, dib.w as i32, dib.h as i32, dib.hdc, 0, 0, SRCCOPY);
+                    }
                 }
                 EndPaint(hwnd, &ps);
                 return 0;
@@ -1042,9 +1094,11 @@ mod host {
                 return 0;
             }
             WM_DESTROY => {
-                st.core.events.unsubscribe_console();
-                st.renderer.release();
-                st.dib = None;
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    st.core.events.unsubscribe_console();
+                    st.renderer.release();
+                    st.dib = None;
+                }
                 CONSOLE_HWND.store(0, Ordering::SeqCst);
                 win32_notch::register_console_hwnd(0);
                 PostQuitMessage(0);
@@ -1129,7 +1183,7 @@ mod host {
                     vm.tab = tab;
                 }
                 let (async_tx, async_rx) = mpsc::channel();
-                let mut state = Box::new(ConsoleState {
+                let mut state = ConsoleState {
                     core: core.clone(),
                     rx,
                     async_tx,
@@ -1147,47 +1201,64 @@ mod host {
                     needs_redraw: true,
                     tracking_mouse: false,
                     last_hover_hit_idx: None,
-                });
+                };
                 state.refresh_all();
                 state.vm.snap_animations();
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state) as *mut ConsoleState as isize);
+                let raw_cell = Box::into_raw(Box::new(RefCell::new(state)));
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_cell as isize);
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
-                state.present_now();
-                state.needs_redraw = false;
+                {
+                    let mut st = (*raw_cell).borrow_mut();
+                    st.present_now();
+                    st.needs_redraw = false;
+                }
 
                 let mut msg: MSG = std::mem::zeroed();
                 loop {
-                    if IsIconic(hwnd) == 0 && (state.vm.is_animating() || state.needs_redraw) {
+                    let should_poll = IsIconic(hwnd) == 0 && {
+                        let st = (*raw_cell).borrow();
+                        st.vm.is_animating() || st.needs_redraw
+                    };
+                    if should_poll {
+                        let mut quit = false;
                         while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                             if msg.message == 0x0012 {
-                                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                                drop(state);
-                                win_sys::trim_working_set();
-                                return;
+                                quit = true;
+                                break;
                             }
                             TranslateMessage(&msg);
                             DispatchMessageW(&msg);
                         }
-                        let now = Instant::now();
-                        let dt = if !state.was_animating {
-                            1.0 / 120.0
-                        } else {
-                            now.duration_since(state.last_frame).as_secs_f32().clamp(0.001, 0.033)
-                        };
-                        state.last_frame = now;
-                        if state.vm.is_animating() {
-                            state.vm.step_animation(dt);
+                        if quit {
+                            break;
                         }
-                        state.needs_redraw = false;
-                        state.present_now();
-                        state.was_animating = state.vm.is_animating();
-                        if state.was_animating {
+                        let animating = {
+                            let mut st = (*raw_cell).borrow_mut();
+                            let now = Instant::now();
+                            let dt = if !st.was_animating {
+                                1.0 / 120.0
+                            } else {
+                                now.duration_since(st.last_frame).as_secs_f32().clamp(0.001, 0.033)
+                            };
+                            st.last_frame = now;
+                            if st.vm.is_animating() {
+                                st.vm.step_animation(dt);
+                            }
+                            st.needs_redraw = false;
+                            st.present_now();
+                            st.was_animating = st.vm.is_animating();
+                            st.was_animating
+                        };
+                        if animating {
                             let _ = DwmFlush();
                         }
                     } else {
-                        state.was_animating = false;
-                        state.last_frame = Instant::now();
+                        {
+                            let mut st = (*raw_cell).borrow_mut();
+                            st.was_animating = false;
+                            st.last_frame = Instant::now();
+                        }
                         if GetMessageW(&mut msg, ptr::null_mut(), 0, 0) <= 0 {
                             break;
                         }
@@ -1196,12 +1267,11 @@ mod host {
                     }
                 }
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(state);
+                drop(Box::from_raw(raw_cell));
                 // Reclaim console pixmap + glyph cache memory immediately after closing!
                 win_sys::trim_working_set();
             })
             .ok();
-        let _ = PathBuf::new();
     }
 }
 

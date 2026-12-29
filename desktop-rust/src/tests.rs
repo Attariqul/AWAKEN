@@ -136,7 +136,11 @@ mod tests {
 
         let loaded = crypto::read_peer_secret(&fallback, dev_id).expect("secret harus terbaca kembali");
         assert_eq!(loaded, secret);
-        assert!(fallback.exists(), "fallback JSON harus tertulis di D:");
+        // When Windows Credential Manager succeeds, plaintext fallback JSON must NOT be created.
+        assert!(
+            !fallback.exists(),
+            "plaintext fallback JSON tidak boleh dibuat saat keyring sukses"
+        );
 
         crypto::delete_peer_secret(&fallback, dev_id);
         let _ = std::fs::remove_file(&fallback);
@@ -440,7 +444,7 @@ mod tests {
         assert!((oai_snap.remaining_pct.unwrap() - 78.75).abs() < 1e-6);
 
         let ant_costs = json!({
-            "data": [{ "results": [{ "amount": "6.00", "currency": "USD" }] }]
+            "data": [{ "results": [{ "amount": "600", "currency": "USD" }] }]
         });
         let ant_usage = json!({
             "data": [{ "results": [{ "uncached_input_tokens": 5000, "output_tokens": 1500 }] }]
@@ -451,6 +455,13 @@ mod tests {
         assert!((ant_snap.spent_usd.unwrap() - 6.0).abs() < 1e-6);
         assert_eq!(ant_snap.tokens_used, Some(6500));
         assert!((ant_snap.remaining_pct.unwrap() - 80.0).abs() < 1e-6);
+
+        let ant_frac = json!({
+            "data": [{ "results": [{ "amount": "125.50", "currency": "USD" }] }]
+        });
+        let ant_frac_snap =
+            parse_anthropic_admin_usage("acc-4b", &ant_frac, None, Some(10.0), None).unwrap();
+        assert!((ant_frac_snap.spent_usd.unwrap() - 1.255).abs() < 1e-6);
 
         let mut hdrs = HeaderMap::new();
         hdrs.insert("x-ratelimit-remaining-tokens", HeaderValue::from_static("15000"));
@@ -750,7 +761,6 @@ mod tests {
                 artist: "Frank Ocean".into(),
                 album: "Blonde".into(),
                 app: "Spotify.exe".into(),
-                position: raw_pos,
                 duration: 307.0,
                 playing,
                 playback_rate: 1.0,
@@ -939,7 +949,6 @@ mod tests {
             title: "Nights".into(),
             artist: "Frank Ocean".into(),
             app: "Spotify.exe".into(),
-            position: 15.0,
             duration: 240.0,
             playing: true,
             has_timeline: true,
@@ -965,7 +974,6 @@ mod tests {
             HudKind::Brightness { pct: 80 },
             HudKind::Charger { plugged: true, battery_pct: Some(75) },
             HudKind::AudioDevice { name: "AirPods Pro".into(), is_bluetooth: true, battery_pct: Some(90) },
-            HudKind::Download { name: "file.zip".into(), bytes: 1_500_000, count: 2 },
         ] {
             vm.push_hud(hud);
             let (tw, th, tr) = vm.target_geometry();
@@ -1365,7 +1373,8 @@ mod tests {
         let rx = events.subscribe_island();
         let sync = SyncManager::new(db.clone(), events.clone());
         let alarm = AlarmEngine::new(db.clone(), sync, events.clone());
-        let router = WinNotificationRouter::new(db.clone(), alarm);
+        let router = WinNotificationRouter::new(db.clone(), alarm)
+            .with_discord_jockie_flag(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
 
         let aumid = "com.squirrel.Discord.Discord";
         db.upsert_notification_app_rule(&NotificationAppRule {
@@ -1445,5 +1454,425 @@ mod tests {
         assert_eq!(read_u32(44), 0x007C_0000);
         assert_eq!(read_u32(48), 0x4000_0000);
         assert_eq!(read_u32(52), (bin.len() - 48) as u32);
+    }
+
+    // -----------------------------------------------------------------------
+    // Fase 0 (v3.2.2) Audit Hardening Regression Tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn v322_probe_cooldown_and_jockie_default_off() {
+        use crate::app_core::IslandSettings;
+        use crate::db::AppDatabase;
+        use crate::discord_jockie::ProbeCooldown;
+        use std::time::{Duration, Instant};
+
+        // P0 #1: init without Instant::now() - Duration underflow panic even at <60s uptime
+        let mut cd = ProbeCooldown::new();
+        assert!(cd.is_ready(Duration::from_secs(60)));
+        cd.mark(Instant::now());
+        assert!(!cd.is_ready(Duration::from_secs(60)));
+
+        // P0 #2: discord_jockie_lyrics must default to opt-in (false) across serde, Default, and load
+        assert!(!IslandSettings::default().discord_jockie_lyrics);
+        let parsed: IslandSettings = serde_json::from_str(
+            r#"{"theme_mode":"dark","notch_mode":true,"monitor_mode":"primary","fullscreen_auto_hide":true,"auto_start":false}"#,
+        )
+        .unwrap();
+        assert!(!parsed.discord_jockie_lyrics);
+        let db = AppDatabase::open_in_memory(Some("pc-def"), Some("PC"), Some("windows")).unwrap();
+        assert!(!IslandSettings::load(&db).discord_jockie_lyrics);
+    }
+
+    #[test]
+    fn v322_backup_unified_envelope_and_legacy_flat_compat() {
+        use aes_gcm::{
+            aead::{Aead, KeyInit},
+            Aes256Gcm, Nonce,
+        };
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use pbkdf2::pbkdf2_hmac;
+        use sha2::Sha256;
+
+        let plain = r#"{"tables":{"wallets":[{"id":"w-1","name":"Tunai"}]}}"#;
+        let pass = "awaken-golden-2026";
+        let enc = crypto::encrypt_backup_json(pass, plain).unwrap();
+        let val: Value = serde_json::from_str(&enc).unwrap();
+        assert_eq!(val["format"], "awaken-encrypted-backup-v1");
+        assert_eq!(val["iterations"], 100_000);
+        assert!(val.get("envelope").is_some());
+        assert_eq!(crypto::decrypt_backup_json(pass, &enc).unwrap(), plain);
+
+        // Legacy flat desktop format (awaken_encrypted_backup_v1) stays decryptable
+        let salt = [0x11u8; 16];
+        let iv = [0x22u8; 12];
+        let mut key = [0u8; 32];
+        pbkdf2_hmac::<Sha256>(pass.as_bytes(), &salt, 100_000, &mut key);
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let mut combined = cipher.encrypt(Nonce::from_slice(&iv), plain.as_bytes()).unwrap();
+        let tag = combined.split_off(combined.len() - 16);
+        let legacy = json!({
+            "format": "awaken_encrypted_backup_v1",
+            "kdf": "pbkdf2_sha256",
+            "iterations": 100_000,
+            "salt": STANDARD.encode(salt),
+            "iv": STANDARD.encode(iv),
+            "ciphertext": STANDARD.encode(&combined),
+            "tag": STANDARD.encode(&tag),
+        })
+        .to_string();
+        assert_eq!(crypto::decrypt_backup_json(pass, &legacy).unwrap(), plain);
+
+        // Shared cross-platform golden vector (byte-for-byte identical in test/aes_hmac_crypto_test.dart)
+        let golden = r#"{"format":"awaken-encrypted-backup-v1","salt":"AQEBAQEBAQEBAQEBAQEBAQ==","iterations":100000,"envelope":{"nonce":"golden-nonce-v322","ts":1765000000,"iv":"AgICAgICAgICAgIC","ciphertext":"j7oZKra00uL5/DHJPNQ5L9Qoqu5KPRg1GpJl18FdCHqjo05BQGthMmkRQhV+ietYvV9xi3fLhL02q+YZcUtp11o03HLatGjJlsWjKy0lMhDvxuCqMbv81axbX/3256J9XQ+lPkW12TAO7Oyg76p44oQ/82kw9gEL4fcSnyXYUhck5s9uZRehq2NnrOdBBXCYd4Q2F2Lyxlzjmq/JysBaJQsBuymHebFpuMt1OJpsROLf3oH2GjpjBRnJcZ5J0wreAzUO5F6QPzFKJcILaxnlHMaokl+bU2/8uj7wulx3f3baxXg95wzUppaGPGzsEq+dR29cLK+I5EFm","tag":"JJ1caMdKle5PmqAOPdecXA==","hmac":"w/vaTqMeJh7WAsNNw6D7PeRFs3evlbCTp6vKE8OoiHQ="}}"#;
+        let expected_golden_plain = r#"{"tables":{"wallets":[{"id":"w-gold-1","name":"Dompet Emas","type":"cash","initial_balance":123000,"is_archived":0,"created_at":"2026-12-01T00:00:00.000Z","updated_at":"2026-12-01T00:00:00.000Z","deleted_at":null,"updated_by_device":"golden-dev"}]}}"#;
+        assert_eq!(crypto::decrypt_backup_json(pass, golden).unwrap(), expected_golden_plain);
+    }
+
+    #[test]
+    fn v322_sync_watermark_overlap_and_habit_log_resurrection() {
+        use crate::db::AppDatabase;
+        use crate::sync::apply_watermark_overlap;
+
+        assert_eq!(apply_watermark_overlap(None, 35), None);
+        assert_eq!(apply_watermark_overlap(Some(""), 35), None);
+        let shifted = apply_watermark_overlap(Some("2026-12-29T10:00:15.000Z"), 35).unwrap();
+        assert_eq!(shifted, "2026-12-29T09:59:40.000Z");
+
+        // Clock skew -15s row is still included when overlap is applied
+        let row_ts = "2026-12-29T10:00:00.000Z";
+        assert!(row_ts > shifted.as_str());
+
+        let db = AppDatabase::open_in_memory(Some("pc-m"), Some("PC"), Some("windows")).unwrap();
+        let habit = db
+            .create_habit("Lari", "Sehat", "daily", json!({}), "2026-12-01", 2)
+            .unwrap();
+        db.upsert_habit_log(&habit.id, "2026-12-20", "done", "lokal")
+            .unwrap();
+        let local_id = db.get_habit_logs().unwrap()[0].id.clone();
+
+        // Incoming tombstoned row gets inserted, then resurrected via UPDATE against active local row
+        let mut incoming = HashMap::new();
+        let tomb = json!({
+            "id": "log-resurrect-1",
+            "habit_id": habit.id,
+            "log_date": "2026-12-20",
+            "status": "done",
+            "note": "remote tomb",
+            "created_at": "2026-12-20T01:00:00.000Z",
+            "updated_at": "2026-12-20T01:00:00.000Z",
+            "deleted_at": "2026-12-20T01:05:00.000Z",
+            "updated_by_device": "android-1"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        incoming.insert("habit_logs".to_string(), vec![tomb]);
+        db.merge_tables(&incoming).unwrap();
+
+        let resurrected = json!({
+            "id": "log-resurrect-1",
+            "habit_id": habit.id,
+            "log_date": "2026-12-20",
+            "status": "done",
+            "note": "remote resurrect",
+            "created_at": "2026-12-20T01:00:00.000Z",
+            "updated_at": "2999-01-01T00:00:00.000Z",
+            "deleted_at": "",
+            "updated_by_device": "android-1"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        // Empty-string updated_by_device must be skipped
+        let bad = json!({
+            "id": "bad-row",
+            "habit_id": habit.id,
+            "log_date": "2026-12-21",
+            "status": "done",
+            "updated_at": "2999-01-01T00:00:00.000Z",
+            "updated_by_device": ""
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let mut incoming2 = HashMap::new();
+        incoming2.insert("habit_logs".to_string(), vec![resurrected, bad]);
+        let (_ins, upd, skip) = db.merge_tables(&incoming2).unwrap();
+        assert_eq!(upd, 1);
+        assert_eq!(skip, 1);
+        let active = db.get_habit_logs().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "log-resurrect-1");
+
+        // Losing local row must be tombstoned (NOT hard-deleted!)
+        let delta = db.get_local_delta(None).unwrap();
+        let all_logs = &delta["habit_logs"];
+        let old_row = all_logs.iter().find(|r| r["id"] == local_id).expect("row lama harus jadi tombstone");
+        assert!(!old_row["deleted_at"].is_null());
+    }
+
+    #[test]
+    fn v322_alarm_remote_dismiss_and_overnight_quiet_hours() {
+        use crate::alarm::{is_quiet_time, AlarmEngine};
+        use crate::db::AppDatabase;
+        use crate::events::EventBus;
+        use crate::models::QuietHoursConfig;
+        use crate::sync::SyncManager;
+        use chrono::NaiveDateTime;
+
+        let q = QuietHoursConfig {
+            enabled: true,
+            start_hhmm: "22:00".into(),
+            end_hhmm: "06:00".into(),
+            weekdays: vec![1], // Monday night -> Tuesday 05:59
+        };
+        let mon_early = NaiveDateTime::parse_from_str("2026-04-06 05:30:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        let mon_night = NaiveDateTime::parse_from_str("2026-04-06 23:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        let tue_early = NaiveDateTime::parse_from_str("2026-04-07 05:30:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        assert!(!is_quiet_time(&q, mon_early), "Senin 05:30 milik Minggu malam");
+        assert!(is_quiet_time(&q, mon_night));
+        assert!(is_quiet_time(&q, tue_early), "Selasa 05:30 milik Senin malam");
+
+        let db = AppDatabase::open_in_memory(Some("pc-alm"), Some("PC"), Some("windows")).unwrap();
+        let events = EventBus::new();
+        let sync = SyncManager::new(db.clone(), events.clone());
+        let engine = AlarmEngine::new(db.clone(), sync, events);
+
+        let a1 = db.create_alarm("Once", "07:00", "once", json!({}), 5, true, None).unwrap();
+        let a2 = db.create_alarm("Other", "08:00", "daily", json!({}), 5, true, None).unwrap();
+        engine.trigger_alarm_now(a1.clone());
+        assert_eq!(engine.get_active_ringing_alarm().unwrap().id, a1.id);
+
+        // Dismissing a different id must NOT stop a1
+        engine.dismiss_alarm_by_id(&a2.id, true);
+        assert_eq!(engine.get_active_ringing_alarm().unwrap().id, a1.id);
+
+        // Dismissing a1 remotely clears active alarm and disables 'once' alarm
+        engine.dismiss_alarm_by_id(&a1.id, true);
+        assert!(engine.get_active_ringing_alarm().is_none());
+        let saved_a1 = db.get_alarms().unwrap().into_iter().find(|a| a.id == a1.id).unwrap();
+        assert!(!saved_a1.enabled);
+    }
+
+    #[test]
+    fn v322_schedule_import_csv_excel_float_and_time_tokens() {
+        use crate::schedule_import::{excel_fraction_to_hhmm, extract_hhmm_tokens, parse_csv_str};
+
+        assert_eq!(excel_fraction_to_hhmm(0.5), "12:00");
+        assert_eq!(excel_fraction_to_hhmm(0.375), "09:00");
+        assert_eq!(
+            extract_hhmm_tokens("Pertemuan 1: 08:00-09:40 Ruang 301"),
+            vec!["08:00".to_string(), "09:40".to_string()]
+        );
+        assert_eq!(
+            crate::schedule_import::parse_time_range("Pertemuan 1: 08:00-09:40 Ruang 3.01"),
+            (Some("08:00".to_string()), Some("09:40".to_string()))
+        );
+        // Headerless CSV with UTF-8 BOM must NOT drop row 0
+        let csv_data = "\u{feff}Basis Data;Senin;08:00;09:40;Kuliah;Lab 1\nJaringan;Selasa;10:00;11:40;Kuliah;Lab 2\n";
+        let items = parse_csv_str(csv_data);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Basis Data");
+        assert_eq!(items[0].start_time, "08:00");
+    }
+
+    #[test]
+    fn v322_streak_finance_db_and_modal_click_block() {
+        use crate::console_ui::{hit_test, ConsoleRenderer, ConsoleVm, FormKind};
+        use crate::db::AppDatabase;
+        use crate::finance::{calculate_budget_progress, calculate_cash_flow_summary, export_transactions_csv};
+        use crate::models::{Budget, Habit, HabitLog, Transaction, Wallet};
+        use crate::streak::evaluate_habit;
+        use crate::win_notifications::set_registry_app_banner;
+
+        // Streak: rolling 7-day freeze, anchor_date, duplicate tie-break
+        let h = Habit {
+            id: "h-1".into(),
+            title: "Gym".into(),
+            category: "Sehat".into(),
+            schedule_type: "alternate_day".into(),
+            schedule_config: json!({ "anchor_date": "2026-12-02" }),
+            start_date: "2026-12-01".into(),
+            freeze_quota: 2,
+            is_archived: false,
+            created_at: "2026-12-01T00:00:00Z".into(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            deleted_at: None,
+            updated_by_device: "pc".into(),
+        };
+        let logs = vec![
+            HabitLog {
+                id: "l-old".into(),
+                habit_id: "h-1".into(),
+                log_date: "2026-12-02".into(),
+                status: "missed".into(),
+                note: String::new(),
+                created_at: "2026-12-02T01:00:00Z".into(),
+                updated_at: "2026-12-02T01:00:00Z".into(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+            HabitLog {
+                id: "l-new".into(),
+                habit_id: "h-1".into(),
+                log_date: "2026-12-02".into(),
+                status: "done".into(),
+                note: String::new(),
+                created_at: "2026-12-02T01:00:00Z".into(),
+                updated_at: "2026-12-02T05:00:00Z".into(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+            HabitLog {
+                id: "l-frz-old".into(),
+                habit_id: "h-1".into(),
+                log_date: "2026-12-01".into(),
+                status: "frozen".into(),
+                note: String::new(),
+                created_at: "2026-12-01T00:00:00Z".into(),
+                updated_at: "2026-12-01T00:00:00Z".into(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+            HabitLog {
+                id: "l-frz-recent".into(),
+                habit_id: "h-1".into(),
+                log_date: "2026-12-20".into(),
+                status: "frozen".into(),
+                note: String::new(),
+                created_at: "2026-12-20T00:00:00Z".into(),
+                updated_at: "2026-12-20T00:00:00Z".into(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+        ];
+        let rep = evaluate_habit(&h, &logs, "2026-12-22");
+        assert_eq!(rep.freezes_used_this_month, 1, "freeze 2026-12-01 di luar window 7 hari");
+        assert_eq!(rep.today_status, "pending", "anchor_date 2026-12-02 -> 2026-12-22 due");
+        assert_eq!(rep.best_streak, 1, "log updated_at terbaru ('done') harus menang");
+
+        // Finance: CSV formula neutralization, deleted wallet exclusion, start_day clamp, saturating math
+        let w_active = Wallet {
+            id: "w-1".into(),
+            name: "Tunai".into(),
+            wallet_type: "cash".into(),
+            initial_balance: i64::MAX - 10,
+            is_archived: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+            deleted_at: None,
+            updated_by_device: "pc".into(),
+        };
+        let w_del = Wallet {
+            id: "w-del".into(),
+            name: "Hapus".into(),
+            wallet_type: "cash".into(),
+            initial_balance: 0,
+            is_archived: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+            deleted_at: Some("2026-12-05T00:00:00Z".into()),
+            updated_by_device: "pc".into(),
+        };
+        let txs = vec![
+            Transaction {
+                id: "t-1".into(),
+                wallet_id: "w-1".into(),
+                transfer_to_wallet_id: None,
+                tx_type: "expense".into(),
+                category: "=CMD|calc".into(),
+                amount: 1000,
+                tx_date: "2026-12-10".into(),
+                note: "+danger".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+            Transaction {
+                id: "t-del".into(),
+                wallet_id: "w-del".into(),
+                transfer_to_wallet_id: None,
+                tx_type: "income".into(),
+                category: "Bonus".into(),
+                amount: 500_000,
+                tx_date: "2026-12-10".into(),
+                note: String::new(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+        ];
+        let cf = calculate_cash_flow_summary(&[w_active.clone(), w_del.clone()], &txs, "2026-12-22");
+        assert_eq!(cf.monthly_income, 0);
+        assert_eq!(cf.monthly_expense, 1000);
+        let csv_out = export_transactions_csv(&[w_active, w_del], &txs);
+        assert!(csv_out.contains("'=CMD|calc"));
+        assert!(csv_out.contains("'+danger"));
+        assert!(!csv_out.contains("t-del"));
+
+        let b = Budget {
+            id: "b-1".into(),
+            category: "Makan".into(),
+            period_type: "monthly".into(),
+            limit_amount: 100_000,
+            start_day: -5,
+            created_at: String::new(),
+            updated_at: String::new(),
+            deleted_at: None,
+            updated_by_device: "pc".into(),
+        };
+        let prog = calculate_budget_progress(&b, &[], "2026-12-15");
+        assert_eq!(prog.period_start, "2026-12-01");
+
+        // DB: validation & pruning & https base_url
+        let db = AppDatabase::open_in_memory(Some("pc-v"), Some("PC"), Some("windows")).unwrap();
+        let w = db.create_wallet("Cash", "cash", 0).unwrap();
+        assert!(db.create_transaction(&w.id, None, "expense", "Makan", 1000, "2026/12/10", "").is_err());
+        assert!(db.create_alarm("Pagi", "7:00", "daily", json!({}), 5, true, None).is_ok());
+        assert_eq!(db.get_alarms().unwrap()[0].time_hhmm, "07:00");
+        assert!(db.create_alarm("Bad", "25:99", "daily", json!({}), 5, true, None).is_err());
+        for i in 0..310 {
+            db.add_sync_log("peer", i, 0, "success", "test").unwrap();
+        }
+        assert!(db.get_sync_logs(500).unwrap().len() <= 300);
+
+        // Registry NUL injection guard
+        assert!(set_registry_app_banner("App\0Bad", true, true).is_err());
+
+        // P0 #10: Console modal backdrop clears background hits
+        let mut renderer = ConsoleRenderer::new();
+        let mut vm = ConsoleVm::new(crate::app_core::IslandSettings::default());
+        vm.form = FormKind::AddWallet;
+        let mut fb = vec![0u8; 1160 * 740 * 4];
+        let mut hits = Vec::new();
+        renderer.render_to_bgra(&vm, 1160.0, 740.0, 1.0, &mut fb, 1160, 740, &mut hits);
+        assert!(hit_test(&hits, 40.0, 200.0).is_none(), "klik luar modal tidak boleh menembus sidebar");
+
+        // P0 #9: SyncManager disconnect_peer_ws & verify_ws_token failure does not burn nonce
+        let sync_mgr = crate::sync::SyncManager::new(
+            AppDatabase::open_in_memory(Some("pc-s"), Some("PC"), Some("windows")).unwrap(),
+            crate::events::EventBus::new(),
+        );
+        let (ws_tx, ws_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        sync_mgr.test_insert_ws_client("peer-drop", ws_tx);
+        sync_mgr.disconnect_peer_ws("peer-drop");
+        assert_eq!(sync_mgr.test_ws_client_count(), 0);
+        assert!(ws_rx.is_closed());
+        let bad_secret = [0xAAu8; 32];
+        assert!(!crypto::verify_ws_token(&bad_secret, "p1", 1_765_000_000, "n-1", "deadbeef"));
+        assert!(sync_mgr.test_mark_nonce_if_fresh("ws:p1:n-1"));
+
+        // P0 #10: Empty/mismatched SystemGlyph bitmap never panics in Canvas::draw_text
+        let mut g_pm = tiny_skia::Pixmap::new(64, 32).unwrap();
+        let mut g_fonts = crate::gfx::FontBook::new();
+        let mut g_canvas = crate::gfx::Canvas::new(&mut g_pm, 1.0);
+        g_canvas.draw_text(&mut g_fonts, "A\u{2764}\u{1F600}", 2.0, 20.0, crate::gfx::FontFace::InterReg, 14.0, crate::gfx::Rgba::hex(0xFFFFFF, 255));
+
+        // P0 #3: https:// enforcement
+        assert!(crate::ai_tokens::is_https_url("https://api.example.com"));
+        assert!(!crate::ai_tokens::is_https_url("http://api.example.com"));
     }
 }

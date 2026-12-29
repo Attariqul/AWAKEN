@@ -3,6 +3,7 @@ import 'package:awaken/core/theme/awaken_theme.dart';
 import 'package:awaken/core/widgets/awaken_ui.dart';
 import 'package:awaken/data/models/screen_time_models.dart';
 import 'package:awaken/data/repositories/screen_time_repository.dart';
+import 'package:awaken/domain/services/screen_time_service.dart';
 import 'package:awaken/features/dashboard/screen_time_chart_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,7 +54,7 @@ void main() {
         1800,
         <String, int>{'AWAKEN': 1200, 'Chrome': 600},
       );
-      // Smaller snapshot should not overwrite higher total
+      // Direct overwrite fixes inflated UTC/WIB double-counted totals
       await repo.upsertDailySnapshot(
         '2026-12-28',
         900,
@@ -67,15 +68,33 @@ void main() {
       );
 
       expect(summary.points.length, 14);
-      expect(summary.todaySeconds, 1800);
-      expect(summary.total14dSeconds, 10800);
-      expect(summary.avgDailySeconds, 3600);
-      expect(summary.deltaPct, closeTo(100.0, 1e-6));
+      expect(summary.todaySeconds, 900);
+      expect(summary.total14dSeconds, 9900);
+      expect(summary.avgDailySeconds, 3300);
+      expect(summary.deltaPct, closeTo(75.0, 1e-6));
       expect(summary.points.last.dateYmd, '2026-12-28');
       expect(summary.points.last.topApp, 'AWAKEN');
       expect(summary.topApps14d.first.appName, 'Discord');
       expect(summary.topApps14d.first.activeSeconds, 4200);
       expect(summary.topAppsToday.first.appName, 'AWAKEN');
+
+      // Local-midnight interval partitioning test (P0 #8)
+      final parts = ScreenTimeService.splitIntervalByLocalMidnight(
+        DateTime(2026, 12, 27, 23, 30),
+        DateTime(2026, 12, 28, 0, 45),
+      );
+      expect(parts['2026-12-27'], 1800);
+      expect(parts['2026-12-28'], 2700);
+
+      // 90-day pruning test (P1 #17)
+      await repo.addScreenTime('2026-01-01', 120, <String, int>{'Old': 120});
+      await repo.pruneOlderThan(retentionDays: 90, now: now);
+      final oldRows = await db.db.query(
+        'screen_time_daily',
+        where: 'date_ymd = ?',
+        whereArgs: <Object?>['2026-01-01'],
+      );
+      expect(oldRows, isEmpty);
     },
   );
 

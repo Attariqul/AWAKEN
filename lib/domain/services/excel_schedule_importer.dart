@@ -81,21 +81,32 @@ class ExcelScheduleImporter {
     }
 
     final lowerName = (fileName ?? '').toLowerCase();
+    final isOle2Magic = bytes.length >= 4 &&
+        bytes[0] == 0xD0 &&
+        bytes[1] == 0xCF &&
+        bytes[2] == 0x11 &&
+        bytes[3] == 0xE0;
     final isZipMagic = bytes.length >= 4 &&
         bytes[0] == 0x50 &&
         bytes[1] == 0x4B &&
         (bytes[2] == 0x03 || bytes[2] == 0x05 || bytes[2] == 0x07);
 
+    if (lowerName.endsWith('.xls') || isOle2Magic) {
+      throw const FormatException(
+        'Format .xls lama tidak didukung. Simpan ulang sebagai .xlsx atau .csv di Excel.',
+      );
+    }
+
+    if (lowerName.endsWith('.xlsx') && !isZipMagic) {
+      throw const FormatException(
+        'Berkas .xlsx tidak valid atau rusak (header ZIP tidak ditemukan).',
+      );
+    }
+
     if (lowerName.endsWith('.csv') || !isZipMagic) {
       final text = utf8.decode(bytes, allowMalformed: true);
       final rows = _parseCsvText(text);
       return DecodedWorkbook(sheets: <String, List<List<String>>>{'CSV': rows});
-    }
-
-    if (lowerName.endsWith('.xls')) {
-      throw const FormatException(
-        'Format .xls lama tidak didukung. Simpan ulang sebagai .xlsx atau .csv di Excel.',
-      );
     }
 
     final archive = ZipDecoder().decodeBytes(bytes);
@@ -665,14 +676,17 @@ class ExcelScheduleImporter {
     }
 
     // Cek angka serial waktu Excel (0 <= v < 1, atau serial tanggal+waktu > 1)
-    final numeric = double.tryParse(cleaned.replaceAll(',', '.'));
-    if (numeric != null && numeric >= 0 && !cleaned.contains('.00')) {
-      final fraction = numeric >= 1 ? numeric - numeric.floorToDouble() : numeric;
-      if (numeric < 1 || fraction > 0.0001) {
-        final totalMinutes = (fraction * 24 * 60).round() % (24 * 60);
-        final hour = totalMinutes ~/ 60;
-        final minute = totalMinutes % 60;
-        return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
+    if (cleaned.contains('.') || cleaned.contains(',')) {
+      final numeric = double.tryParse(cleaned.replaceAll(',', '.'));
+      if (numeric != null && numeric >= 0) {
+        final fraction =
+            numeric >= 1 ? numeric - numeric.floorToDouble() : numeric;
+        if (numeric < 1 || fraction > 0.0001) {
+          final totalMinutes = (fraction * 24 * 60).round() % (24 * 60);
+          final hour = totalMinutes ~/ 60;
+          final minute = totalMinutes % 60;
+          return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
+        }
       }
     }
 
@@ -765,6 +779,7 @@ class ExcelScheduleImporter {
     List<String> sharedStrings,
   ) {
     final doc = XmlDocument.parse(xmlText);
+    const maxColLimit = 256;
     final rows = <List<String>>[];
 
     for (final rowEl in doc.findAllElements('row')) {
@@ -776,6 +791,7 @@ class ExcelScheduleImporter {
         final ref = cell.getAttribute('r');
         final colIdx = ref != null ? _columnIndexFromRef(ref) : fallbackCol;
         fallbackCol = colIdx + 1;
+        if (colIdx < 0 || colIdx >= maxColLimit) continue;
         if (colIdx > maxCol) maxCol = colIdx;
 
         final type = cell.getAttribute('t') ?? '';
@@ -833,6 +849,7 @@ class ExcelScheduleImporter {
       } else {
         break;
       }
+      if (col > 100000) return 100000;
     }
     return col > 0 ? col - 1 : 0;
   }
@@ -862,43 +879,71 @@ class ExcelScheduleImporter {
     if (text.startsWith('\uFEFF')) {
       text = text.substring(1);
     }
-    final lines = const LineSplitter().convert(text);
-    final nonEmptyLines = lines.where((l) => l.trim().isNotEmpty).toList();
-    if (nonEmptyLines.isEmpty) return const <List<String>>[];
+    if (text.trim().isEmpty) return const <List<String>>[];
 
-    final firstLine = nonEmptyLines.first;
-    final commaCount = ','.allMatches(firstLine).length;
-    final semiCount = ';'.allMatches(firstLine).length;
+    // Deteksi delimiter di luar tanda kutip pada baris pertama
+    var commaCount = 0;
+    var semiCount = 0;
+    var q = false;
+    for (var i = 0; i < text.length; i++) {
+      final ch = text[i];
+      if (ch == '"') {
+        if (q && i + 1 < text.length && text[i + 1] == '"') {
+          i++;
+        } else {
+          q = !q;
+        }
+      } else if (!q && (ch == '\n' || ch == '\r')) {
+        break;
+      } else if (!q) {
+        if (ch == ',') commaCount++;
+        if (ch == ';') semiCount++;
+      }
+    }
     final delimiter = semiCount > commaCount ? ';' : ',';
 
-    return nonEmptyLines
-        .map((line) => _splitCsvLine(line, delimiter))
-        .toList();
-  }
-
-  static List<String> _splitCsvLine(String line, String delimiter) {
-    final result = <String>[];
+    // RFC 4180 single-pass parser mendukung sel quoted multiline
+    final rows = <List<String>>[];
+    var row = <String>[];
     final current = StringBuffer();
     var inQuotes = false;
 
-    for (var i = 0; i < line.length; i++) {
-      final ch = line[i];
+    void flushRow() {
+      row.add(current.toString().trim());
+      current.clear();
+      if (row.any((c) => c.isNotEmpty)) {
+        rows.add(row);
+      }
+      row = <String>[];
+    }
+
+    for (var i = 0; i < text.length; i++) {
+      final ch = text[i];
       if (ch == '"') {
-        if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+        if (inQuotes && i + 1 < text.length && text[i + 1] == '"') {
           current.write('"');
           i++;
         } else {
           inQuotes = !inQuotes;
         }
-      } else if (ch == delimiter && !inQuotes) {
-        result.add(current.toString().trim());
+      } else if (!inQuotes && ch == delimiter) {
+        row.add(current.toString().trim());
         current.clear();
+      } else if (!inQuotes && ch == '\r') {
+        if (i + 1 < text.length && text[i + 1] == '\n') {
+          i++;
+        }
+        flushRow();
+      } else if (!inQuotes && ch == '\n') {
+        flushRow();
       } else {
         current.write(ch);
       }
     }
-    result.add(current.toString().trim());
-    return result;
+    if (current.isNotEmpty || row.isNotEmpty) {
+      flushRow();
+    }
+    return rows;
   }
 
   // ---------------------------------------------------------------------------

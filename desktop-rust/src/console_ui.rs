@@ -3,8 +3,8 @@ use crate::app_core::IslandSettings;
 use crate::events::ConsoleTab;
 use crate::gfx::{
     copy_premul_rgba_to_bgra, format_compact_rupiah, format_compact_tokens, format_rupiah,
-    format_usd, provider_color, provider_short_label, today_weekday_1_7, weekday_short_id, Canvas,
-    FontBook, FontFace, IconKind, Rgba, ThemePalette,
+    format_usd, point_in, provider_color, provider_short_label, rasterize_qr_pixmap,
+    today_weekday_1_7, weekday_short_id, Canvas, FontBook, FontFace, IconKind, Rgba, ThemePalette,
 };
 use crate::models::{
     AiUsageSnapshot, AppSnapshot, DiscoveredPeer, FinanceChartBucket, FinanceTimelineSeries,
@@ -55,10 +55,10 @@ pub enum FieldId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsoleAction {
     Nav(ConsoleTab),
+    FocusSearch,
     Refresh,
     SyncAll,
     ToggleTheme,
-    ToggleNotchMode,
     SetNotchMode(bool),
     CycleMonitorMode,
     ToggleFullscreenHide,
@@ -394,6 +394,7 @@ impl ConsoleVm {
 pub struct ConsoleRenderer {
     pub fonts: FontBook,
     pixmap: Option<Pixmap>,
+    qr_cache: Option<(String, u32, Pixmap)>,
 }
 
 impl Default for ConsoleRenderer {
@@ -407,11 +408,13 @@ impl ConsoleRenderer {
         Self {
             fonts: FontBook::new(),
             pixmap: None,
+            qr_cache: None,
         }
     }
 
     pub fn release(&mut self) {
         self.pixmap = None;
+        self.qr_cache = None;
         self.fonts.clear_cache();
     }
 
@@ -525,7 +528,7 @@ impl ConsoleRenderer {
             y: sy,
             w: sw,
             h: 32.0,
-            action: ConsoleAction::Nav(ConsoleTab::Notifications),
+            action: ConsoleAction::FocusSearch,
         });
 
         let draw_section_label = |c: &mut Canvas<'_>, fonts: &mut FontBook, lbl: &str, y: f32| {
@@ -1624,7 +1627,29 @@ impl ConsoleRenderer {
         self.btn(c, vm, pal, x + 152.0, y + 44.0, 114.0, 28.0, "Pair Manual", false, ConsoleAction::OpenForm(FormKind::PairManual), hits);
 
         if let Some(ref p) = vm.pairing {
-            c.draw_qr_code(&p.qr_payload, x + 16.0, y + 86.0, 174.0);
+            let qr_px = (174.0 * c.scale).round().max(32.0) as u32;
+            let cache_hit = self
+                .qr_cache
+                .as_ref()
+                .is_some_and(|(payload, sz, _)| payload == &p.qr_payload && *sz == qr_px);
+            if !cache_hit {
+                self.qr_cache = rasterize_qr_pixmap(&p.qr_payload, qr_px)
+                    .map(|pm| (p.qr_payload.clone(), qr_px, pm));
+            }
+            if let Some((_, _, ref qr_pm)) = self.qr_cache {
+                c.draw_rounded_premul_rgba(
+                    qr_pm.data(),
+                    qr_pm.width(),
+                    qr_pm.height(),
+                    x + 16.0,
+                    y + 86.0,
+                    174.0,
+                    174.0,
+                    10.0,
+                );
+            } else {
+                c.draw_qr_code(&p.qr_payload, x + 16.0, y + 86.0, 174.0);
+            }
             c.draw_text(&mut self.fonts, &format!("PIN: {}", p.pin), x + 206.0, y + 114.0, FontFace::GeistSemi, 18.0, pal.primary);
             c.draw_text(&mut self.fonts, &format!("Sisa: {} dtk", p.remaining_seconds), x + 206.0, y + 136.0, FontFace::InterMed, 11.0, pal.text_muted);
             c.draw_text(&mut self.fonts, &format!("Port: {}", p.port), x + 206.0, y + 156.0, FontFace::InterMed, 11.0, pal.text_muted);
@@ -1856,6 +1881,8 @@ impl ConsoleRenderer {
             FormKind::BackupImport => ("Impor Backup Terenkripsi", vec!["Passphrase Backup", "Path file .json"], None),
             FormKind::None => return,
         };
+        // Clear underlying page/sidebar/header hits so modal backdrop blocks click-through.
+        hits.clear();
 
         let fw = 440.0;
         let fh = 128.0 + labels.len() as f32 * 56.0 + if opt_label.is_some() { 38.0 } else { 0.0 };
@@ -1942,13 +1969,6 @@ impl ConsoleRenderer {
         }
         c.draw_text_centered(&mut self.fonts, label, x + w * 0.5, y + h * 0.5 + 3.8, FontFace::InterSemi, 11.0, fg);
         hits.push(ConsoleHit { x, y, w, h, action });
-    }
-}
-
-fn point_in(pt: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) -> bool {
-    match pt {
-        Some((px, py)) => px >= x && px <= x + w && py >= y && py <= y + h,
-        None => false,
     }
 }
 

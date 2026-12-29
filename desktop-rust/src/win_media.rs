@@ -7,7 +7,6 @@ pub struct MediaSnapshot {
     pub artist: String,
     pub album: String,
     pub app: String,
-    pub position: f64,
     pub duration: f64,
     pub playing: bool,
     pub playback_rate: f64,
@@ -28,7 +27,6 @@ impl Default for MediaSnapshot {
             artist: String::new(),
             album: String::new(),
             app: String::new(),
-            position: 0.0,
             duration: 0.0,
             playing: false,
             playback_rate: 1.0,
@@ -508,10 +506,20 @@ mod imp {
                     .SourceAppUserModelId()
                     .map(|s| s.to_string_lossy())
                     .unwrap_or_default();
-                let same_app = self.session.is_some()
-                    && !chosen_app.is_empty()
-                    && chosen_app.eq_ignore_ascii_case(&self.cached_app);
-                if !same_app {
+                let same_session = match self.session.as_ref() {
+                    Some(cur) => {
+                        use windows::core::{IUnknown, Interface};
+                        match (cur.cast::<IUnknown>(), chosen.cast::<IUnknown>()) {
+                            (Ok(a), Ok(b)) => a == b,
+                            _ => {
+                                !chosen_app.is_empty()
+                                    && chosen_app.eq_ignore_ascii_case(&self.cached_app)
+                            }
+                        }
+                    }
+                    None => false,
+                };
+                if !same_session {
                     self.detach_session();
                     let pd = self.props_dirty.clone();
                     let handler = TypedEventHandler::<
@@ -728,8 +736,22 @@ mod imp {
                             self.cached_title = title;
                             self.cached_artist = artist;
                             self.cached_album = album;
-                            self.cached_thumb_sig =
-                                hash_sig(&self.cached_title, &self.cached_artist, thumb_size);
+                            // Do not cache a non-zero sig for skipped (>512KB) or empty covers;
+                            // otherwise the UI never receives it and re-polls properties every tick.
+                            self.cached_thumb_sig = if thumb_size > 0
+                                && thumb_size <= 512 * 1024
+                                && (thumbnail_raw.is_some()
+                                    || caller_thumb_sig
+                                        == Some(hash_sig(
+                                            &self.cached_title,
+                                            &self.cached_artist,
+                                            thumb_size,
+                                        )))
+                            {
+                                hash_sig(&self.cached_title, &self.cached_artist, thumb_size)
+                            } else {
+                                0
+                            };
                         }
                     }
                 }
@@ -742,7 +764,6 @@ mod imp {
                 artist: self.cached_artist.clone(),
                 album: self.cached_album.clone(),
                 app: self.cached_app.clone(),
-                position,
                 duration,
                 playing,
                 playback_rate,

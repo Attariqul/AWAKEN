@@ -1,7 +1,4 @@
-use crate::models::{
-    Alarm, IslandNotificationItem, MediaPrivacyStatus, NotchToastPayload, NotificationAccessInfo,
-    NotificationAppRule,
-};
+use crate::models::{Alarm, IslandNotificationItem, MediaPrivacyStatus, NotchToastPayload};
 use std::sync::{
     atomic::{AtomicIsize, Ordering},
     mpsc::{self, Receiver, Sender},
@@ -41,28 +38,25 @@ pub enum HudKind {
     Brightness { pct: u8 },
     Charger { plugged: bool, battery_pct: Option<u8> },
     AudioDevice { name: String, is_bluetooth: bool, battery_pct: Option<u8> },
-    Download { name: String, bytes: u64, count: usize },
 }
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     DataChanged,
+    ScreenTimeUpdated,
     AiTokensUpdated,
     MediaPrivacyChanged(MediaPrivacyStatus),
     AlarmRing(Alarm),
     AlarmCleared(String),
-    NotificationAdded(IslandNotificationItem),
     NotificationsUpdated(Vec<IslandNotificationItem>),
     NotchToast(NotchToastPayload),
-    NotificationAccessChanged(NotificationAccessInfo),
-    NotificationRulesUpdated(Vec<NotificationAppRule>),
+    NotificationAccessChanged,
+    NotificationRulesUpdated,
     RemoteAlarmDismissed(String),
     RemoteDataUpdated,
     Shortcut(ShortcutAction),
-    OpenConsole(Option<ConsoleTab>),
     SettingsChanged,
-    VolumeKeyPressed(u32),
-    Hud(HudKind),
+    VolumeKeyPressed,
     DiscordJockie(crate::discord_jockie::DiscordJockieEvent),
     RequestExit,
 }

@@ -613,6 +613,11 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                                             ),
                                             onPressed: () async {
                                               await ref
+                                                  .read(lanSyncServerProvider)
+                                                  .disconnectPeer(
+                                                    device.deviceId,
+                                                  );
+                                              await ref
                                                   .read(secretStoreProvider)
                                                   .deleteSecret(
                                                     device.deviceId,

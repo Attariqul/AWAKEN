@@ -5,8 +5,8 @@ use crate::app_core::IslandSettings;
 use crate::events::{ConsoleTab, HudKind};
 use crate::gfx::{
     copy_premul_rgba_to_bgra, date_label_id, format_compact_rupiah, format_usd, hhmm_now,
-    hhmmss_now, provider_color, provider_short_label, today_weekday_1_7, weekday_short_id, Canvas,
-    FontBook, FontFace, IconKind, Rgba, ThemePalette,
+    hhmmss_now, point_in, provider_color, provider_short_label, today_weekday_1_7,
+    weekday_short_id, Canvas, FontBook, FontFace, IconKind, Rgba, ThemePalette,
 };
 use crate::lyrics::{active_lyric_index, LyricLine};
 use crate::models::{
@@ -1002,18 +1002,6 @@ impl IslandRenderer {
         });
     }
 
-    fn draw_eq_bars(&self, c: &mut Canvas<'_>, x: f32, cy: f32, phase: f32, color: Rgba, playing: bool) {
-        for i in 0..3 {
-            let amp = if playing {
-                0.35 + 0.65 * ((phase * 1.15 + i as f32 * 1.7).sin() * 0.5 + 0.5)
-            } else {
-                0.28
-            };
-            let bh = (4.0 + amp * 9.0).clamp(3.0, 13.0);
-            c.fill_rrect(x + i as f32 * 4.2, cy - bh * 0.5, 2.6, bh, 1.3, color);
-        }
-    }
-
     fn draw_cover_or_music(
         &self,
         c: &mut Canvas<'_>,
@@ -1152,17 +1140,6 @@ impl IslandRenderer {
                     c.fill_rrect(x + w - 54.0, cy - 9.0, 40.0, 18.0, 9.0, Rgba::hex(0x1F1F24, 255));
                     c.draw_text_centered(&mut self.fonts, &format!("{p}%"), x + w - 34.0, cy + 3.5, FontFace::GeistSemi, 10.0, col);
                 }
-            }
-            HudKind::Download { name, bytes, count } => {
-                let col = Rgba::hex(0x38BDF8, 255);
-                c.draw_icon(IconKind::Download, x + 24.0, cy, 15.0, col);
-                let label = if *count > 1 {
-                    format!("{name} (+{})", count - 1)
-                } else {
-                    name.clone()
-                };
-                c.draw_text_ellipsized(&mut self.fonts, &label, x + 44.0, cy + 4.0, FontFace::InterSemi, 11.5, w - 122.0, Rgba::hex(0xF8FAFC, 255));
-                c.draw_text_centered(&mut self.fonts, &format_bytes(*bytes), x + w - 42.0, cy + 4.0, FontFace::GeistSemi, 10.5, col);
             }
         }
     }
@@ -3129,20 +3106,4 @@ impl IslandRenderer {
         );
         c.draw_icon(icon, x + sz * 0.5, y + sz * 0.5, sz * 0.52, fg);
     }
-}
-
-fn point_in(pt: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) -> bool {
-    match pt {
-        Some((px, py)) => px >= x && px <= x + w && py >= y && py <= y + h,
-        None => false,
-    }
-}
-
-pub fn hit_test(hits: &[HitRect], x: f32, y: f32) -> Option<IslandAction> {
-    for h in hits {
-        if x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h {
-            return Some(h.action.clone());
-        }
-    }
-    None
 }

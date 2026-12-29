@@ -314,14 +314,6 @@ pub struct NotchToastPayload {
     pub timestamp: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct NotchHitRect {
-    pub left: f64,
-    pub top: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaPrivacyStatus {
     pub mic_active: bool,

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::win_sys;
 use chrono::{Datelike, Local, Timelike};
 use fontdue::{Font, FontSettings};
@@ -75,9 +73,7 @@ pub struct ThemePalette {
     pub accent: Rgba,
     pub accent_soft: Rgba,
     pub warning: Rgba,
-    pub warning_soft: Rgba,
     pub danger: Rgba,
-    pub danger_soft: Rgba,
     pub text_primary: Rgba,
     pub text_secondary: Rgba,
     pub text_muted: Rgba,
@@ -101,9 +97,7 @@ impl ThemePalette {
             accent: Rgba::hex(0x22C55E, 255),
             accent_soft: Rgba::hex(0x0E2419, 255),
             warning: Rgba::hex(0xF59E0B, 255),
-            warning_soft: Rgba::hex(0x2B200B, 255),
             danger: Rgba::hex(0xEF4444, 255),
-            danger_soft: Rgba::hex(0x2A1416, 255),
             text_primary: Rgba::hex(0xFAFAFA, 255),
             text_secondary: Rgba::hex(0xA1A1AA, 255),
             text_muted: Rgba::hex(0x71717A, 255),
@@ -127,9 +121,7 @@ impl ThemePalette {
             accent: Rgba::hex(0x16A34A, 255),
             accent_soft: Rgba::hex(0xDCFCE7, 255),
             warning: Rgba::hex(0xD97706, 255),
-            warning_soft: Rgba::hex(0xFEF3C7, 255),
             danger: Rgba::hex(0xDC2626, 255),
-            danger_soft: Rgba::hex(0xFEE2E2, 255),
             text_primary: Rgba::hex(0x09090B, 255),
             text_secondary: Rgba::hex(0x52525B, 255),
             text_muted: Rgba::hex(0x71717A, 255),
@@ -326,21 +318,13 @@ pub enum IconKind {
     Expand,
     Close,
     Check,
-    Trash,
     Refresh,
     Plus,
     ChevronLeft,
     ChevronRight,
     ChevronUp,
     Download,
-    Upload,
-    Shield,
     Lock,
-    Sun,
-    Moon,
-    Monitor,
-    Home,
-    Sparkles,
     Music,
     Play,
     Pause,
@@ -362,11 +346,17 @@ pub enum IconKind {
     Minus,
     MoreDots,
     SwitchArrows,
-    PillShape,
     Search,
     InfoCircle,
     GridDashboard,
     SidebarToggle,
+}
+
+pub fn point_in(pt: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) -> bool {
+    match pt {
+        Some((px, py)) => px >= x && px <= x + w && py >= y && py <= y + h,
+        None => false,
+    }
 }
 
 pub fn rrect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -604,10 +594,6 @@ impl<'a> Canvas<'a> {
         self.fill_rrect(knob_x, y + 2.8, 16.4 + stretch, 16.4, 8.2, knob);
     }
 
-    pub fn draw_toggle_switch(&mut self, x: f32, y: f32, on: bool, pal: &ThemePalette) {
-        self.draw_toggle_switch_animated(x, y, if on { 1.0 } else { 0.0 }, pal);
-    }
-
     pub fn fill_vertical_gradient_path(
         &mut self,
         path: &Path,
@@ -683,19 +669,6 @@ impl<'a> Canvas<'a> {
             let b = (accent.2 * (1.0 - 0.16 * (1.0 - t)) + 230.0 * 0.16 * (1.0 - t)).min(255.0) as u8;
             self.fill_rrect(x + (i as f32) * pitch, cy - bh * 0.5, bw, bh, bw * 0.5, Rgba::new(r, g, b, 248));
         }
-    }
-
-    /// 6-bar rounded mint/teal waveform equalizer modeled directly on Luna Land.
-    pub fn draw_waveform_6(&mut self, x: f32, cy: f32, phase: f32, playing: bool, sc: f32) {
-        let offsets = [0.3f32, 1.4, 2.55, 3.65, 4.8, 5.9];
-        let env = [0.55f32, 0.92, 1.0, 0.78, 0.95, 0.52];
-        let mut levels = [0.0f32; 6];
-        if playing {
-            for i in 0..6 {
-                levels[i] = env[i] * (0.24 + 0.76 * (phase * 1.15 + offsets[i]).sin().abs());
-            }
-        }
-        self.draw_waveform_6_bars(x, cy, &levels, sc);
     }
 
     pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: Rgba) {
@@ -821,7 +794,7 @@ impl<'a> Canvas<'a> {
             let g = fonts.glyph(face, real_px, ch);
             let gx = cursor_x.round() as i32 + g.xmin;
             let gy = base_y.round() as i32 - g.height as i32 - g.ymin;
-            if g.width > 0 && g.height > 0 {
+            if g.width > 0 && g.height > 0 && g.bitmap.len() >= g.width.saturating_mul(g.height) {
                 for row in 0..g.height {
                     let dy = gy + row as i32;
                     if dy < 0 || dy >= fb_h {
@@ -925,7 +898,7 @@ impl<'a> Canvas<'a> {
             let cb = color.b as u32;
             let gx = cursor_x.round() as i32 + g.xmin;
             let gy = base_y.round() as i32 - g.height as i32 - g.ymin;
-            if g.width > 0 && g.height > 0 {
+            if g.width > 0 && g.height > 0 && g.bitmap.len() >= g.width.saturating_mul(g.height) {
                 for row in 0..g.height {
                     let dy = gy + row as i32;
                     if dy < 0 || dy >= fb_h {
@@ -1208,11 +1181,6 @@ impl<'a> Canvas<'a> {
                 self.draw_line(cx - r * 0.7, cy + r * 0.05, cx - r * 0.15, cy + r * 0.58, sw * 1.15, color);
                 self.draw_line(cx - r * 0.15, cy + r * 0.58, cx + r * 0.76, cy - r * 0.52, sw * 1.15, color);
             }
-            IconKind::Trash => {
-                self.draw_line(cx - r * 0.75, cy - r * 0.52, cx + r * 0.75, cy - r * 0.52, sw, color);
-                self.draw_line(cx - r * 0.25, cy - r * 0.78, cx + r * 0.25, cy - r * 0.78, sw, color);
-                self.stroke_rrect(cx - r * 0.55, cy - r * 0.52, r * 1.1, r * 1.32, r * 0.15, sw, color);
-            }
             IconKind::Refresh => {
                 self.fill_arc_ring(cx, cy, r * 0.68, sw, -2.5, 1.9, color);
                 self.draw_line(cx + r * 0.22, cy - r * 0.78, cx + r * 0.68, cy - r * 0.58, sw, color);
@@ -1240,60 +1208,9 @@ impl<'a> Canvas<'a> {
                 self.draw_line(cx + r * 0.42, cy - r * 0.08, cx, cy + r * 0.36, sw, color);
                 self.draw_line(cx - r * 0.75, cy + r * 0.72, cx + r * 0.75, cy + r * 0.72, sw, color);
             }
-            IconKind::Upload => {
-                self.draw_line(cx, cy + r * 0.36, cx, cy - r * 0.72, sw, color);
-                self.draw_line(cx - r * 0.42, cy - r * 0.32, cx, cy - r * 0.75, sw, color);
-                self.draw_line(cx + r * 0.42, cy - r * 0.32, cx, cy - r * 0.75, sw, color);
-                self.draw_line(cx - r * 0.75, cy + r * 0.72, cx + r * 0.75, cy + r * 0.72, sw, color);
-            }
-            IconKind::Shield => {
-                let s = self.scale;
-                let mut pb = PathBuilder::new();
-                pb.move_to(cx * s, (cy - r * 0.88) * s);
-                pb.line_to((cx + r * 0.75) * s, (cy - r * 0.56) * s);
-                pb.line_to((cx + r * 0.65) * s, (cy + r * 0.12) * s);
-                pb.quad_to((cx + r * 0.45) * s, (cy + r * 0.66) * s, cx * s, (cy + r * 0.9) * s);
-                pb.quad_to((cx - r * 0.45) * s, (cy + r * 0.66) * s, (cx - r * 0.65) * s, (cy + r * 0.12) * s);
-                pb.line_to((cx - r * 0.75) * s, (cy - r * 0.56) * s);
-                pb.close();
-                if let Some(p) = pb.finish() {
-                    let st = Stroke { width: sw * s, ..Default::default() };
-                    self.pm.stroke_path(&p, &self.apply_alpha(color).to_paint(), &st, Transform::identity(), None);
-                }
-            }
             IconKind::Lock => {
                 self.stroke_rrect(cx - r * 0.62, cy - r * 0.08, r * 1.24, r * 0.96, r * 0.22, sw, color);
                 self.fill_arc_ring(cx, cy - r * 0.12, r * 0.40, sw, std::f32::consts::PI, std::f32::consts::TAU, color);
-            }
-            IconKind::Sun => {
-                self.fill_circle(cx, cy, r * 0.40, color);
-                for i in 0..8 {
-                    let a = (i as f32) * std::f32::consts::FRAC_PI_4;
-                    self.draw_line(
-                        cx + a.cos() * r * 0.64,
-                        cy + a.sin() * r * 0.64,
-                        cx + a.cos() * r * 0.94,
-                        cy + a.sin() * r * 0.94,
-                        sw,
-                        color,
-                    );
-                }
-            }
-            IconKind::Moon => {
-                self.fill_arc_ring(cx + r * 0.15, cy, r * 0.68, sw * 1.3, 0.9, 5.2, color);
-            }
-            IconKind::Monitor => {
-                self.stroke_rrect(cx - r * 0.88, cy - r * 0.68, r * 1.76, r * 1.12, r * 0.16, sw, color);
-                self.draw_line(cx, cy + r * 0.44, cx, cy + r * 0.78, sw, color);
-                self.draw_line(cx - r * 0.42, cy + r * 0.78, cx + r * 0.42, cy + r * 0.78, sw, color);
-            }
-            IconKind::Home => {
-                self.draw_line(cx - r * 0.85, cy - r * 0.05, cx, cy - r * 0.82, sw, color);
-                self.draw_line(cx, cy - r * 0.82, cx + r * 0.85, cy - r * 0.05, sw, color);
-                self.stroke_rrect(cx - r * 0.58, cy - r * 0.18, r * 1.16, r * 0.98, r * 0.12, sw, color);
-            }
-            IconKind::Sparkles => {
-                self.draw_ai_provider_icon("gemini", cx, cy, size, false);
             }
             IconKind::Music => {
                 self.fill_circle(cx - r * 0.42, cy + r * 0.48, r * 0.28, color);
@@ -1495,10 +1412,6 @@ impl<'a> Canvas<'a> {
                 self.draw_line(cx - r * 0.24, cy - r * 0.04, cx - r * 0.68, cy + r * 0.34, sw, color);
                 self.draw_line(cx - r * 0.24, cy + r * 0.72, cx - r * 0.68, cy + r * 0.34, sw, color);
             }
-            IconKind::PillShape => {
-                self.stroke_rrect(cx - r * 0.90, cy - r * 0.44, r * 1.80, r * 0.88, r * 0.44, sw, color);
-                self.fill_circle(cx + r * 0.42, cy, r * 0.16, color);
-            }
             IconKind::Search => {
                 self.stroke_circle(cx - r * 0.14, cy - r * 0.14, r * 0.56, sw, color);
                 self.draw_line(cx + r * 0.28, cy + r * 0.28, cx + r * 0.80, cy + r * 0.80, sw, color);
@@ -1565,33 +1478,45 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn draw_qr_code(&mut self, payload: &str, x: f32, y: f32, size: f32) {
-        self.fill_rrect(x, y, size, size, 10.0, Rgba::hex(0xFFFFFF, 255));
-        let Ok(code) = QrCode::new(payload.as_bytes()) else {
-            return;
-        };
-        let modules = code.width();
-        if modules == 0 {
-            return;
+        if let Some(pm) = rasterize_qr_pixmap(payload, (size * self.scale).round().max(16.0) as u32) {
+            self.draw_rounded_premul_rgba(pm.data(), pm.width(), pm.height(), x, y, size, size, 10.0);
+        } else {
+            self.fill_rrect(x, y, size, size, 10.0, Rgba::hex(0xFFFFFF, 255));
         }
-        let pad = 10.0f32;
-        let inner = (size - pad * 2.0).max(16.0);
-        let cell = inner / modules as f32;
-        let dark = Rgba::hex(0x0F172A, 255);
-        for row in 0..modules {
-            for col in 0..modules {
-                if code[(col, row)] == QrColor::Dark {
-                    self.fill_rrect(
-                        x + pad + col as f32 * cell,
-                        y + pad + row as f32 * cell,
-                        cell + 0.15,
-                        cell + 0.15,
-                        0.0,
-                        dark,
-                    );
-                }
+    }
+}
+
+pub fn rasterize_qr_pixmap(payload: &str, px_size: u32) -> Option<Pixmap> {
+    let sz = px_size.max(32);
+    let mut pm = Pixmap::new(sz, sz)?;
+    let mut c = Canvas::new(&mut pm, 1.0);
+    c.fill_rrect(0.0, 0.0, sz as f32, sz as f32, 10.0, Rgba::hex(0xFFFFFF, 255));
+    let Ok(code) = QrCode::new(payload.as_bytes()) else {
+        return Some(pm);
+    };
+    let modules = code.width();
+    if modules == 0 {
+        return Some(pm);
+    }
+    let pad = (sz as f32 * (10.0 / 174.0)).max(4.0);
+    let inner = (sz as f32 - pad * 2.0).max(16.0);
+    let cell = inner / modules as f32;
+    let dark = Rgba::hex(0x0F172A, 255);
+    for row in 0..modules {
+        for col in 0..modules {
+            if code[(col, row)] == QrColor::Dark {
+                c.fill_rrect(
+                    pad + col as f32 * cell,
+                    pad + row as f32 * cell,
+                    cell + 0.15,
+                    cell + 0.15,
+                    0.0,
+                    dark,
+                );
             }
         }
     }
+    Some(pm)
 }
 
 /// Copies premultiplied RGBA (`tiny-skia::Pixmap::data()`) into Win32 premultiplied BGRA DIB memory.

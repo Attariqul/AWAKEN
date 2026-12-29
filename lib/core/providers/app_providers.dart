@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,9 +8,6 @@ import '../crypto/aes_hmac_crypto.dart';
 import '../crypto/crypto_provider.dart';
 import '../crypto/secret_store.dart';
 import '../database/app_database.dart';
-import '../desktop/desktop_island_channel.dart';
-import '../../features/island/desktop_island_controller.dart';
-import '../../features/island/desktop_island_models.dart';
 import '../../data/models/ai_token_models.dart';
 import '../../data/models/alarm_model.dart';
 import '../../data/models/budget_model.dart';
@@ -117,9 +115,11 @@ final excelScheduleImporterProvider = Provider<ExcelScheduleImporter>(
   (ref) => const ExcelScheduleImporter(),
 );
 
-final aiTokenServiceProvider = Provider<AiTokenService>(
-  (ref) => AiTokenService(ref.watch(aiTokenRepositoryProvider)),
-);
+final aiTokenServiceProvider = Provider<AiTokenService>((ref) {
+  final service = AiTokenService(ref.watch(aiTokenRepositoryProvider));
+  ref.onDispose(service.dispose);
+  return service;
+});
 
 final screenTimeServiceProvider = Provider<ScreenTimeService>(
   (ref) => ScreenTimeService(ref.watch(screenTimeRepositoryProvider)),
@@ -139,7 +139,20 @@ final lanSyncServerProvider = Provider<LanSyncServer>((ref) {
     syncRepository: ref.watch(syncRepositoryProvider),
     crypto: ref.watch(cryptoProvider),
     secretStore: ref.watch(secretStoreProvider),
-    onDataMerged: () => invalidateAllDataContainer(ref),
+    onDataMerged: () {
+      invalidateAllDataContainer(ref);
+      unawaited(
+        (() async {
+          try {
+            final alarms = await ref.read(alarmRepositoryProvider).getAlarms();
+            final quiet = await ref.read(quietHoursProvider.future);
+            await ref
+                .read(alarmSchedulerProvider)
+                .syncScheduledAlarms(alarms, quietHours: quiet);
+          } catch (_) {}
+        })(),
+      );
+    },
   );
   ref.onDispose(() {
     server.dispose();
@@ -177,23 +190,6 @@ final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.dark);
 final syncHostActiveProvider = StateProvider<bool>((ref) => false);
 
 final connectedWsPeerIdProvider = StateProvider<String?>((ref) => null);
-
-final desktopIslandBridgeProvider = Provider<DesktopIslandBridge>(
-  (ref) => MethodChannelDesktopIslandBridge(),
-);
-
-final desktopIslandInitialModeProvider = Provider<DesktopWindowMode>(
-  (ref) => DesktopWindowMode.fullWindow,
-);
-
-final desktopIslandControllerProvider =
-    StateNotifierProvider<DesktopIslandController, DesktopIslandState>((ref) {
-  return DesktopIslandController(
-    ref,
-    ref.watch(desktopIslandBridgeProvider),
-    initialMode: ref.watch(desktopIslandInitialModeProvider),
-  );
-});
 
 // ---------------------------------------------------------------------------
 // Reactive Data Providers

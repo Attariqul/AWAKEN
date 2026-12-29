@@ -192,7 +192,8 @@ class LanSyncClient implements SyncTransport {
       );
     }
 
-    final localDelta = await syncRepository.getLocalDelta(peer.lastSyncAt);
+    final overlapSince = SyncRepository.subtractWatermarkOverlap(peer.lastSyncAt);
+    final localDelta = await syncRepository.getLocalDelta(overlapSince);
     final pushedCount = _countTableRows(localDelta);
 
     final nowUtc = _nowUtc();

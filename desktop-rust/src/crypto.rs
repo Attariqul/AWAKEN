@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Mutex;
 use x25519_dalek::{PublicKey, StaticSecret};
+
+static SECRETS_FILE_LOCK: Mutex<()> = Mutex::new(());
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -219,42 +222,61 @@ pub fn encrypt_backup_json(passphrase: &str, plaintext_json: &str) -> Result<Str
         return Err("Passphrase minimal 6 karakter.".into());
     }
     let mut salt = [0u8; 16];
-    let mut iv = [0u8; 12];
     OsRng.fill_bytes(&mut salt);
-    OsRng.fill_bytes(&mut iv);
     let iterations = 100_000u32;
 
     let mut key = [0u8; 32];
     pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), &salt, iterations, &mut key);
 
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
-    let mut combined = cipher
-        .encrypt(Nonce::from_slice(&iv), plaintext_json.as_bytes())
-        .map_err(|_| "Enkripsi backup gagal.".to_string())?;
-    let tag = combined.split_off(combined.len() - 16);
+    let env = encrypt_and_sign(
+        &key,
+        "BACKUP",
+        "/awaken/backup/v1",
+        plaintext_json,
+        chrono::Utc::now().timestamp(),
+    )?;
 
     let out = serde_json::json!({
-        "format": "awaken_encrypted_backup_v1",
-        "kdf": "pbkdf2_sha256",
-        "iterations": iterations,
+        "format": "awaken-encrypted-backup-v1",
         "salt": STANDARD.encode(salt),
-        "iv": STANDARD.encode(iv),
-        "ciphertext": STANDARD.encode(&combined),
-        "tag": STANDARD.encode(&tag),
+        "iterations": iterations,
+        "envelope": env,
     });
     Ok(out.to_string())
 }
 
 pub fn decrypt_backup_json(passphrase: &str, backup_json: &str) -> Result<String, String> {
+    if passphrase.is_empty() {
+        return Err("Passphrase tidak boleh kosong.".into());
+    }
     let parsed: serde_json::Value =
         serde_json::from_str(backup_json).map_err(|_| "JSON backup tidak valid.".to_string())?;
-    let iters = parsed["iterations"].as_u64().unwrap_or(100_000) as u32;
-    if !(10_000..=1_000_000).contains(&iters) {
+    let iters_u64 = parsed["iterations"]
+        .as_u64()
+        .ok_or_else(|| "Iterasi KDF backup tidak valid.".to_string())?;
+    if !(1_000..=500_000).contains(&iters_u64) {
         return Err("Iterasi KDF backup di luar batas aman.".into());
     }
+    let iters = iters_u64 as u32;
     let salt = STANDARD
         .decode(parsed["salt"].as_str().unwrap_or(""))
         .map_err(|_| "Salt backup tidak valid.".to_string())?;
+    if salt.len() != 16 {
+        return Err("Panjang salt backup harus 16 byte.".into());
+    }
+
+    let mut key = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), &salt, iters, &mut key);
+
+    // Unified cross-platform envelope format (awaken-encrypted-backup-v1)
+    if let Some(env_val) = parsed.get("envelope") {
+        let env: EncryptedEnvelope = serde_json::from_value(env_val.clone())
+            .map_err(|_| "Envelope backup tidak valid.".to_string())?;
+        return verify_and_decrypt(&key, "BACKUP", "/awaken/backup/v1", &env)
+            .map_err(|_| "Passphrase salah atau file backup rusak.".to_string());
+    }
+
+    // Backward-compatible legacy Desktop flat format (awaken_encrypted_backup_v1)
     let iv = STANDARD
         .decode(parsed["iv"].as_str().unwrap_or(""))
         .map_err(|_| "IV backup tidak valid.".to_string())?;
@@ -264,13 +286,11 @@ pub fn decrypt_backup_json(passphrase: &str, backup_json: &str) -> Result<String
     let tag = STANDARD
         .decode(parsed["tag"].as_str().unwrap_or(""))
         .map_err(|_| "Tag backup tidak valid.".to_string())?;
-    if iv.len() != 12 {
-        return Err("Panjang IV backup tidak valid.".into());
+    if iv.len() != 12 || tag.len() != 16 {
+        return Err("Panjang IV/tag backup tidak valid.".into());
     }
     cipher_bytes.extend_from_slice(&tag);
 
-    let mut key = [0u8; 32];
-    pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), &salt, iters, &mut key);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let clear = cipher
         .decrypt(Nonce::from_slice(&iv), cipher_bytes.as_slice())
@@ -279,26 +299,59 @@ pub fn decrypt_backup_json(passphrase: &str, backup_json: &str) -> Result<String
 }
 
 // -------------------------------------------------------------------------
-// Secret Store (Windows Credential Manager via keyring + fallback JSON in D:\...\data)
+// Secret Store (Windows Credential Manager via keyring; atomic fallback file only on failure)
 // -------------------------------------------------------------------------
+fn scrub_fallback_entry(fallback_path: &Path, key: &str) {
+    let _guard = match SECRETS_FILE_LOCK.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if !fallback_path.exists() {
+        return;
+    }
+    let mut map = read_fallback_map_unlocked(fallback_path);
+    if map.remove(key).is_some() {
+        if map.is_empty() {
+            let _ = std::fs::remove_file(fallback_path);
+        } else {
+            let _ = write_fallback_map_atomic_unlocked(fallback_path, &map);
+        }
+    }
+}
+
+fn save_fallback_entry(fallback_path: &Path, key: &str, b64: String) -> Result<(), String> {
+    let _guard = match SECRETS_FILE_LOCK.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if let Some(parent) = fallback_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut map = read_fallback_map_unlocked(fallback_path);
+    map.insert(key.to_string(), b64);
+    write_fallback_map_atomic_unlocked(fallback_path, &map)
+}
+
+fn read_fallback_entry(fallback_path: &Path, key: &str) -> Option<String> {
+    let _guard = match SECRETS_FILE_LOCK.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    read_fallback_map_unlocked(fallback_path).remove(key)
+}
+
 pub fn save_peer_secret(fallback_path: &Path, device_id: &str, secret: &[u8; 32]) -> Result<(), String> {
     let b64 = STANDARD.encode(secret);
     let keyring_ok = keyring::Entry::new("com.nerium.awaken.desktop", device_id)
         .map(|e| e.set_password(&b64).is_ok())
         .unwrap_or(false);
 
-    if let Some(parent) = fallback_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if keyring_ok {
+        // Never persist plaintext fallback when Credential Manager succeeded; scrub stale entry.
+        scrub_fallback_entry(fallback_path, device_id);
+        return Ok(());
     }
-    let mut map = read_fallback_map(fallback_path);
-    map.insert(device_id.to_string(), b64);
-    let fallback_res = write_fallback_map(fallback_path, &map);
-
-    if keyring_ok || fallback_res.is_ok() {
-        Ok(())
-    } else {
-        fallback_res
-    }
+    save_fallback_entry(fallback_path, device_id, b64)
 }
 
 pub fn read_peer_secret(fallback_path: &Path, device_id: &str) -> Option<[u8; 32]> {
@@ -313,8 +366,7 @@ pub fn read_peer_secret(fallback_path: &Path, device_id: &str) -> Option<[u8; 32
             }
         }
     }
-    let map = read_fallback_map(fallback_path);
-    let b64 = map.get(device_id)?;
+    let b64 = read_fallback_entry(fallback_path, device_id)?;
     let bytes = STANDARD.decode(b64).ok()?;
     if bytes.len() == 32 {
         let mut out = [0u8; 32];
@@ -328,22 +380,40 @@ pub fn delete_peer_secret(fallback_path: &Path, device_id: &str) {
     if let Ok(e) = keyring::Entry::new("com.nerium.awaken.desktop", device_id) {
         let _ = e.delete_credential();
     }
-    let mut map = read_fallback_map(fallback_path);
-    if map.remove(device_id).is_some() {
-        let _ = write_fallback_map(fallback_path, &map);
-    }
+    scrub_fallback_entry(fallback_path, device_id);
 }
 
-fn read_fallback_map(path: &Path) -> HashMap<String, String> {
+fn read_fallback_map_unlocked(path: &Path) -> HashMap<String, String> {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn write_fallback_map(path: &Path, map: &HashMap<String, String>) -> Result<(), String> {
+fn write_fallback_map_atomic_unlocked(path: &Path, map: &HashMap<String, String>) -> Result<(), String> {
+    use std::io::Write;
     let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(".secrets.json");
+    let tmp_name = format!("{file_name}.tmp.{}.{}", std::process::id(), uuid::Uuid::new_v4());
+    let tmp_path = path.with_file_name(tmp_name);
+    let write_res = (|| -> Result<(), String> {
+        let mut f = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 pub fn save_named_secret(fallback_path: &Path, key: &str, value: &str) -> Result<(), String> {
@@ -352,18 +422,11 @@ pub fn save_named_secret(fallback_path: &Path, key: &str, value: &str) -> Result
         .map(|e| e.set_password(&b64).is_ok())
         .unwrap_or(false);
 
-    if let Some(parent) = fallback_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if keyring_ok {
+        scrub_fallback_entry(fallback_path, key);
+        return Ok(());
     }
-    let mut map = read_fallback_map(fallback_path);
-    map.insert(key.to_string(), b64);
-    let fallback_res = write_fallback_map(fallback_path, &map);
-
-    if keyring_ok || fallback_res.is_ok() {
-        Ok(())
-    } else {
-        fallback_res
-    }
+    save_fallback_entry(fallback_path, key, b64)
 }
 
 pub fn read_named_secret(fallback_path: &Path, key: &str) -> Option<String> {
@@ -376,8 +439,7 @@ pub fn read_named_secret(fallback_path: &Path, key: &str) -> Option<String> {
             }
         }
     }
-    let map = read_fallback_map(fallback_path);
-    let b64 = map.get(key)?;
+    let b64 = read_fallback_entry(fallback_path, key)?;
     let bytes = STANDARD.decode(b64).ok()?;
     String::from_utf8(bytes).ok()
 }
@@ -386,10 +448,7 @@ pub fn delete_named_secret(fallback_path: &Path, key: &str) {
     if let Ok(e) = keyring::Entry::new("com.nerium.awaken.desktop", key) {
         let _ = e.delete_credential();
     }
-    let mut map = read_fallback_map(fallback_path);
-    if map.remove(key).is_some() {
-        let _ = write_fallback_map(fallback_path, &map);
-    }
+    scrub_fallback_entry(fallback_path, key);
 }
 
 pub fn mask_api_key(key: &str) -> String {

@@ -26,17 +26,14 @@ mod host {
     use crate::console_win;
     use crate::events::{AppEvent, ShortcutAction, WM_APP_EVENT};
     use crate::win32_notch;
+    use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{
-        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-        CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-        HBITMAP, HDC, ReleaseDC, SelectObject,
-    };
+    use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GetDC, ReleaseDC};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Power::{
         RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
@@ -138,6 +135,19 @@ mod host {
             devices: Vec<AudioOutputDevice>,
             vol: Option<(f32, bool)>,
         },
+        DownloadsAudio {
+            downloads: Vec<win_sys::ActiveDownload>,
+            default_audio: Option<AudioOutputDevice>,
+        },
+    }
+
+    struct MenuSnapshot {
+        notch_mode: bool,
+        ultra_mini: bool,
+        monitor_mode: String,
+        is_dark: bool,
+        fullscreen_auto_hide: bool,
+        auto_start: bool,
     }
 
     const MENU_CONSOLE: usize = 1001;
@@ -150,71 +160,6 @@ mod host {
     const MENU_MINI: usize = 1008;
     const MENU_QUIT: usize = 1009;
 
-    struct DibSurface {
-        hdc: HDC,
-        hbmp: HBITMAP,
-        prev: *mut c_void,
-        bits: *mut u8,
-        w: u32,
-        h: u32,
-    }
-
-    impl DibSurface {
-        unsafe fn new(w: u32, h: u32) -> Option<Self> {
-            let screen = GetDC(ptr::null_mut());
-            let hdc = CreateCompatibleDC(screen);
-            ReleaseDC(ptr::null_mut(), screen);
-            if hdc.is_null() {
-                return None;
-            }
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w as i32,
-                    biHeight: -(h as i32), // Top-down DIB matches tiny-skia
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    biSizeImage: 0,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                },
-                bmiColors: [std::mem::zeroed(); 1],
-            };
-            let mut bits: *mut c_void = ptr::null_mut();
-            let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-            if hbmp.is_null() || bits.is_null() {
-                DeleteDC(hdc);
-                return None;
-            }
-            let prev = SelectObject(hdc, hbmp);
-            Some(Self {
-                hdc,
-                hbmp,
-                prev,
-                bits: bits as *mut u8,
-                w,
-                h,
-            })
-        }
-
-        fn slice_mut(&mut self) -> &mut [u8] {
-            unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h * 4) as usize) }
-        }
-    }
-
-    impl Drop for DibSurface {
-        fn drop(&mut self) {
-            unsafe {
-                SelectObject(self.hdc, self.prev);
-                DeleteObject(self.hbmp);
-                DeleteDC(self.hdc);
-            }
-        }
-    }
-
     struct IslandHost {
         core: Arc<AppCore>,
         rx: Receiver<AppEvent>,
@@ -223,9 +168,10 @@ mod host {
         hwnd: HWND,
         vm: IslandViewModel,
         renderer: IslandRenderer,
-        dib: Option<DibSurface>,
+        dib: Option<win_sys::DibSurface>,
         hits: Vec<HitRect>,
         dpi: f32,
+        cached_monitor: Option<(win_sys::MonitorRect, f32)>,
         last_mode: CanvasMode,
         last_frame: Instant,
         was_animating: bool,
@@ -243,7 +189,6 @@ mod host {
         lyric_candidates: Vec<LyricCandidate>,
         lyric_sync_store: LyricSyncStore,
         cpu_sampler: CpuSampler,
-        prev_download_sizes: HashMap<String, u64>,
         last_default_audio_id: String,
         last_ac_plugged: Option<bool>,
         last_brightness_pct: Option<u8>,
@@ -506,9 +451,40 @@ mod host {
                         }
                     }
                     Phase2AsyncMsg::PingResult { host_idx, res } => {
+                        self.vm.ping_busy = false;
                         if host_idx == self.vm.ping_host_idx {
-                            self.vm.ping_busy = false;
                             self.vm.ping_ms = Some(res);
+                        } else {
+                            self.spawn_ping();
+                        }
+                    }
+                    Phase2AsyncMsg::DownloadsAudio {
+                        downloads,
+                        default_audio,
+                    } => {
+                        let prev_count = self.vm.active_downloads.len();
+                        self.vm.active_downloads = downloads;
+                        let changed_dl = self.vm.active_downloads.len() != prev_count
+                            || !self.vm.active_downloads.is_empty();
+                        if let Some(def) = default_audio {
+                            if !self.last_default_audio_id.is_empty()
+                                && self.last_default_audio_id != def.id
+                            {
+                                self.last_default_audio_id = def.id.clone();
+                                self.spawn_audio_refresh();
+                                if self.vm.settings.hud_osd {
+                                    self.vm.push_hud(HudKind::AudioDevice {
+                                        name: def.name,
+                                        is_bluetooth: def.is_bluetooth,
+                                        battery_pct: def.battery_pct,
+                                    });
+                                }
+                            } else if self.last_default_audio_id.is_empty() {
+                                self.last_default_audio_id = def.id;
+                            }
+                        }
+                        if !changed_dl && !(self.vm.expanded && self.vm.active_tab == IslandTab::Controls) {
+                            dirty = false;
                         }
                     }
                     Phase2AsyncMsg::AudioList { devices, vol } => {
@@ -577,8 +553,15 @@ mod host {
                 self.last_mode
             };
             let (lw, lh) = IslandViewModel::canvas_logical_size(mode);
-            let mon = win_sys::resolve_target_monitor(&self.vm.settings.monitor_mode, None);
-            let dpi = win_sys::monitor_dpi_scale(&mon, self.hwnd);
+            let (mon, dpi) = match self.cached_monitor {
+                Some(cached) => cached,
+                None => {
+                    let m = win_sys::resolve_target_monitor(&self.vm.settings.monitor_mode, None);
+                    let d = win_sys::monitor_dpi_scale(&m, self.hwnd);
+                    self.cached_monitor = Some((m, d));
+                    (m, d)
+                }
+            };
             self.dpi = dpi;
             let fb_w = ((lw * dpi).round() as u32).max(16);
             let fb_h = ((lh * dpi).round() as u32).max(16);
@@ -597,7 +580,7 @@ mod host {
                 .map(|d| d.w != fb_w || d.h != fb_h)
                 .unwrap_or(true);
             if need_dib {
-                self.dib = unsafe { DibSurface::new(fb_w, fb_h) };
+                self.dib = unsafe { win_sys::DibSurface::new(fb_w, fb_h) };
             }
             let Some(dib) = self.dib.as_mut() else {
                 return;
@@ -678,58 +661,32 @@ mod host {
             }
         }
 
-        fn show_context_menu(&mut self) {
-            unsafe {
-                let menu = CreatePopupMenu();
-                if menu.is_null() {
-                    return;
-                }
-                let add = |id: usize, text: &str, checked: bool| {
-                    let w = win_sys::wide(text);
-                    let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
-                    AppendMenuW(menu, flags, id, w.as_ptr());
-                };
-                add(MENU_CONSOLE, "Buka Console Penuh", false);
-                AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                add(MENU_SHAPE, "Mode Flush Notch (vs Pill)", self.vm.settings.notch_mode);
-                add(MENU_MINI, "Mode Ultra-Mini", self.vm.ultra_mini);
-                add(MENU_MONITOR, &format!("Ganti Monitor ({})", self.vm.settings.monitor_mode), false);
-                add(MENU_THEME, "Mode Gelap", self.vm.settings.theme_mode != "light");
-                add(MENU_FS_HIDE, "Fullscreen Auto-Hide", self.vm.settings.fullscreen_auto_hide);
-                add(MENU_AUTOSTART, "Jalankan Saat Boot", self.vm.settings.auto_start);
-                AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                add(MENU_SYNC, "Sinkronisasi LAN Sekarang", false);
-                add(MENU_QUIT, "Keluar AWAKEN", false);
+        fn menu_snapshot(&self) -> MenuSnapshot {
+            MenuSnapshot {
+                notch_mode: self.vm.settings.notch_mode,
+                ultra_mini: self.vm.ultra_mini,
+                monitor_mode: self.vm.settings.monitor_mode.clone(),
+                is_dark: self.vm.settings.theme_mode != "light",
+                fullscreen_auto_hide: self.vm.settings.fullscreen_auto_hide,
+                auto_start: self.vm.settings.auto_start,
+            }
+        }
 
-                let mut pt = POINT { x: 0, y: 0 };
-                let _ = GetCursorPos(&mut pt);
-                let _ = SetForegroundWindow(self.hwnd);
-                let cmd = TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
-                    pt.x,
-                    pt.y,
-                    0,
-                    self.hwnd,
-                    ptr::null(),
-                ) as usize;
-                DestroyMenu(menu);
-
-                match cmd {
-                    MENU_CONSOLE => console_win::open_or_focus(self.core.clone(), None),
-                    MENU_SHAPE => self.perform_action(IslandAction::ToggleNotchMode),
-                    MENU_MINI => {
-                        self.vm.ultra_mini = !self.vm.ultra_mini;
-                        self.needs_redraw = true;
-                    }
-                    MENU_MONITOR => self.perform_action(IslandAction::CycleMonitorMode),
-                    MENU_THEME => self.perform_action(IslandAction::ToggleTheme),
-                    MENU_FS_HIDE => self.perform_action(IslandAction::ToggleFullscreenHide),
-                    MENU_AUTOSTART => self.perform_action(IslandAction::ToggleAutostart),
-                    MENU_SYNC => self.perform_action(IslandAction::SyncNow),
-                    MENU_QUIT => self.perform_action(IslandAction::Quit),
-                    _ => {}
+        fn dispatch_menu_cmd(&mut self, cmd: usize) {
+            match cmd {
+                MENU_CONSOLE => console_win::open_or_focus(self.core.clone(), None),
+                MENU_SHAPE => self.perform_action(IslandAction::ToggleNotchMode),
+                MENU_MINI => {
+                    self.vm.ultra_mini = !self.vm.ultra_mini;
+                    self.needs_redraw = true;
                 }
+                MENU_MONITOR => self.perform_action(IslandAction::CycleMonitorMode),
+                MENU_THEME => self.perform_action(IslandAction::ToggleTheme),
+                MENU_FS_HIDE => self.perform_action(IslandAction::ToggleFullscreenHide),
+                MENU_AUTOSTART => self.perform_action(IslandAction::ToggleAutostart),
+                MENU_SYNC => self.perform_action(IslandAction::SyncNow),
+                MENU_QUIT => self.perform_action(IslandAction::Quit),
+                _ => {}
             }
         }
 
@@ -839,6 +796,7 @@ mod host {
                 IslandAction::CycleMonitorMode => {
                     let _ = self.core.cycle_monitor_mode();
                     self.vm.settings = self.core.settings();
+                    self.cached_monitor = None;
                 }
                 IslandAction::ToggleTheme => {
                     let _ = self.core.update_settings(|s| {
@@ -1024,89 +982,108 @@ mod host {
         fn drain_events(&mut self) -> bool {
             let mut dirty = false;
             while let Ok(ev) = self.rx.try_recv() {
-                dirty = true;
                 match ev {
                     AppEvent::DataChanged | AppEvent::AiTokensUpdated | AppEvent::RemoteDataUpdated => {
                         self.sync_snapshot();
+                        dirty = true;
                     }
+                    AppEvent::ScreenTimeUpdated => {}
                     AppEvent::SettingsChanged => {
                         self.vm.settings = self.core.settings();
+                        self.cached_monitor = None;
                         OSD_SUPPRESS_ACTIVE.store(self.vm.settings.hud_osd, Ordering::Relaxed);
+                        dirty = true;
                     }
-                    AppEvent::VolumeKeyPressed(_) => {
+                    AppEvent::VolumeKeyPressed => {
                         if self.vm.settings.hud_osd {
                             unsafe {
                                 let _ = SetTimer(self.hwnd, TIMER_HUD_CHECK, 45, None);
                             }
                         }
                     }
-                    AppEvent::Hud(kind) => {
-                        if self.vm.settings.hud_osd {
-                            self.vm.push_hud(kind);
-                        }
-                    }
                     AppEvent::DiscordJockie(evt) => {
                         if self.vm.settings.discord_jockie_lyrics && self.vm.settings.auto_lyrics {
                             if self.jockie_session.apply_event(evt, Instant::now()) {
                                 self.resolve_and_apply_media();
+                                dirty = true;
                             }
                         }
                     }
                     AppEvent::MediaPrivacyChanged(p) => {
                         self.vm.privacy = p;
+                        dirty = true;
                     }
                     AppEvent::AlarmRing(alarm) => {
                         self.vm.active_alarm = Some(alarm);
                         self.vm.ultra_mini = false;
                         self.show_window();
+                        dirty = true;
                     }
-                    AppEvent::AlarmCleared(_) | AppEvent::RemoteAlarmDismissed(_) => {
-                        self.vm.active_alarm = None;
+                    AppEvent::AlarmCleared(alarm_id) => {
+                        if self.vm.active_alarm.as_ref().map(|a| a.id.as_str())
+                            == Some(alarm_id.as_str())
+                        {
+                            self.vm.active_alarm = None;
+                        }
                         self.sync_snapshot();
+                        dirty = true;
                     }
-                    AppEvent::NotificationAdded(_) => {}
+                    AppEvent::RemoteAlarmDismissed(alarm_id) => {
+                        // Actually stop audio & reset AlarmEngine state (not just hide UI!).
+                        self.core.dismiss_alarm_by_id(&alarm_id, true);
+                        if self.vm.active_alarm.as_ref().map(|a| a.id.as_str())
+                            == Some(alarm_id.as_str())
+                        {
+                            self.vm.active_alarm = None;
+                        }
+                        self.sync_snapshot();
+                        dirty = true;
+                    }
                     AppEvent::NotificationsUpdated(list) => {
                         self.vm.notifications = list;
+                        dirty = true;
                     }
                     AppEvent::NotchToast(toast) => {
                         self.vm.push_toast(toast);
                         self.vm.ultra_mini = false;
+                        dirty = true;
                     }
-                    AppEvent::NotificationAccessChanged(_) | AppEvent::NotificationRulesUpdated(_) => {
+                    AppEvent::NotificationAccessChanged | AppEvent::NotificationRulesUpdated => {
                         self.sync_snapshot();
+                        dirty = true;
                     }
-                    AppEvent::Shortcut(act) => match act {
-                        ShortcutAction::ToggleExpand => {
-                            self.vm.ultra_mini = false;
-                            self.vm.expanded = !self.vm.expanded;
+                    AppEvent::Shortcut(act) => {
+                        match act {
+                            ShortcutAction::ToggleExpand => {
+                                self.vm.ultra_mini = false;
+                                self.vm.expanded = !self.vm.expanded;
+                                if self.vm.settings.monitor_mode == "cursor" {
+                                    self.cached_monitor = None;
+                                }
+                            }
+                            ShortcutAction::ToggleConsole => {
+                                console_win::open_or_focus(self.core.clone(), None);
+                            }
+                            ShortcutAction::SyncNow => {
+                                self.core.sync_all_peers_async(|_| {});
+                            }
+                            ShortcutAction::OpenNotifications => {
+                                self.vm.ultra_mini = false;
+                                self.vm.expanded = true;
+                                self.vm.active_tab = IslandTab::Notifications;
+                            }
+                            ShortcutAction::SnoozeAlarm => {
+                                let _ = self.core.snooze_active_alarm();
+                                self.vm.active_alarm = None;
+                            }
+                            ShortcutAction::DismissAlarm => {
+                                let _ = self.core.dismiss_active_alarm(false, false);
+                                self.vm.active_alarm = None;
+                            }
                         }
-                        ShortcutAction::ToggleConsole => {
-                            console_win::open_or_focus(self.core.clone(), None);
-                        }
-                        ShortcutAction::SyncNow => {
-                            self.core.sync_all_peers_async(|_| {});
-                        }
-                        ShortcutAction::OpenNotifications => {
-                            self.vm.ultra_mini = false;
-                            self.vm.expanded = true;
-                            self.vm.active_tab = IslandTab::Notifications;
-                        }
-                        ShortcutAction::SnoozeAlarm => {
-                            let _ = self.core.snooze_active_alarm();
-                            self.vm.active_alarm = None;
-                        }
-                        ShortcutAction::DismissAlarm => {
-                            let _ = self.core.dismiss_active_alarm(false, false);
-                            self.vm.active_alarm = None;
-                        }
-                    },
-                    AppEvent::OpenConsole(tab) => {
-                        console_win::open_or_focus(self.core.clone(), tab);
+                        dirty = true;
                     }
                     AppEvent::RequestExit => {
-                        unsafe {
-                            DestroyWindow(self.hwnd);
-                        }
                         return false;
                     }
                 }
@@ -1150,55 +1127,125 @@ mod host {
         }
     }
 
+    unsafe fn host_cell(hwnd: HWND) -> Option<&'static RefCell<IslandHost>> {
+        let ptr_val = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if ptr_val == 0 {
+            None
+        } else {
+            Some(&*(ptr_val as *const RefCell<IslandHost>))
+        }
+    }
+
+    unsafe fn run_context_menu(hwnd: HWND, cell: &RefCell<IslandHost>) {
+        let snap = {
+            let Ok(host) = cell.try_borrow() else { return; };
+            host.menu_snapshot()
+        };
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let add = |id: usize, text: &str, checked: bool| {
+            let w = win_sys::wide(text);
+            let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
+            AppendMenuW(menu, flags, id, w.as_ptr());
+        };
+        add(MENU_CONSOLE, "Buka Console Penuh", false);
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        add(MENU_SHAPE, "Mode Flush Notch (vs Pill)", snap.notch_mode);
+        add(MENU_MINI, "Mode Ultra-Mini", snap.ultra_mini);
+        add(MENU_MONITOR, &format!("Ganti Monitor ({})", snap.monitor_mode), false);
+        add(MENU_THEME, "Mode Gelap", snap.is_dark);
+        add(MENU_FS_HIDE, "Fullscreen Auto-Hide", snap.fullscreen_auto_hide);
+        add(MENU_AUTOSTART, "Jalankan Saat Boot", snap.auto_start);
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        add(MENU_SYNC, "Sinkronisasi LAN Sekarang", false);
+        add(MENU_QUIT, "Keluar AWAKEN", false);
+
+        let mut pt = POINT { x: 0, y: 0 };
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            ptr::null(),
+        ) as usize;
+        DestroyMenu(menu);
+
+        if cmd != 0 {
+            if let Some(c2) = host_cell(hwnd) {
+                if let Ok(mut host) = c2.try_borrow_mut() {
+                    host.dispatch_menu_cmd(cmd);
+                }
+            }
+        }
+    }
+
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let ptr_val = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-        if ptr_val == 0 {
+        let Some(cell) = host_cell(hwnd) else {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-        let host = &mut *(ptr_val as *mut IslandHost);
+        };
 
         match msg {
             WM_APP_EVENT => {
-                host.drain_events();
+                let should_destroy = {
+                    let Ok(mut host) = cell.try_borrow_mut() else {
+                        return 0;
+                    };
+                    !host.drain_events()
+                };
+                if should_destroy {
+                    DestroyWindow(hwnd);
+                }
                 return 0;
             }
             WM_APP_MEDIA_WAKE => {
-                host.trigger_media_poll();
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    host.trigger_media_poll();
+                }
                 return 0;
             }
             WM_APP_PHASE2_ASYNC => {
-                host.drain_phase2_async();
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    host.drain_phase2_async();
+                }
                 return 0;
             }
             WM_POWERBROADCAST => {
-                if host.vm.settings.hud_osd && host.started_at.elapsed().as_millis() > 600 {
-                    if wparam == PBT_APMPOWERSTATUSCHANGE {
-                        let (bat, ac) = win_sys::battery_status();
-                        host.vm.battery_pct = bat;
-                        host.vm.ac_plugged = ac;
-                        if host.last_ac_plugged != Some(ac) {
-                            host.last_ac_plugged = Some(ac);
-                            host.vm.push_hud(HudKind::Charger {
-                                plugged: ac,
-                                battery_pct: bat,
-                            });
-                            host.needs_redraw = true;
-                        }
-                    } else if wparam == PBT_POWERSETTINGCHANGE && lparam != 0 {
-                        let pbs = &*(lparam as *const PowerBroadcastSetting);
-                        if guid_eq(&pbs.power_setting, &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS)
-                            && pbs.data_length >= 1
-                        {
-                            let pct = pbs.data[0].min(100);
-                            if host.last_brightness_pct != Some(pct) {
-                                host.last_brightness_pct = Some(pct);
-                                host.vm.push_hud(HudKind::Brightness { pct });
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    if host.vm.settings.hud_osd && host.started_at.elapsed().as_millis() > 600 {
+                        if wparam == PBT_APMPOWERSTATUSCHANGE {
+                            let (bat, ac) = win_sys::battery_status();
+                            host.vm.battery_pct = bat;
+                            host.vm.ac_plugged = ac;
+                            if host.last_ac_plugged != Some(ac) {
+                                host.last_ac_plugged = Some(ac);
+                                host.vm.push_hud(HudKind::Charger {
+                                    plugged: ac,
+                                    battery_pct: bat,
+                                });
                                 host.needs_redraw = true;
+                            }
+                        } else if wparam == PBT_POWERSETTINGCHANGE && lparam != 0 {
+                            let pbs = &*(lparam as *const PowerBroadcastSetting);
+                            if guid_eq(&pbs.power_setting, &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS)
+                                && pbs.data_length >= 1
+                            {
+                                let pct = pbs.data[0].min(100);
+                                if host.last_brightness_pct != Some(pct) {
+                                    host.last_brightness_pct = Some(pct);
+                                    host.vm.push_hud(HudKind::Brightness { pct });
+                                    host.needs_redraw = true;
+                                }
                             }
                         }
                     }
@@ -1206,174 +1253,185 @@ mod host {
                 return 1;
             }
             WM_APP_SHOW_ISLAND => {
-                host.show_window();
-                host.needs_redraw = true;
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    host.show_window();
+                    host.needs_redraw = true;
+                }
                 return 0;
             }
             WM_APP_OPEN_CONSOLE => {
-                console_win::open_or_focus(host.core.clone(), None);
+                let core = {
+                    let Ok(host) = cell.try_borrow() else { return 0; };
+                    host.core.clone()
+                };
+                console_win::open_or_focus(core, None);
                 return 0;
             }
             WM_TIMER => {
                 if wparam == TIMER_HUD_CHECK {
                     KillTimer(hwnd, TIMER_HUD_CHECK);
                     if let Some((lvl, muted)) = win_audio::get_master_volume() {
-                        let pct = (lvl * 100.0).round() as u8;
-                        host.vm.master_vol_pct = Some(pct);
-                        host.vm.master_muted = muted;
-                        if host.vm.settings.hud_osd {
-                            let _ = win_sys::suppress_legacy_osd_window();
-                            host.vm.push_hud(HudKind::Volume { pct, muted });
-                            host.needs_redraw = true;
+                        if let Ok(mut host) = cell.try_borrow_mut() {
+                            let pct = (lvl * 100.0).round() as u8;
+                            host.vm.master_vol_pct = Some(pct);
+                            host.vm.master_muted = muted;
+                            if host.vm.settings.hud_osd {
+                                let _ = win_sys::suppress_legacy_osd_window();
+                                host.vm.push_hud(HudKind::Volume { pct, muted });
+                                host.needs_redraw = true;
+                            }
                         }
                     }
                 } else if wparam == TIMER_DOWNLOADS_AUDIO {
-                    let prev_count = host.vm.active_downloads.len();
-                    host.vm.active_downloads =
-                        win_sys::scan_active_downloads(&mut host.prev_download_sizes);
-                    let changed_dl = host.vm.active_downloads.len() != prev_count
-                        || !host.vm.active_downloads.is_empty();
-                    if host.vm.expanded && host.vm.active_tab == IslandTab::Controls {
-                        host.vm.sys_stats = win_sys::sample_system_stats(&mut host.cpu_sampler);
-                    }
-                    // Detect default audio device switch cleanly
-                    if let Some(def) = win_audio::current_default_audio_output() {
-                        if !host.last_default_audio_id.is_empty()
-                            && host.last_default_audio_id != def.id
-                        {
-                            host.last_default_audio_id = def.id.clone();
-                            host.spawn_audio_refresh();
-                            if host.vm.settings.hud_osd {
-                                host.vm.push_hud(HudKind::AudioDevice {
-                                    name: def.name,
-                                    is_bluetooth: def.is_bluetooth,
-                                    battery_pct: def.battery_pct,
-                                });
-                            }
-                        } else if host.last_default_audio_id.is_empty() {
-                            host.last_default_audio_id = def.id;
+                    // Downloads scan & COM default audio check run on a background worker thread.
+                    if let Ok(mut host) = cell.try_borrow_mut() {
+                        if host.vm.expanded && host.vm.active_tab == IslandTab::Controls {
+                            host.vm.sys_stats = win_sys::sample_system_stats(&mut host.cpu_sampler);
+                            host.needs_redraw = true;
                         }
                     }
-                    if changed_dl || (host.vm.expanded && host.vm.active_tab == IslandTab::Controls) {
-                        host.needs_redraw = true;
-                    }
                 } else if wparam == TIMER_CLOCK_FS {
-                    let prev_min = host.vm.clock_hhmm.clone();
-                    host.vm.refresh_clock();
-                    host.update_fullscreen_visibility();
-                    if host.vm.hovered || host.vm.expanded || prev_min != host.vm.clock_hhmm {
-                        host.vm.memory = win_sys::memory_metrics();
-                        host.needs_redraw = true;
+                    if let Ok(mut host) = cell.try_borrow_mut() {
+                        let prev_min = host.vm.clock_hhmm.clone();
+                        host.vm.refresh_clock();
+                        if host.vm.settings.monitor_mode == "cursor" {
+                            host.cached_monitor = None;
+                        }
+                        host.update_fullscreen_visibility();
+                        if host.vm.hovered || host.vm.expanded || prev_min != host.vm.clock_hhmm {
+                            host.vm.memory = win_sys::memory_metrics();
+                            host.needs_redraw = true;
+                        }
                     }
                 } else if wparam == TIMER_HOVER_LEAVE {
                     KillTimer(hwnd, TIMER_HOVER_LEAVE);
-                    let mut pt = POINT { x: 0, y: 0 };
-                    let _ = GetCursorPos(&mut pt);
-                    let mut rc = std::mem::zeroed();
-                    windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
-                    let lx = (pt.x - rc.left) as f32 / host.dpi;
-                    let ly = (pt.y - rc.top) as f32 / host.dpi;
-                    let (bx, by, bw, bh) = host.vm.interactive_bounds(host.last_mode);
-                    let still_in = lx >= bx - 6.0 && lx <= bx + bw + 6.0 && ly >= by && ly <= by + bh + 8.0;
-                    if !still_in {
-                        host.vm.hovered = false;
-                        host.vm.toast_paused = false;
-                        host.vm.hover_pos = None;
-                        if host.vm.expanded {
-                            host.vm.expanded = false;
+                    if let Ok(mut host) = cell.try_borrow_mut() {
+                        let mut pt = POINT { x: 0, y: 0 };
+                        let _ = GetCursorPos(&mut pt);
+                        let mut rc = std::mem::zeroed();
+                        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+                        let lx = (pt.x - rc.left) as f32 / host.dpi;
+                        let ly = (pt.y - rc.top) as f32 / host.dpi;
+                        let (bx, by, bw, bh) = host.vm.interactive_bounds(host.last_mode);
+                        let still_in =
+                            lx >= bx - 6.0 && lx <= bx + bw + 6.0 && ly >= by && ly <= by + bh + 8.0;
+                        if !still_in {
+                            host.vm.hovered = false;
+                            host.vm.toast_paused = false;
+                            host.vm.hover_pos = None;
+                            if host.vm.expanded {
+                                host.vm.expanded = false;
+                            }
+                            host.needs_redraw = true;
                         }
-                        host.needs_redraw = true;
                     }
                 }
                 return 0;
             }
             WM_MOUSEMOVE => {
-                let lx = (lparam & 0xFFFF) as i16 as f32 / host.dpi;
-                let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / host.dpi;
-                let (bx, by, bw, bh) = host.vm.interactive_bounds(host.last_mode);
-                let inside = lx >= bx - 4.0 && lx <= bx + bw + 4.0 && ly >= by && ly <= by + bh + 4.0;
-                host.vm.hover_pos = Some((lx, ly));
-                let mut hovered_changed = false;
-                if inside && !host.vm.hovered {
-                    host.vm.hovered = true;
-                    host.vm.toast_paused = true;
-                    hovered_changed = true;
-                    KillTimer(hwnd, TIMER_HOVER_LEAVE);
-                } else if !inside && host.vm.hovered {
-                    SetTimer(hwnd, TIMER_HOVER_LEAVE, 120, None);
-                }
-                if !host.tracking_mouse {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    TrackMouseEvent(&mut tme);
-                    host.tracking_mouse = true;
-                }
-                if hovered_changed || inside || host.vm.expanded {
-                    host.needs_redraw = true;
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    let lx = (lparam & 0xFFFF) as i16 as f32 / host.dpi;
+                    let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / host.dpi;
+                    let (bx, by, bw, bh) = host.vm.interactive_bounds(host.last_mode);
+                    let inside =
+                        lx >= bx - 4.0 && lx <= bx + bw + 4.0 && ly >= by && ly <= by + bh + 4.0;
+                    host.vm.hover_pos = Some((lx, ly));
+                    let mut hovered_changed = false;
+                    if inside && !host.vm.hovered {
+                        host.vm.hovered = true;
+                        host.vm.toast_paused = true;
+                        hovered_changed = true;
+                        if host.vm.settings.monitor_mode == "cursor" {
+                            host.cached_monitor = None;
+                        }
+                        KillTimer(hwnd, TIMER_HOVER_LEAVE);
+                    } else if !inside && host.vm.hovered {
+                        SetTimer(hwnd, TIMER_HOVER_LEAVE, 120, None);
+                    }
+                    if !host.tracking_mouse {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        TrackMouseEvent(&mut tme);
+                        host.tracking_mouse = true;
+                    }
+                    if hovered_changed || inside || host.vm.expanded {
+                        host.needs_redraw = true;
+                    }
                 }
                 return 0;
             }
             WM_MOUSELEAVE => {
-                host.tracking_mouse = false;
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    host.tracking_mouse = false;
+                }
                 SetTimer(hwnd, TIMER_HOVER_LEAVE, 120, None);
                 return 0;
             }
             WM_LBUTTONDOWN => {
-                let lx = (lparam & 0xFFFF) as i16 as f32 / host.dpi;
-                let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / host.dpi;
-                if let Some(rect) = host
-                    .hits
-                    .iter()
-                    .find(|h| lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h)
-                    .cloned()
-                {
-                    if rect.action == IslandAction::MediaSeekBar {
-                        if host.is_jockie_active() {
-                            let ratio = ((lx - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
-                            host.jockie_session.seek_ratio(ratio, Instant::now());
-                            host.resolve_and_apply_media();
-                            host.needs_redraw = true;
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    let lx = (lparam & 0xFFFF) as i16 as f32 / host.dpi;
+                    let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / host.dpi;
+                    if let Some(rect) = host
+                        .hits
+                        .iter()
+                        .find(|h| lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h)
+                        .cloned()
+                    {
+                        if rect.action == IslandAction::MediaSeekBar {
+                            if host.is_jockie_active() {
+                                let ratio = ((lx - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+                                host.jockie_session.seek_ratio(ratio, Instant::now());
+                                host.resolve_and_apply_media();
+                                host.needs_redraw = true;
+                            }
+                        } else {
+                            host.perform_action(rect.action);
                         }
-                    } else {
-                        host.perform_action(rect.action);
                     }
                 }
                 return 0;
             }
             WM_LBUTTONDBLCLK => {
-                if !host.vm.expanded && host.vm.active_alarm.is_none() {
-                    host.vm.ultra_mini = !host.vm.ultra_mini;
-                    host.vm.hovered = false;
-                    host.needs_redraw = true;
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    if !host.vm.expanded && host.vm.active_alarm.is_none() {
+                        host.vm.ultra_mini = !host.vm.ultra_mini;
+                        host.vm.hovered = false;
+                        host.needs_redraw = true;
+                    }
                 }
                 return 0;
             }
             WM_RBUTTONUP => {
-                host.show_context_menu();
+                run_context_menu(hwnd, cell);
                 return 0;
             }
             WM_MOUSEWHEEL => {
-                if host.vm.expanded {
-                    let delta = ((wparam >> 16) & 0xFFFF) as i16 as f32;
-                    host.vm.scroll_target_y = (host.vm.scroll_target_y - delta * 0.55).clamp(0.0, 600.0);
-                    host.needs_redraw = true;
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    if host.vm.expanded {
+                        let delta = ((wparam >> 16) & 0xFFFF) as i16 as f32;
+                        host.vm.scroll_target_y =
+                            (host.vm.scroll_target_y - delta * 0.55).clamp(0.0, 600.0);
+                        host.needs_redraw = true;
+                    }
                 }
                 return 0;
             }
             WM_KEYDOWN => {
                 let vk = wparam as u32;
-                if vk == 0x1B && host.vm.expanded {
-                    host.perform_action(IslandAction::Collapse);
-                } else if vk == 0x09 && host.vm.expanded {
-                    let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
-                    let shift = (GetKeyState(0x10) as u16 & 0x8000) != 0;
-                    if ctrl {
-                        let next = host.vm.active_tab.next(if shift { -1 } else { 1 });
-                        host.perform_action(IslandAction::SelectTab(next));
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    if vk == 0x1B && host.vm.expanded {
+                        host.perform_action(IslandAction::Collapse);
+                    } else if vk == 0x09 && host.vm.expanded {
+                        let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
+                        let shift = (GetKeyState(0x10) as u16 & 0x8000) != 0;
+                        if ctrl {
+                            let next = host.vm.active_tab.next(if shift { -1 } else { 1 });
+                            host.perform_action(IslandAction::SelectTab(next));
+                        }
                     }
                 }
                 return 0;
@@ -1381,14 +1439,21 @@ mod host {
             WM_TRAY_ICON => {
                 let evt = (lparam & 0xFFFF) as u32;
                 if evt == 0x0202 {
-                    console_win::open_or_focus(host.core.clone(), None);
+                    let core = {
+                        let Ok(host) = cell.try_borrow() else { return 0; };
+                        host.core.clone()
+                    };
+                    console_win::open_or_focus(core, None);
                 } else if evt == 0x0205 {
-                    host.show_context_menu();
+                    run_context_menu(hwnd, cell);
                 }
                 return 0;
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                host.reposition_and_render();
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    host.cached_monitor = None;
+                    host.reposition_and_render();
+                }
                 return 0;
             }
             WM_DESTROY => {
@@ -1396,15 +1461,17 @@ mod host {
                 KillTimer(hwnd, TIMER_HOVER_LEAVE);
                 KillTimer(hwnd, TIMER_HUD_CHECK);
                 KillTimer(hwnd, TIMER_DOWNLOADS_AUDIO);
-                if host.power_notify != 0 {
-                    let _ = UnregisterPowerSettingNotification(host.power_notify);
-                    host.power_notify = 0;
+                if let Ok(mut host) = cell.try_borrow_mut() {
+                    if host.power_notify != 0 {
+                        let _ = UnregisterPowerSettingNotification(host.power_notify);
+                        host.power_notify = 0;
+                    }
+                    if !host.win_event_hook.is_null() {
+                        let _ = UnhookWinEvent(host.win_event_hook);
+                        host.win_event_hook = ptr::null_mut();
+                    }
+                    host.remove_tray();
                 }
-                if !host.win_event_hook.is_null() {
-                    let _ = UnhookWinEvent(host.win_event_hook);
-                    host.win_event_hook = ptr::null_mut();
-                }
-                host.remove_tray();
                 PostQuitMessage(0);
                 return 0;
             }
@@ -1471,7 +1538,30 @@ mod host {
                 .unwrap_or_default();
             let lyric_sync_store = LyricSyncStore::load(&core.db.data_dir);
 
-            let mut host = Box::new(IslandHost {
+            let worker_tx = p2_tx.clone();
+            let worker_stop = core.force_exit.clone();
+            let worker_hwnd = hwnd as isize;
+            std::thread::Builder::new()
+                .name("awaken-dl-audio".into())
+                .spawn(move || {
+                    let mut prev_sizes: HashMap<String, u64> = HashMap::new();
+                    while !worker_stop.load(Ordering::Relaxed) {
+                        let downloads = win_sys::scan_active_downloads(&mut prev_sizes);
+                        let default_audio = win_audio::current_default_audio_output();
+                        IslandHost::send_p2(
+                            &worker_tx,
+                            worker_hwnd,
+                            Phase2AsyncMsg::DownloadsAudio {
+                                downloads,
+                                default_audio,
+                            },
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                    }
+                })
+                .ok();
+
+            let mut host = IslandHost {
                 core: core.clone(),
                 rx,
                 p2_tx,
@@ -1482,6 +1572,7 @@ mod host {
                 dib: None,
                 hits: Vec::with_capacity(48),
                 dpi: 1.0,
+                cached_monitor: None,
                 last_mode: CanvasMode::Compact,
                 last_frame: Instant::now(),
                 was_animating: false,
@@ -1498,22 +1589,25 @@ mod host {
                 lyric_candidates: Vec::new(),
                 lyric_sync_store,
                 cpu_sampler: CpuSampler::default(),
-                prev_download_sizes: HashMap::new(),
                 last_default_audio_id: init_audio_id,
                 last_ac_plugged: Some(init_ac),
                 last_brightness_pct: None,
                 power_notify,
                 win_event_hook,
-            });
+            };
             host.sync_snapshot();
             host.add_tray();
             host.reposition_and_render();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *host) as *mut IslandHost as isize);
+            let raw_cell = Box::into_raw(Box::new(RefCell::new(host)));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_cell as isize);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(hwnd, TIMER_CLOCK_FS, 1000, None);
             SetTimer(hwnd, TIMER_DOWNLOADS_AUDIO, 1500, None);
-            host.trigger_media_poll();
-            host.spawn_audio_refresh();
+            {
+                let mut h = (*raw_cell).borrow_mut();
+                h.trigger_media_poll();
+                h.spawn_audio_refresh();
+            }
             win_sys::trim_working_set();
 
             if open_console_on_start {
@@ -1522,50 +1616,66 @@ mod host {
 
             let mut msg: MSG = std::mem::zeroed();
             loop {
-                if !host.hidden_by_fs && (host.vm.is_animating() || host.needs_redraw) {
+                let should_poll = {
+                    let h = (*raw_cell).borrow();
+                    !h.hidden_by_fs && (h.vm.is_animating() || h.needs_redraw)
+                };
+                if should_poll {
+                    let mut quit = false;
                     while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                         if msg.message == 0x0012 {
-                            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                            return Ok(());
+                            quit = true;
+                            break;
                         }
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
-                    let now = Instant::now();
-                    let dt = if !host.was_animating {
-                        1.0 / 120.0
-                    } else {
-                        now.duration_since(host.last_frame).as_secs_f32().clamp(0.001, 0.033)
-                    };
-                    host.last_frame = now;
-                    if host.vm.is_animating() {
-                        if host.vm.media.playing {
-                            host.vm.media_pos = host
-                                .media_clock
-                                .position(now, host.vm.media.duration);
-                            host.vm.recompute_active_lyric();
-                            if host.is_jockie_active()
-                                && host.jockie_session.duration > 15.0
-                                && host.vm.media_pos >= host.jockie_session.duration + 3.0
-                            {
-                                host.jockie_session.stop();
-                                host.resolve_and_apply_media();
-                            }
-                        }
-                        host.vm.step_animation(dt);
+                    if quit {
+                        break;
                     }
-                    host.needs_redraw = false;
-                    host.reposition_and_render();
-                    host.was_animating = host.vm.is_animating();
-                    if host.was_animating {
+                    let animating = {
+                        let mut h = (*raw_cell).borrow_mut();
+                        let now = Instant::now();
+                        let dt = if !h.was_animating {
+                            1.0 / 120.0
+                        } else {
+                            now.duration_since(h.last_frame).as_secs_f32().clamp(0.001, 0.033)
+                        };
+                        h.last_frame = now;
+                        if h.vm.is_animating() {
+                            if h.vm.media.playing {
+                                h.vm.media_pos = h
+                                    .media_clock
+                                    .position(now, h.vm.media.duration);
+                                h.vm.recompute_active_lyric();
+                                if h.is_jockie_active()
+                                    && h.jockie_session.duration > 15.0
+                                    && h.media_clock.raw_position(now)
+                                        >= h.jockie_session.duration + 3.0
+                                {
+                                    h.jockie_session.stop();
+                                    h.resolve_and_apply_media();
+                                }
+                            }
+                            h.vm.step_animation(dt);
+                        }
+                        h.needs_redraw = false;
+                        h.reposition_and_render();
+                        h.was_animating = h.vm.is_animating();
+                        if !h.was_animating && h.last_mode != h.vm.canvas_mode() {
+                            h.reposition_and_render();
+                        }
+                        h.was_animating
+                    };
+                    if animating {
                         let _ = DwmFlush();
-                    } else if host.last_mode != host.vm.canvas_mode() {
-                        // Just settled: shrink surface envelope and trim working set immediately.
-                        host.reposition_and_render();
                     }
                 } else {
-                    host.was_animating = false;
-                    host.last_frame = Instant::now();
+                    {
+                        let mut h = (*raw_cell).borrow_mut();
+                        h.was_animating = false;
+                        h.last_frame = Instant::now();
+                    }
                     let res = GetMessageW(&mut msg, ptr::null_mut(), 0, 0);
                     if res <= 0 {
                         break;
@@ -1575,6 +1685,7 @@ mod host {
                 }
             }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Box::from_raw(raw_cell));
             Ok(())
         }
     }
@@ -2005,7 +2116,6 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
         artist: "Frank Ocean".into(),
         album: "Blonde".into(),
         app: "Spotify.exe".into(),
-        position: 94.0,
         duration: 307.0,
         playing: true,
         playback_rate: 1.0,

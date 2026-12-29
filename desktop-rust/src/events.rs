@@ -20,6 +20,7 @@ pub enum ShortcutAction {
     DismissAlarm,
     OpenExplorer,
     ToggleTaskbar,
+    OpenLauncher,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

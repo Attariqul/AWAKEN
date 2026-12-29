@@ -248,8 +248,8 @@ impl TaskbarRenderer {
         c.draw_icon(IconKind::Search, lx + 16.0, cy, 13.0, pal.text_muted);
         c.draw_text(&mut self.fonts, "Cari...", lx + 30.0, cy + 4.0, FontFace::InterReg, 11.5, pal.text_muted);
         if search_w >= 150.0 {
-            c.fill_rrect(lx + search_w - 68.0, cy - 8.5, 60.0, 17.0, 5.0, pal.surface_elevated);
-            c.draw_text_centered(&mut self.fonts, "Ctrl+Alt+W", lx + search_w - 38.0, cy + 3.0, FontFace::GeistReg, 8.6, pal.text_secondary);
+            c.fill_rrect(lx + search_w - 64.0, cy - 8.5, 56.0, 17.0, 5.0, pal.surface_elevated);
+            c.draw_text_centered(&mut self.fonts, "Alt+Space", lx + search_w - 36.0, cy + 3.0, FontFace::GeistReg, 8.6, pal.text_secondary);
         }
         hits.push(TaskbarHit {
             x: lx,

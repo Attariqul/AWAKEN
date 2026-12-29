@@ -1102,6 +1102,11 @@ mod host {
                                 self.vm.settings = self.core.settings();
                                 crate::taskbar_win::start_or_sync(self.core.clone());
                             }
+                            ShortcutAction::OpenLauncher => {
+                                if self.vm.settings.launcher_hotkey_enabled {
+                                    crate::launcher::toggle_popup(self.core.clone());
+                                }
+                            }
                         }
                         dirty = true;
                     }
@@ -2244,5 +2249,7 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
     console_ui::render_console_previews(out_dir, &snap)?;
     crate::taskbar_ui::render_taskbar_previews(out_dir)?;
     crate::explorer_ui::render_explorer_previews(out_dir)?;
+    crate::launcher::render_launcher_previews(out_dir)?;
+    crate::start_menu::render_start_menu_previews(out_dir)?;
     Ok(())
 }

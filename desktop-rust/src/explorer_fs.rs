@@ -197,7 +197,151 @@ pub fn sort_entries(entries: &mut [FsEntry], col: SortColumn, order: SortOrder) 
     });
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VirtualZipPath {
+    pub archive: PathBuf,
+    pub inner_dir: String,
+}
+
+pub fn make_virtual_zip_path(archive: &Path, inner_dir: &str) -> PathBuf {
+    let clean = inner_dir.trim_matches('/').trim_matches('\\').replace('\\', "/");
+    PathBuf::from(format!("{}::{}", archive.to_string_lossy(), clean))
+}
+
+pub fn parse_virtual_zip_path(path: &Path) -> Option<VirtualZipPath> {
+    let raw = path.to_string_lossy();
+    let (left, right) = raw.split_once("::")?;
+    let archive = PathBuf::from(left);
+    let is_zip = archive
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    if !is_zip {
+        return None;
+    }
+    let inner_dir = right.trim_matches('/').trim_matches('\\').replace('\\', "/");
+    Some(VirtualZipPath { archive, inner_dir })
+}
+
+pub fn is_zip_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+}
+
+pub fn read_zip_directory(archive: &Path, inner_dir: &str) -> Result<Vec<FsEntry>, String> {
+    use std::collections::HashSet;
+    let file = std::fs::File::open(archive).map_err(|e| format!("Gagal membuka ZIP: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("ZIP tidak valid: {e}"))?;
+    let prefix = {
+        let p = inner_dir.trim_matches('/').trim_matches('\\').replace('\\', "/");
+        if p.is_empty() { String::new() } else { format!("{p}/") }
+    };
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for i in 0..zip.len() {
+        let Ok(entry) = zip.by_index(i) else { continue; };
+        let Some(safe_rel) = entry.enclosed_name() else { continue; };
+        let norm = safe_rel.to_string_lossy().replace('\\', "/");
+        let Some(rest) = norm.strip_prefix(&prefix) else { continue; };
+        if rest.is_empty() {
+            continue;
+        }
+        if let Some((dir_name, _)) = rest.split_once('/') {
+            if !dir_name.is_empty() && seen_dirs.insert(dir_name.to_ascii_lowercase()) {
+                let child_inner = if prefix.is_empty() {
+                    dir_name.to_string()
+                } else {
+                    format!("{prefix}{dir_name}")
+                };
+                out.push(FsEntry {
+                    name: dir_name.to_string(),
+                    path: make_virtual_zip_path(archive, &child_inner),
+                    is_dir: true,
+                    is_hidden: false,
+                    size: 0,
+                    modified_epoch: 0,
+                    modified_label: "ZIP".into(),
+                    kind: FileKind::Folder,
+                });
+            }
+        } else if !entry.is_dir() {
+            let child_inner = if prefix.is_empty() {
+                rest.to_string()
+            } else {
+                format!("{prefix}{rest}")
+            };
+            let kind = classify_file_kind(Path::new(rest), false);
+            out.push(FsEntry {
+                name: rest.to_string(),
+                path: make_virtual_zip_path(archive, &child_inner),
+                is_dir: false,
+                is_hidden: false,
+                size: entry.size(),
+                modified_epoch: 0,
+                modified_label: "ZIP".into(),
+                kind,
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn extract_zip_entries(
+    archive: &Path,
+    dest_dir: &Path,
+    max_total_bytes: u64,
+) -> Result<usize, String> {
+    let file = std::fs::File::open(archive).map_err(|e| format!("Gagal membuka ZIP: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("ZIP tidak valid: {e}"))?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("Gagal membuat folder tujuan: {e}"))?;
+    let mut extracted = 0usize;
+    let mut total_bytes = 0u64;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| format!("ZIP error: {e}"))?;
+        // Strict Zip-Slip protection: reject any entry with `..` or absolute paths.
+        let Some(safe_rel) = entry.enclosed_name() else {
+            return Err("Arsip mengandung path berbahaya (Zip-Slip ditolak).".into());
+        };
+        let out_path = dest_dir.join(safe_rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if total_bytes.saturating_add(entry.size()) > max_total_bytes {
+            return Err("Ukuran ekstraksi melebihi batas keamanan.".into());
+        }
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+        total_bytes = total_bytes.saturating_add(copied);
+        extracted += 1;
+    }
+    Ok(extracted)
+}
+
 pub fn split_breadcrumbs(path: &Path) -> Vec<BreadcrumbSegment> {
+    if let Some(vz) = parse_virtual_zip_path(path) {
+        let mut out = split_breadcrumbs(&vz.archive);
+        if !vz.inner_dir.is_empty() {
+            let mut acc = String::new();
+            for part in vz.inner_dir.split('/').filter(|s| !s.is_empty()) {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(part);
+                out.push(BreadcrumbSegment {
+                    label: part.to_string(),
+                    path: make_virtual_zip_path(&vz.archive, &acc),
+                });
+            }
+        }
+        return out;
+    }
     let mut out = Vec::new();
     let mut acc = PathBuf::new();
     for comp in path.components() {

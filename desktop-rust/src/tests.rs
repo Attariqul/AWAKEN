@@ -2078,4 +2078,124 @@ mod tests {
         assert!(hit_test(&hits, 40.0, 200.0).is_none());
         assert!(matches!(hit_test(&hits, (lw - 400.0) * 0.5 + 340.0, (lh - 156.0) * 0.5 + 123.0), Some(ExplorerAction::SubmitModal)));
     }
+
+    #[test]
+    fn v340_launcher_math_eval_and_commands() {
+        use crate::launcher::{eval_math_expr, format_calc_result};
+        assert_eq!(format_calc_result(eval_math_expr("= (150000 + 50000) * 12").unwrap()), "2400000");
+        assert_eq!(format_calc_result(eval_math_expr("10 / 4").unwrap()), "2.5");
+        assert_eq!(format_calc_result(eval_math_expr("= -5 + 12 % 5").unwrap()), "-3");
+        assert!(eval_math_expr("10 / 0").is_none());
+        assert!(eval_math_expr("hello world").is_none());
+        assert!(eval_math_expr("2 + ").is_none());
+    }
+
+    #[test]
+    fn v340_explorer_virtual_zip_browse_and_zipslip_guard() {
+        use crate::explorer_fs::{
+            extract_zip_entries, make_virtual_zip_path, parse_virtual_zip_path,
+            read_zip_directory, split_breadcrumbs,
+        };
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let tmp = std::env::temp_dir().join(format!("awaken_zip_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let archive = tmp.join("demo.zip");
+        {
+            let f = std::fs::File::create(&archive).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = SimpleFileOptions::default();
+            zw.start_file("readme.md", opt).unwrap();
+            zw.write_all(b"hello").unwrap();
+            zw.start_file("src/main.rs", opt).unwrap();
+            zw.write_all(b"fn main() {}").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let vz_root = make_virtual_zip_path(&archive, "");
+        assert_eq!(parse_virtual_zip_path(&vz_root).unwrap().inner_dir, "");
+        let root_items = read_zip_directory(&archive, "").unwrap();
+        assert_eq!(root_items.len(), 2);
+        assert!(root_items.iter().any(|e| e.is_dir && e.name == "src"));
+        assert!(root_items.iter().any(|e| !e.is_dir && e.name == "readme.md"));
+
+        let sub_items = read_zip_directory(&archive, "src").unwrap();
+        assert_eq!(sub_items.len(), 1);
+        assert_eq!(sub_items[0].name, "main.rs");
+
+        let crumbs = split_breadcrumbs(&make_virtual_zip_path(&archive, "src"));
+        assert_eq!(crumbs.last().unwrap().label, "src");
+
+        let out_dir = tmp.join("out");
+        assert_eq!(extract_zip_entries(&archive, &out_dir, 1024 * 1024).unwrap(), 2);
+        assert!(out_dir.join("src/main.rs").is_file());
+
+        // Zip-Slip archive must be rejected
+        let evil_zip = tmp.join("evil.zip");
+        {
+            let f = std::fs::File::create(&evil_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = SimpleFileOptions::default();
+            zw.start_file("../escape.txt", opt).unwrap();
+            zw.write_all(b"boom").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(extract_zip_entries(&evil_zip, &tmp.join("evil_out"), 1024 * 1024).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v340_file_index_search_and_exclusions() {
+        use crate::file_index::FileIndex;
+
+        let tmp = std::env::temp_dir().join(format!("awaken_idx_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("projects")).unwrap();
+        std::fs::create_dir_all(tmp.join("node_modules/pkg")).unwrap();
+        std::fs::write(tmp.join("projects/alpha_notes.md"), b"ok").unwrap();
+        std::fs::write(tmp.join("node_modules/pkg/alpha_notes.md"), b"skip").unwrap();
+
+        let idx = FileIndex::new();
+        idx.load_for_test(vec![tmp.clone()]);
+        assert!(idx.covers_path(&tmp.join("projects")));
+        let found = idx.search_files("alpha notes", None, 10);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].path.ends_with("projects\\alpha_notes.md") || found[0].path.ends_with("projects/alpha_notes.md"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v340_launcher_and_start_menu_renderers_never_panic() {
+        use crate::file_index::StartAppEntry;
+        use crate::launcher::{LauncherAction, LauncherItem, LauncherKind, LauncherRenderer, LAUNCHER_H, LAUNCHER_W};
+        use crate::start_menu::{hit_test, StartMenuAction, StartMenuRenderer, START_H, START_W};
+        use std::path::PathBuf;
+
+        let mut lr = LauncherRenderer::new();
+        let mut lbuf = vec![0u8; (LAUNCHER_W as usize) * (LAUNCHER_H as usize) * 4];
+        let mut lhits = Vec::new();
+        let litems = vec![LauncherItem {
+            kind: LauncherKind::Calc,
+            title: "= 120".into(),
+            subtitle: "Salin".into(),
+            action: LauncherAction::CopyText("120".into()),
+        }];
+        for dark in [true, false] {
+            lr.render_to_bgra("= 10*12", &litems, 0, None, dark, 1.0, &mut lbuf, LAUNCHER_W as u32, LAUNCHER_H as u32, &mut lhits);
+            assert_eq!(lhits.len(), 1);
+        }
+
+        let mut sr = StartMenuRenderer::new();
+        let mut sbuf = vec![0u8; (START_W as usize) * (START_H as usize) * 4];
+        let mut shits = Vec::new();
+        let apps = vec![StartAppEntry {
+            name: "Discord".into(),
+            name_lower: "discord".into(),
+            target_path: PathBuf::from("Discord.lnk"),
+        }];
+        for dark in [true, false] {
+            sr.render_to_bgra("", &apps, 0.0, None, None, dark, 1.0, &mut sbuf, START_W as u32, START_H as u32, &mut shits);
+            assert!(matches!(hit_test(&shits, 40.0, 88.0), Some(StartMenuAction::OpenConsole)));
+        }
+    }
 }

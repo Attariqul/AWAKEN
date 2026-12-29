@@ -224,13 +224,13 @@ mod host {
         fn handle_action(&mut self, action: TaskbarAction) {
             match action {
                 TaskbarAction::StartConsole => {
-                    console_win::open_or_focus(self.core.clone(), None);
+                    crate::start_menu::toggle_popup(self.core.clone(), self.rect);
                 }
                 TaskbarAction::OpenExplorer => {
                     explorer_win::open_or_focus(self.core.clone(), None);
                 }
                 TaskbarAction::Search => {
-                    console_win::open_or_focus(self.core.clone(), Some(ConsoleTab::Dashboard));
+                    crate::launcher::toggle_popup(self.core.clone());
                 }
                 TaskbarAction::Notifications => {
                     console_win::open_or_focus(self.core.clone(), Some(ConsoleTab::Notifications));

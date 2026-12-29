@@ -51,6 +51,7 @@ pub enum ExplorerAction {
     SelectRow(usize),
     OpenRow(usize),
     OpenNewFolderModal,
+    ExtractZipAll,
     SubmitModal,
     CancelModal,
     FocusModalInput,
@@ -379,9 +380,10 @@ impl ExplorerRenderer {
             bx += 32.0;
         }
 
-        // Right controls: Search box + "+ Folder"
+        // Right controls: Search box + "+ Folder" (or "Ekstrak" inside virtual .zip)
+        let in_zip = crate::explorer_fs::parse_virtual_zip_path(&cur.path).is_some();
         let search_w = 220.0f32.min((logical_w * 0.24).max(150.0));
-        let new_folder_w = 88.0;
+        let new_folder_w = if in_zip { 104.0 } else { 88.0 };
         let search_x = logical_w - search_w - 12.0;
         let nf_x = search_x - new_folder_w - 8.0;
 
@@ -446,19 +448,31 @@ impl ExplorerRenderer {
             }
         }
 
-        // "+ Folder" button
+        // "+ Folder" or "Ekstrak ZIP" button
         let nf_hov = point_in(vm.hover_pos, nf_x, by, new_folder_w, 28.0);
         c.fill_rrect(nf_x, by, new_folder_w, 28.0, 8.0, if nf_hov { pal.surface_elevated } else { pal.surface });
         c.stroke_rrect(nf_x, by, new_folder_w, 28.0, 8.0, 0.9, pal.border);
-        c.draw_icon(IconKind::Plus, nf_x + 15.0, by + 14.0, 11.5, pal.text_primary);
-        c.draw_text(&mut self.fonts, "Folder", nf_x + 26.0, by + 18.0, FontFace::InterMed, 11.2, pal.text_primary);
-        hits.push(ExplorerHit {
-            x: nf_x,
-            y: by,
-            w: new_folder_w,
-            h: 28.0,
-            action: ExplorerAction::OpenNewFolderModal,
-        });
+        if in_zip {
+            c.draw_icon(IconKind::Download, nf_x + 15.0, by + 14.0, 12.0, pal.text_primary);
+            c.draw_text(&mut self.fonts, "Ekstrak", nf_x + 26.0, by + 18.0, FontFace::InterMed, 11.2, pal.text_primary);
+            hits.push(ExplorerHit {
+                x: nf_x,
+                y: by,
+                w: new_folder_w,
+                h: 28.0,
+                action: ExplorerAction::ExtractZipAll,
+            });
+        } else {
+            c.draw_icon(IconKind::Plus, nf_x + 15.0, by + 14.0, 11.5, pal.text_primary);
+            c.draw_text(&mut self.fonts, "Folder", nf_x + 26.0, by + 18.0, FontFace::InterMed, 11.2, pal.text_primary);
+            hits.push(ExplorerHit {
+                x: nf_x,
+                y: by,
+                w: new_folder_w,
+                h: 28.0,
+                action: ExplorerAction::OpenNewFolderModal,
+            });
+        }
 
         // Search box
         c.fill_rrect(search_x, by, search_w, 28.0, 8.0, pal.surface);
@@ -741,6 +755,9 @@ impl ExplorerRenderer {
             } else {
                 status.push_str(&format!("  ·  {} dipilih", cur.selected.len()));
             }
+        }
+        if in_zip {
+            status.push_str("  ·  Mode Arsip (Read-Only)");
         }
         if cur.searching_async {
             status.push_str("  ·  Mencari rekursif...");

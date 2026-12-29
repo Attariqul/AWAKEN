@@ -103,7 +103,12 @@ mod host {
             let show_hidden = self.vm.show_hidden;
             let tab = self.vm.current_mut();
             let path = tab.path.clone();
-            match explorer_fs::read_directory(&path, show_hidden) {
+            let res = if let Some(vz) = explorer_fs::parse_virtual_zip_path(&path) {
+                explorer_fs::read_zip_directory(&vz.archive, &vz.inner_dir)
+            } else {
+                explorer_fs::read_directory(&path, show_hidden)
+            };
+            match res {
                 Ok(entries) => {
                     tab.error_msg = None;
                     tab.all_entries = entries;
@@ -122,7 +127,8 @@ mod host {
         }
 
         fn navigate_to(&mut self, path: PathBuf, push_history: bool) {
-            if !path.is_dir() {
+            let valid_target = explorer_fs::parse_virtual_zip_path(&path).is_some() || path.is_dir();
+            if !valid_target {
                 self.vm.toast = Some("Folder tidak ditemukan".into());
                 self.needs_redraw = true;
                 return;
@@ -155,6 +161,31 @@ mod host {
                 return;
             }
             let root = self.vm.current().path.clone();
+            if let Some(ref core) = self.core {
+                if core.file_index.covers_path(&root) {
+                    let hits = core.file_index.search_files(&query, Some(&root), 250);
+                    let entries: Vec<FsEntry> = hits
+                        .into_iter()
+                        .map(|h| FsEntry {
+                            name: h.name,
+                            kind: explorer_fs::classify_file_kind(&h.path, h.is_dir),
+                            path: h.path,
+                            is_dir: h.is_dir,
+                            is_hidden: false,
+                            size: h.size,
+                            modified_epoch: 0,
+                            modified_label: "Indeks".into(),
+                        })
+                        .collect();
+                    let tab = self.vm.current_mut();
+                    tab.searching_async = false;
+                    tab.is_recursive_results = true;
+                    tab.visible_entries = entries;
+                    tab.apply_filter_and_sort();
+                    self.needs_redraw = true;
+                    return;
+                }
+            }
             let show_hidden = self.vm.show_hidden;
             let tab_idx = self.vm.active_tab;
             let gen = self.search_gen.fetch_add(1, Ordering::Relaxed) + 1;
@@ -294,7 +325,16 @@ mod host {
                     }
                 }
                 ExplorerAction::Up => {
-                    if let Some(parent) = self.vm.current().path.parent().map(PathBuf::from) {
+                    let cur_path = self.vm.current().path.clone();
+                    if let Some(vz) = explorer_fs::parse_virtual_zip_path(&cur_path) {
+                        if let Some((parent_inner, _)) = vz.inner_dir.rsplit_once('/') {
+                            self.navigate_to(explorer_fs::make_virtual_zip_path(&vz.archive, parent_inner), true);
+                        } else if !vz.inner_dir.is_empty() {
+                            self.navigate_to(explorer_fs::make_virtual_zip_path(&vz.archive, ""), true);
+                        } else if let Some(parent) = vz.archive.parent().map(PathBuf::from) {
+                            self.navigate_to(parent, true);
+                        }
+                    } else if let Some(parent) = cur_path.parent().map(PathBuf::from) {
                         self.navigate_to(parent, true);
                     }
                 }
@@ -340,6 +380,11 @@ mod host {
                     if is_dbl {
                         if entry.is_dir {
                             self.navigate_to(entry.path, true);
+                        } else if explorer_fs::is_zip_file(&entry.path) {
+                            self.navigate_to(explorer_fs::make_virtual_zip_path(&entry.path, ""), true);
+                        } else if explorer_fs::parse_virtual_zip_path(&entry.path).is_some() {
+                            self.vm.toast = Some("Klik 'Ekstrak' untuk membuka isi ZIP".into());
+                            self.needs_redraw = true;
                         } else {
                             let _ = explorer_fs::open_with_default_app(&entry.path);
                         }
@@ -361,17 +406,45 @@ mod host {
                     if let Some(entry) = self.vm.current().visible_entries.get(idx).cloned() {
                         if entry.is_dir {
                             self.navigate_to(entry.path, true);
+                        } else if explorer_fs::is_zip_file(&entry.path) {
+                            self.navigate_to(explorer_fs::make_virtual_zip_path(&entry.path, ""), true);
+                        } else if explorer_fs::parse_virtual_zip_path(&entry.path).is_some() {
+                            self.vm.toast = Some("Klik 'Ekstrak' untuk membuka isi ZIP".into());
+                            self.needs_redraw = true;
                         } else {
                             let _ = explorer_fs::open_with_default_app(&entry.path);
                         }
                     }
                 }
                 ExplorerAction::OpenNewFolderModal => {
+                    if explorer_fs::parse_virtual_zip_path(&self.vm.current().path).is_some() {
+                        self.vm.toast = Some("Arsip ZIP bersifat baca-saja".into());
+                        self.needs_redraw = true;
+                        return;
+                    }
                     self.vm.modal = ExplorerModal::NewFolder;
                     self.vm.modal_input.clear();
                     self.vm.modal_error = None;
                     self.vm.focus = FocusTarget::ModalInput;
                     self.needs_redraw = true;
+                }
+                ExplorerAction::ExtractZipAll => {
+                    let cur_path = self.vm.current().path.clone();
+                    if let Some(vz) = explorer_fs::parse_virtual_zip_path(&cur_path) {
+                        let stem = vz.archive.file_stem().and_then(|s| s.to_str()).unwrap_or("arsip");
+                        let parent = vz.archive.parent().map(PathBuf::from).unwrap_or_else(explorer_fs::default_start_dir);
+                        let dest = parent.join(format!("{stem}_extracted"));
+                        match explorer_fs::extract_zip_entries(&vz.archive, &dest, 256 * 1024 * 1024) {
+                            Ok(n) => {
+                                self.vm.toast = Some(format!("{n} berkas diekstrak ke {stem}_extracted"));
+                                self.navigate_to(dest, true);
+                            }
+                            Err(e) => {
+                                self.vm.toast = Some(e);
+                                self.needs_redraw = true;
+                            }
+                        }
+                    }
                 }
                 ExplorerAction::CancelModal => {
                     self.vm.modal = ExplorerModal::None;
@@ -414,6 +487,11 @@ mod host {
         }
 
         fn open_rename_selected(&mut self) {
+            if explorer_fs::parse_virtual_zip_path(&self.vm.current().path).is_some() {
+                self.vm.toast = Some("Arsip ZIP bersifat baca-saja".into());
+                self.needs_redraw = true;
+                return;
+            }
             let target = self
                 .vm
                 .current()
@@ -436,6 +514,11 @@ mod host {
         }
 
         fn delete_selected(&mut self) {
+            if explorer_fs::parse_virtual_zip_path(&self.vm.current().path).is_some() {
+                self.vm.toast = Some("Arsip ZIP bersifat baca-saja".into());
+                self.needs_redraw = true;
+                return;
+            }
             let paths: Vec<PathBuf> = self.vm.current().selected.iter().cloned().collect();
             if paths.is_empty() {
                 return;

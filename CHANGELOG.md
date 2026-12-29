@@ -6,6 +6,18 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-30
+
+### Added
+- **Global Command Palette / Quick Launcher (`desktop-rust/src/launcher.rs`):** dipicu via **`Alt+Space`** (nonaktif otomatis saat game fullscreen & Office) atau klik pill **`Cari...`** di Taskbar. Mendukung kalkulator ekspresi *recursive-descent* aman (`= 150000*12`, Enter menyalin hasil), perintah cepat (`explorer`, `console`, `sync`, `lock`, `sleep`, `restore-taskbar`, `kill <proses>`), pencarian aplikasi Start Menu, data lokal AWAKEN (dompet, habit, alarm), serta file terindeks.
+- **Hybrid Fast File Index & Start Menu Catalog (`desktop-rust/src/file_index.rs`):** indexer in-memory non-Admin (maks `50.000` entri, melewati `.git`/`node_modules`/`target`/cache SDK) dengan *real-time watcher* `ReadDirectoryChangesW`, dipakai bersama oleh Launcher dan File Explorer (`Ctrl+F`), ditambah `scan_start_menu_apps()` untuk katalog `.lnk`/`.url`.
+- **Virtual `.zip` Browser di File Explorer (`desktop-rust/src/explorer_{fs,ui,win}.rs`):** membuka berkas `.zip` secara read-only seperti folder virtual (`zip = "9.9.0"` offline dari `Cargo.lock`, tanpa download baru) lengkap dengan breadcrumb (`arsip.zip > folder`), tombol `↑`, tombol **"Ekstrak"**, dan proteksi **Zip-Slip** (`enclosed_name()` + batas `256 MB`).
+- **Start Menu / App Drawer Popup (`desktop-rust/src/start_menu.rs`):** popup Obsidian Carbon (`420×520`) di tombol kiri `AwakenMark` Taskbar dengan pencarian multi-kata, 4 pintasan cepat AWAKEN, bar lompat huruf A–Z dinamis sesuai aplikasi terpasang, daftar aplikasi tervirtualisasi, serta footer daya (*Lock/Sleep/Restart/Shutdown* dengan konfirmasi 2-klik).
+- **Tes & Preview `v3.4.0`:** menambahkan 4 tes regresi `v340_*` di `tests.rs` dan 4 preview PNG (`launcher_{dark,light}.png`, `start_menu_{dark,light}.png`).
+
+### Changed
+- **Fondasi `desktop-rust/`:** mengaktifkan fitur offline `Win32_System_IO` pada `windows-sys = "=0.61.2"` dan `zip = { version = "9", default-features = false, features = ["deflate"] }`; memperbarui hint search pill Taskbar ke `Alt+Space`; menyelaraskan manifest & PRD ke **`v3.4.0+22`**.
+
 ## [3.3.0] - 2026-12-29
 
 ### Added

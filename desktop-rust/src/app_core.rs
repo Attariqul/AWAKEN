@@ -72,6 +72,10 @@ pub struct IslandSettings {
     pub explorer_favorites: Vec<String>,
     #[serde(default)]
     pub explorer_show_hidden: bool,
+    #[serde(default = "default_true")]
+    pub launcher_hotkey_enabled: bool,
+    #[serde(default)]
+    pub file_index_roots: Vec<String>,
 }
 
 impl Default for IslandSettings {
@@ -95,6 +99,8 @@ impl Default for IslandSettings {
             taskbar_pinned_apps: default_taskbar_pinned(),
             explorer_favorites: Vec::new(),
             explorer_show_hidden: false,
+            launcher_hotkey_enabled: true,
+            file_index_roots: Vec::new(),
         }
     }
 }
@@ -204,6 +210,18 @@ impl IslandSettings {
             .flatten()
             .map(|v| v == "1" || v == "true")
             .unwrap_or(false);
+        let launcher_hotkey_enabled = db
+            .get_meta("launcher_hotkey_enabled")
+            .ok()
+            .flatten()
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
+        let file_index_roots = db
+            .get_meta("file_index_roots")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .unwrap_or_default();
         let auto_start = win_sys::is_autostart_enabled();
         Self {
             theme_mode,
@@ -224,6 +242,8 @@ impl IslandSettings {
             taskbar_pinned_apps,
             explorer_favorites,
             explorer_show_hidden,
+            launcher_hotkey_enabled,
+            file_index_roots,
         }
     }
 
@@ -276,6 +296,13 @@ impl IslandSettings {
             "explorer_show_hidden",
             if self.explorer_show_hidden { "1" } else { "0" },
         )?;
+        db.set_meta(
+            "launcher_hotkey_enabled",
+            if self.launcher_hotkey_enabled { "1" } else { "0" },
+        )?;
+        if let Ok(json) = serde_json::to_string(&self.file_index_roots) {
+            db.set_meta("file_index_roots", &json)?;
+        }
         let _ = win_sys::set_autostart_enabled(self.auto_start);
         Ok(())
     }
@@ -291,6 +318,7 @@ pub struct AppCore {
     pub screen_time: ScreenTimeTracker,
     pub discord_jockie: DiscordJockieMonitor,
     pub discord_jockie_enabled: Arc<AtomicBool>,
+    pub file_index: crate::file_index::FileIndex,
     pub events: EventBus,
     pub rt: tokio::runtime::Runtime,
     pub force_exit: Arc<AtomicBool>,
@@ -312,6 +340,7 @@ impl AppCore {
         let discord_jockie = DiscordJockieMonitor::new(discord_jockie_enabled.clone());
         let ai_tokens = AiTokenMonitor::new(db.clone(), alarm.clone());
         let screen_time = ScreenTimeTracker::new(db.clone());
+        let file_index = crate::file_index::FileIndex::new();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -329,6 +358,7 @@ impl AppCore {
             screen_time,
             discord_jockie,
             discord_jockie_enabled,
+            file_index,
             events,
             rt,
             force_exit: Arc::new(AtomicBool::new(false)),
@@ -348,6 +378,8 @@ impl AppCore {
             .start(self.events.clone(), self.force_exit.clone());
         self.discord_jockie
             .start(handle.clone(), self.events.clone(), self.force_exit.clone());
+        self.file_index
+            .start(self.settings().file_index_roots, self.force_exit.clone());
         win32_notch::set_hud_osd_enabled(self.settings().hud_osd);
         win32_notch::start_shortcut_thread(self.events.clone(), self.force_exit.clone());
     }

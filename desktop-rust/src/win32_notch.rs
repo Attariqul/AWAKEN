@@ -11,6 +11,8 @@ static MAIN_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static CONSOLE_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static EXPLORER_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static LAUNCHER_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static START_MENU_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 
 #[cfg(windows)]
 const WM_ALARM_CTRL_PLUS: u32 = 0x8000 + 201; // WM_APP + 201
@@ -33,6 +35,8 @@ const HOTKEY_SNOOZE: i32 = 1005;
 const HOTKEY_OPEN_EXPLORER: i32 = 1006;
 #[cfg(windows)]
 const HOTKEY_TOGGLE_TASKBAR: i32 = 1007;
+#[cfg(windows)]
+const HOTKEY_OPEN_LAUNCHER: i32 = 1008;
 
 pub fn set_alarm_ringing_flag(ringing: bool) {
     ALARM_RINGING_FLAG.store(ringing, Ordering::SeqCst);
@@ -59,12 +63,22 @@ pub fn register_explorer_hwnd(hwnd_raw: isize) {
     EXPLORER_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
 }
 
+pub fn register_launcher_hwnd(hwnd_raw: isize) {
+    LAUNCHER_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+pub fn register_start_menu_hwnd(hwnd_raw: isize) {
+    START_MENU_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
 fn is_own_hwnd(raw: isize) -> bool {
     raw != 0
         && (raw == MAIN_APP_HWND.load(Ordering::SeqCst)
             || raw == CONSOLE_APP_HWND.load(Ordering::SeqCst)
             || raw == TASKBAR_APP_HWND.load(Ordering::SeqCst)
-            || raw == EXPLORER_APP_HWND.load(Ordering::SeqCst))
+            || raw == EXPLORER_APP_HWND.load(Ordering::SeqCst)
+            || raw == LAUNCHER_APP_HWND.load(Ordering::SeqCst)
+            || raw == START_MENU_APP_HWND.load(Ordering::SeqCst))
 }
 
 pub fn start_shortcut_thread(events: EventBus, stop_flag: Arc<AtomicBool>) {
@@ -309,6 +323,8 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_SNOOZE, mods, b'Z' as u32);
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_OPEN_EXPLORER, mods, b'E' as u32);
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_TOGGLE_TASKBAR, mods, b'T' as u32);
+        let alt_only = HOT_KEY_MODIFIERS(MOD_ALT.0 | MOD_NOREPEAT.0);
+        let _ = RegisterHotKey(msg_hwnd, HOTKEY_OPEN_LAUNCHER, alt_only, 0x20);
 
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), h_inst, 0).ok();
 
@@ -324,6 +340,7 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
                         HOTKEY_SNOOZE => Some(ShortcutAction::SnoozeAlarm),
                         HOTKEY_OPEN_EXPLORER => Some(ShortcutAction::OpenExplorer),
                         HOTKEY_TOGGLE_TASKBAR => Some(ShortcutAction::ToggleTaskbar),
+                        HOTKEY_OPEN_LAUNCHER => Some(ShortcutAction::OpenLauncher),
                         _ => None,
                     };
                     if let Some(act) = action {
@@ -355,6 +372,7 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_SNOOZE);
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_OPEN_EXPLORER);
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_TOGGLE_TASKBAR);
+        let _ = UnregisterHotKey(msg_hwnd, HOTKEY_OPEN_LAUNCHER);
         let _ = DestroyWindow(msg_hwnd);
         HOOK_MSG_HWND.store(0, Ordering::SeqCst);
     }

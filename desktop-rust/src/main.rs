@@ -16,11 +16,16 @@ struct Args {
     generate_icons: Option<PathBuf>,
     #[arg(long)]
     probe_discord_song: Option<PathBuf>,
+    #[arg(long)]
+    restore_taskbar: bool,
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    explorer: Option<PathBuf>,
 }
 
 fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        awaken_desktop_lib::restore_windows_taskbar_emergency();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let data_dir = dir.join("data");
@@ -62,6 +67,8 @@ fn main() {
         args.render_preview,
         args.generate_icons,
         args.probe_discord_song,
+        args.restore_taskbar,
+        args.explorer,
     ) {
         eprintln!("AWAKEN error: {err}");
         std::process::exit(1);

@@ -6,6 +6,19 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-29
+
+### Added
+- **Pure Rust Custom Taskbar AppBar (`desktop-rust/src/taskbar_{sys,ui,win}.rs`):** menggantikan taskbar bawah Windows secara penuh (`SHAppBarMessage`: `ABM_NEW`/`ABM_QUERYPOS`/`ABM_SETPOS`/`ABM_REMOVE`, tinggi logis `46px`, tema **Obsidian Carbon** gelap/terang, default `custom_taskbar_enabled = true`) dengan 3 zona (Start `AwakenMark`/Explorer/Search pill, ikon aplikasi *pinned* + jendela berjalan + ekstraksi `HICON → Pixmap` + indikator aktif + badge multi-window, System Tray mini CPU/RAM, Volume *scroll-wheel*, Baterai, Notifikasi, Jam/Tanggal `tabular-nums`, dan bilah Show Desktop).
+- **4 Lapis Failsafe Taskbar Windows (`Shell_TrayWnd`):** (1) normal exit/toggle OFF otomatis `ABM_REMOVE` + `SW_SHOW`, (2) panic hook `main.rs`, (3) session guard `WM_ENDSESSION`, serta (4) menu klik kanan Tray/Taskbar/Pengaturan **"Pulihkan Taskbar Windows"** dan flag CLI `--restore-taskbar`.
+- **Standalone Multi-Tab File Explorer (`desktop-rust/src/explorer_{fs,ui,win}.rs`):** jendela native mandiri (`1120×700`, Per-Monitor DPI v2, `Ctrl+Alt+E` atau CLI `--explorer [PATH]`) dengan multi-tab (`Ctrl+T`/`W`/`Tab`), breadcrumb interaktif + editable path bar (`Ctrl+L`), sidebar Akses Cepat/Favorit/Drive (bar kapasitas), daftar file tervirtualisasi (*case-insensitive natural sort* `file2` < `file10`), pencarian cepat instan + rekursif asinkron yang dapat dibatalkan, modal Folder Baru (`Ctrl+Shift+N`) & Rename (`F2`), hapus ke Recycle Bin (`SHFileOperationW`), Buka di Terminal, dan menu konteks klik kanan Win32.
+- **Game Mode Auto-Pause Fullscreen:** ketika `ABN_FULLSCREENAPP` atau `is_fullscreen_or_busy_active()` aktif, Island & Custom Taskbar disembunyikan (`0 FPS`), global shortcut dinonaktifkan, dan capture audio/FFT Shazam Discord dijeda otomatis (`discord_jockie::set_fullscreen_paused`).
+- **Pengaturan & Preview Suite:** menambahkan kartu **Custom Taskbar (AppBar)** di tab *Pengaturan* Console, tombol akses cepat **File Explorer** di sidebar, 12 ikon vektor baru di `gfx.rs`, 4 tes baru `v330_*` di `tests.rs`, serta 4 preview PNG (`taskbar_dark.png`, `taskbar_light.png`, `explorer_dark.png`, `explorer_light.png`).
+
+### Changed
+- **Fondasi `desktop-rust/`:** mengaktifkan 2 fitur offline `windows-sys = "=0.61.2"` (`Win32_Graphics_Dwm` & `Win32_Storage_FileSystem`) dengan **0 crate Cargo baru**; memperluas `EventBus` (`taskbar` & `explorer` `SubSlot`), `IslandSettings` (non-sync `app_meta`), dan hotkey `Ctrl+Alt+E`/`Ctrl+Alt+T` di `win32_notch.rs`.
+- **Penyelarasan Versi `v3.3.0+21`:** memutakhirkan seluruh manifest (`pubspec.yaml`, `app_constants.dart`, `Cargo.toml`, `Cargo.lock`, `AppxManifest.xml`, `awaken.manifest`, `README.md`, `docs/PRD-V3.3-AUDIT-TASKBAR-EXPLORER.md`, dan `docs/PRD-NEXT-UPDATE.md`).
+
 ## [3.2.2] - 2026-12-29
 
 ### Fixed

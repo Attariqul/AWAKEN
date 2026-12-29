@@ -159,6 +159,8 @@ mod host {
     const MENU_SYNC: usize = 1007;
     const MENU_MINI: usize = 1008;
     const MENU_QUIT: usize = 1009;
+    const MENU_EXPLORER: usize = 1010;
+    const MENU_RESTORE_TASKBAR: usize = 1011;
 
     struct IslandHost {
         core: Arc<AppCore>,
@@ -675,6 +677,11 @@ mod host {
         fn dispatch_menu_cmd(&mut self, cmd: usize) {
             match cmd {
                 MENU_CONSOLE => console_win::open_or_focus(self.core.clone(), None),
+                MENU_EXPLORER => crate::explorer_win::open_or_focus(self.core.clone(), None),
+                MENU_RESTORE_TASKBAR => {
+                    crate::taskbar_sys::restore_windows_taskbar_emergency();
+                    let _ = self.core.update_settings(|s| s.custom_taskbar_enabled = false);
+                }
                 MENU_SHAPE => self.perform_action(IslandAction::ToggleNotchMode),
                 MENU_MINI => {
                     self.vm.ultra_mini = !self.vm.ultra_mini;
@@ -994,6 +1001,11 @@ mod host {
                         OSD_SUPPRESS_ACTIVE.store(self.vm.settings.hud_osd, Ordering::Relaxed);
                         dirty = true;
                     }
+                    AppEvent::TaskbarSettingsChanged => {
+                        self.vm.settings = self.core.settings();
+                        crate::taskbar_win::start_or_sync(self.core.clone());
+                        dirty = true;
+                    }
                     AppEvent::VolumeKeyPressed => {
                         if self.vm.settings.hud_osd {
                             unsafe {
@@ -1080,6 +1092,16 @@ mod host {
                                 let _ = self.core.dismiss_active_alarm(false, false);
                                 self.vm.active_alarm = None;
                             }
+                            ShortcutAction::OpenExplorer => {
+                                crate::explorer_win::open_or_focus(self.core.clone(), None);
+                            }
+                            ShortcutAction::ToggleTaskbar => {
+                                let _ = self.core.update_settings(|s| {
+                                    s.custom_taskbar_enabled = !s.custom_taskbar_enabled;
+                                });
+                                self.vm.settings = self.core.settings();
+                                crate::taskbar_win::start_or_sync(self.core.clone());
+                            }
                         }
                         dirty = true;
                     }
@@ -1111,10 +1133,12 @@ mod host {
         }
 
         fn update_fullscreen_visibility(&mut self) {
+            let fs_now = win32_notch::is_fullscreen_or_busy_active();
+            self.core.set_fullscreen_game_mode(fs_now);
             let should_hide = self.vm.settings.fullscreen_auto_hide
                 && self.vm.active_alarm.is_none()
                 && !self.vm.expanded
-                && win32_notch::is_fullscreen_or_busy_active();
+                && fs_now;
             if should_hide && !self.hidden_by_fs {
                 self.hidden_by_fs = true;
                 unsafe {
@@ -1151,6 +1175,7 @@ mod host {
             AppendMenuW(menu, flags, id, w.as_ptr());
         };
         add(MENU_CONSOLE, "Buka Console Penuh", false);
+        add(MENU_EXPLORER, "Buka File Explorer (Ctrl+Alt+E)", false);
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         add(MENU_SHAPE, "Mode Flush Notch (vs Pill)", snap.notch_mode);
         add(MENU_MINI, "Mode Ultra-Mini", snap.ultra_mini);
@@ -1160,6 +1185,7 @@ mod host {
         add(MENU_AUTOSTART, "Jalankan Saat Boot", snap.auto_start);
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         add(MENU_SYNC, "Sinkronisasi LAN Sekarang", false);
+        add(MENU_RESTORE_TASKBAR, "Pulihkan Taskbar Windows", false);
         add(MENU_QUIT, "Keluar AWAKEN", false);
 
         let mut pt = POINT { x: 0, y: 0 };
@@ -1613,6 +1639,7 @@ mod host {
             if open_console_on_start {
                 console_win::open_or_focus(core.clone(), None);
             }
+            crate::taskbar_win::start_or_sync(core.clone());
 
             let mut msg: MSG = std::mem::zeroed();
             loop {
@@ -1685,6 +1712,7 @@ mod host {
                 }
             }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            crate::taskbar_win::shutdown_and_restore();
             drop(Box::from_raw(raw_cell));
             Ok(())
         }
@@ -2214,5 +2242,7 @@ pub fn render_preview_suite(out_dir: &Path) -> Result<(), String> {
     save(&mut renderer, &vm, &mut hits, "20-island-tab-controls-audio.png")?;
 
     console_ui::render_console_previews(out_dir, &snap)?;
+    crate::taskbar_ui::render_taskbar_previews(out_dir)?;
+    crate::explorer_ui::render_explorer_previews(out_dir)?;
     Ok(())
 }

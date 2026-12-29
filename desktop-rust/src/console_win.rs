@@ -474,6 +474,36 @@ mod host {
                     let _ = self.core.update_settings(|s| s.show_downloads_pill = !s.show_downloads_pill);
                     self.vm.settings = self.core.settings();
                 }
+                ConsoleAction::OpenExplorer => {
+                    crate::explorer_win::open_or_focus(self.core.clone(), None);
+                }
+                ConsoleAction::ToggleCustomTaskbar => {
+                    let _ = self.core.update_settings(|s| {
+                        s.custom_taskbar_enabled = !s.custom_taskbar_enabled;
+                    });
+                    self.vm.settings = self.core.settings();
+                    crate::taskbar_win::start_or_sync(self.core.clone());
+                }
+                ConsoleAction::ToggleTaskbarHideWindows => {
+                    let _ = self.core.update_settings(|s| {
+                        s.taskbar_hide_windows_bar = !s.taskbar_hide_windows_bar;
+                    });
+                    self.vm.settings = self.core.settings();
+                }
+                ConsoleAction::ToggleTaskbarSysStats => {
+                    let _ = self.core.update_settings(|s| {
+                        s.taskbar_show_sys_stats = !s.taskbar_show_sys_stats;
+                    });
+                    self.vm.settings = self.core.settings();
+                }
+                ConsoleAction::RestoreWindowsTaskbar => {
+                    crate::taskbar_sys::restore_windows_taskbar_emergency();
+                    let _ = self.core.update_settings(|s| {
+                        s.custom_taskbar_enabled = false;
+                    });
+                    self.vm.settings = self.core.settings();
+                    self.toast("Taskbar Windows dipulihkan");
+                }
                 ConsoleAction::QuitAll => {
                     self.core.request_exit();
                     return DeferredConsoleOp::DestroyWindow;

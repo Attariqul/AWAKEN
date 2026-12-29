@@ -18,6 +18,8 @@ pub enum ShortcutAction {
     OpenNotifications,
     SnoozeAlarm,
     DismissAlarm,
+    OpenExplorer,
+    ToggleTaskbar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,7 @@ pub enum AppEvent {
     RemoteDataUpdated,
     Shortcut(ShortcutAction),
     SettingsChanged,
+    TaskbarSettingsChanged,
     VolumeKeyPressed,
     DiscordJockie(crate::discord_jockie::DiscordJockieEvent),
     RequestExit,
@@ -96,6 +99,8 @@ impl SubSlot {
 struct EventBusInner {
     island: SubSlot,
     console: SubSlot,
+    taskbar: SubSlot,
+    explorer: SubSlot,
 }
 
 #[derive(Clone)]
@@ -115,6 +120,8 @@ impl EventBus {
             inner: Arc::new(EventBusInner {
                 island: SubSlot::new(),
                 console: SubSlot::new(),
+                taskbar: SubSlot::new(),
+                explorer: SubSlot::new(),
             }),
         }
     }
@@ -150,9 +157,49 @@ impl EventBus {
         }
     }
 
+    pub fn subscribe_taskbar(&self) -> Receiver<AppEvent> {
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut g) = self.inner.taskbar.tx.lock() {
+            *g = Some(tx);
+        }
+        rx
+    }
+
+    pub fn set_taskbar_hwnd(&self, hwnd: isize) {
+        self.inner.taskbar.hwnd.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn unsubscribe_taskbar(&self) {
+        self.inner.taskbar.hwnd.store(0, Ordering::SeqCst);
+        if let Ok(mut g) = self.inner.taskbar.tx.lock() {
+            *g = None;
+        }
+    }
+
+    pub fn subscribe_explorer(&self) -> Receiver<AppEvent> {
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut g) = self.inner.explorer.tx.lock() {
+            *g = Some(tx);
+        }
+        rx
+    }
+
+    pub fn set_explorer_hwnd(&self, hwnd: isize) {
+        self.inner.explorer.hwnd.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn unsubscribe_explorer(&self) {
+        self.inner.explorer.hwnd.store(0, Ordering::SeqCst);
+        if let Ok(mut g) = self.inner.explorer.tx.lock() {
+            *g = None;
+        }
+    }
+
     pub fn emit(&self, event: AppEvent) {
         self.inner.island.send(&event);
         self.inner.console.send(&event);
+        self.inner.taskbar.send(&event);
+        self.inner.explorer.send(&event);
     }
 }
 

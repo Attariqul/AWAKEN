@@ -780,6 +780,7 @@ pub struct DiscordJockieMonitor {
     enabled: Arc<AtomicBool>,
     smtc_playing: Arc<AtomicBool>,
     reprobe_now: Arc<AtomicBool>,
+    fullscreen_paused: Arc<AtomicBool>,
 }
 
 impl DiscordJockieMonitor {
@@ -788,11 +789,16 @@ impl DiscordJockieMonitor {
             enabled,
             smtc_playing: Arc::new(AtomicBool::new(false)),
             reprobe_now: Arc::new(AtomicBool::new(false)),
+            fullscreen_paused: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn set_smtc_playing(&self, playing: bool) {
         self.smtc_playing.store(playing, Ordering::Relaxed);
+    }
+
+    pub fn set_fullscreen_paused(&self, paused: bool) {
+        self.fullscreen_paused.store(paused, Ordering::Relaxed);
     }
 
     pub fn request_reprobe(&self) {
@@ -810,11 +816,20 @@ impl DiscordJockieMonitor {
             let enabled = self.enabled.clone();
             let smtc_playing = self.smtc_playing.clone();
             let reprobe_now = self.reprobe_now.clone();
+            let fullscreen_paused = self.fullscreen_paused.clone();
             let _ = std::thread::Builder::new()
                 .name("awaken-jockie".into())
                 .stack_size(1024 * 1024)
                 .spawn(move || {
-                    imp::run_monitor_loop(enabled, smtc_playing, reprobe_now, rt, events, stop_flag);
+                    imp::run_monitor_loop(
+                        enabled,
+                        smtc_playing,
+                        reprobe_now,
+                        fullscreen_paused,
+                        rt,
+                        events,
+                        stop_flag,
+                    );
                 });
         }
         #[cfg(not(windows))]
@@ -1268,6 +1283,7 @@ mod imp {
         enabled: Arc<AtomicBool>,
         smtc_playing: Arc<AtomicBool>,
         reprobe_now: Arc<AtomicBool>,
+        fullscreen_paused: Arc<AtomicBool>,
         rt: tokio::runtime::Handle,
         events: EventBus,
         stop_flag: Arc<AtomicBool>,
@@ -1284,6 +1300,9 @@ mod imp {
             std::thread::sleep(POLL_INTERVAL);
             if stop_flag.load(Ordering::Relaxed) {
                 break;
+            }
+            if fullscreen_paused.load(Ordering::Relaxed) {
+                continue;
             }
             if !enabled.load(Ordering::Relaxed) || smtc_playing.load(Ordering::Relaxed) {
                 audible_streak = 0;
@@ -1346,6 +1365,7 @@ mod imp {
             };
 
             if stop_flag.load(Ordering::Relaxed)
+                || fullscreen_paused.load(Ordering::Relaxed)
                 || !enabled.load(Ordering::Relaxed)
                 || smtc_playing.load(Ordering::Relaxed)
             {

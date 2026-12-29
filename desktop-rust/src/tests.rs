@@ -1875,4 +1875,207 @@ mod tests {
         assert!(crate::ai_tokens::is_https_url("https://api.example.com"));
         assert!(!crate::ai_tokens::is_https_url("http://api.example.com"));
     }
+
+    #[test]
+    fn v330_taskbar_appbar_rect_grouping_and_settings_defaults() {
+        use crate::app_core::IslandSettings;
+        use crate::db::AppDatabase;
+        use crate::taskbar_sys::{
+            compute_appbar_rect, display_name_from_app_key, group_taskbar_items, RunningWindow,
+        };
+        use crate::win_sys::MonitorRect;
+
+        let defaults = IslandSettings::default();
+        assert!(defaults.custom_taskbar_enabled, "locked decision: default ON");
+        assert!(defaults.taskbar_hide_windows_bar);
+        assert_eq!(defaults.taskbar_height, 46);
+        assert!(defaults.taskbar_show_sys_stats);
+        assert_eq!(
+            defaults.taskbar_pinned_apps,
+            vec!["awaken:console".to_string(), "awaken:explorer".to_string()]
+        );
+
+        let db = AppDatabase::open_in_memory(Some("pc-tb"), Some("PC"), Some("windows")).unwrap();
+        let mut s = IslandSettings::load(&db);
+        assert!(s.custom_taskbar_enabled);
+        s.custom_taskbar_enabled = false;
+        s.taskbar_height = 52;
+        s.explorer_show_hidden = true;
+        s.explorer_favorites = vec!["D:\\laporan antigravity".into()];
+        s.save(&db).unwrap();
+        let loaded = IslandSettings::load(&db);
+        assert!(!loaded.custom_taskbar_enabled);
+        assert_eq!(loaded.taskbar_height, 52);
+        assert!(loaded.explorer_show_hidden);
+        assert_eq!(loaded.explorer_favorites, vec!["D:\\laporan antigravity".to_string()]);
+
+        let mon = MonitorRect { index: 1, left: 0, top: 0, right: 1920, bottom: 1080, is_primary: true };
+        let rect = compute_appbar_rect(mon, 46);
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (0, 1034, 1920, 1080));
+        assert_eq!(rect.width(), 1920);
+        assert_eq!(rect.height(), 46);
+
+        let pinned = vec!["awaken:console".into(), "awaken:explorer".into(), "C:\\Apps\\Code.exe".into()];
+        let running = vec![
+            RunningWindow {
+                hwnd: 10, pid: 100, title: "main.rs".into(), exe_path: "C:\\Apps\\Code.exe".into(),
+                app_key: "c:\\apps\\code.exe".into(), is_minimized: false, is_active: true,
+            },
+            RunningWindow {
+                hwnd: 11, pid: 100, title: "lib.rs".into(), exe_path: "C:\\Apps\\Code.exe".into(),
+                app_key: "c:\\apps\\code.exe".into(), is_minimized: true, is_active: false,
+            },
+            RunningWindow {
+                hwnd: 12, pid: 200, title: "Browser".into(), exe_path: "C:\\Apps\\Chrome.exe".into(),
+                app_key: "c:\\apps\\chrome.exe".into(), is_minimized: false, is_active: false,
+            },
+        ];
+        let grouped = group_taskbar_items(&pinned, &running);
+        assert_eq!(grouped.len(), 4);
+        assert_eq!(grouped[2].windows.len(), 2);
+        assert!(grouped[2].active);
+        assert!(grouped[2].pinned);
+        assert!(!grouped[3].pinned);
+        assert_eq!(display_name_from_app_key("c:\\apps\\code.exe", None), "Code");
+    }
+
+    #[test]
+    fn v330_taskbar_renderer_dark_and_light_never_panic() {
+        use crate::taskbar_sys::{RunningWindow, TaskbarItem};
+        use crate::taskbar_ui::{hit_test, TaskbarAction, TaskbarRenderer, TaskbarViewModel};
+
+        let mut renderer = TaskbarRenderer::new();
+        let (lw, lh) = (1280.0f32, 46.0f32);
+        let mut bgra = vec![0u8; (lw as usize) * (lh as usize) * 4];
+        let mut hits = Vec::new();
+        for is_dark in [true, false] {
+            let mut vm = TaskbarViewModel {
+                is_dark,
+                items: vec![
+                    TaskbarItem {
+                        app_key: "awaken:console".into(),
+                        display_name: "AWAKEN".into(),
+                        exe_path: String::new(),
+                        pinned: true,
+                        windows: vec![],
+                        active: false,
+                    },
+                    TaskbarItem {
+                        app_key: "awaken:explorer".into(),
+                        display_name: "File Explorer".into(),
+                        exe_path: String::new(),
+                        pinned: true,
+                        windows: vec![RunningWindow {
+                            hwnd: 1, pid: 1, title: "D:\\".into(), exe_path: String::new(),
+                            app_key: "awaken:explorer".into(), is_minimized: false, is_active: true,
+                        }],
+                        active: true,
+                    },
+                ],
+                battery_pct: Some(80),
+                ac_plugged: true,
+                unread_notifications: 3,
+                hover_pos: Some((640.0, 23.0)),
+                ..Default::default()
+            };
+            renderer.render_to_bgra(&mut vm, lw, lh, 1.0, &mut bgra, lw as u32, lh as u32, &mut hits);
+            assert!(matches!(hit_test(&hits, 24.0, 23.0), Some(TaskbarAction::StartConsole)));
+            assert!(matches!(hit_test(&hits, 64.0, 23.0), Some(TaskbarAction::OpenExplorer)));
+            assert!(matches!(hit_test(&hits, lw - 3.0, 23.0), Some(TaskbarAction::ShowDesktop)));
+        }
+    }
+
+    #[test]
+    fn v330_explorer_natural_sort_breadcrumbs_validation_and_search() {
+        use crate::explorer_fs::{
+            classify_file_kind, create_new_folder, filter_entries_instant, natural_cmp,
+            read_directory, rename_entry, search_recursive_cancellable, sort_entries,
+            split_breadcrumbs, validate_windows_filename, FileKind, FsEntry, SortColumn, SortOrder,
+        };
+        use std::cmp::Ordering;
+        use std::path::Path;
+        use std::sync::{atomic::{AtomicU64, Ordering as AOrd}, Arc};
+
+        assert_eq!(natural_cmp("file2.txt", "file10.txt"), Ordering::Less);
+        assert_eq!(natural_cmp("Alpha", "alpha"), Ordering::Equal);
+        assert_eq!(classify_file_kind(Path::new("main.rs"), false), FileKind::Code);
+        assert_eq!(classify_file_kind(Path::new("dir"), true), FileKind::Folder);
+
+        let segs = split_breadcrumbs(Path::new(r"D:\laporan antigravity\projects\AWAKEN"));
+        assert!(segs.len() >= 3);
+        assert_eq!(segs.last().unwrap().label, "AWAKEN");
+
+        assert!(validate_windows_filename("Folder Baru").is_ok());
+        assert!(validate_windows_filename("").is_err());
+        assert!(validate_windows_filename("CON").is_err());
+        assert!(validate_windows_filename("bad:name").is_err());
+        assert!(validate_windows_filename("trail.").is_err());
+
+        let mut list = vec![
+            FsEntry { name: "file10.txt".into(), path: "file10.txt".into(), is_dir: false, is_hidden: false, size: 100, modified_epoch: 1, modified_label: String::new(), kind: FileKind::Document },
+            FsEntry { name: "zeta".into(), path: "zeta".into(), is_dir: true, is_hidden: false, size: 0, modified_epoch: 1, modified_label: String::new(), kind: FileKind::Folder },
+            FsEntry { name: "file2.txt".into(), path: "file2.txt".into(), is_dir: false, is_hidden: false, size: 20, modified_epoch: 2, modified_label: String::new(), kind: FileKind::Document },
+        ];
+        sort_entries(&mut list, SortColumn::Name, SortOrder::Asc);
+        assert_eq!(list[0].name, "zeta");
+        assert_eq!(list[1].name, "file2.txt");
+        assert_eq!(list[2].name, "file10.txt");
+        assert_eq!(filter_entries_instant(&list, "file2").len(), 1);
+
+        // Temp filesystem CRUD + cancellable recursive search
+        let tmp = std::env::temp_dir().join(format!("awaken_exp_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let created = create_new_folder(&tmp, "SubA").unwrap();
+        let renamed = rename_entry(&created, "SubB").unwrap();
+        std::fs::write(renamed.join("needle_target.txt"), b"hello").unwrap();
+        let rd = read_directory(&tmp, false).unwrap();
+        assert_eq!(rd.len(), 1);
+        assert_eq!(rd[0].name, "SubB");
+
+        let gen = Arc::new(AtomicU64::new(1));
+        let found = search_recursive_cancellable(&tmp, "needle_target", false, &gen, 1, 4, 20);
+        assert_eq!(found.len(), 1);
+        gen.store(2, AOrd::Relaxed);
+        let cancelled = search_recursive_cancellable(&tmp, "needle_target", false, &gen, 1, 4, 20);
+        assert!(cancelled.is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v330_explorer_renderer_virtualized_list_and_modal_never_panic() {
+        use crate::explorer_fs::{FileKind, FsEntry};
+        use crate::explorer_ui::{
+            hit_test, ExplorerAction, ExplorerModal, ExplorerRenderer, ExplorerViewModel,
+        };
+        use std::path::PathBuf;
+
+        let mut renderer = ExplorerRenderer::new();
+        let (lw, lh) = (1120.0f32, 700.0f32);
+        let mut bgra = vec![0u8; (lw as usize) * (lh as usize) * 4];
+        let mut hits = Vec::new();
+        let mut vm = ExplorerViewModel::new(PathBuf::from("."), true);
+        vm.current_mut().all_entries = (0..1200)
+            .map(|i| FsEntry {
+                name: format!("item_{i}.rs"),
+                path: PathBuf::from(format!("item_{i}.rs")),
+                is_dir: false,
+                is_hidden: false,
+                size: i as u64 * 10,
+                modified_epoch: 1767000000,
+                modified_label: "29/12/2026 22:00".into(),
+                kind: FileKind::Code,
+            })
+            .collect();
+        vm.current_mut().visible_entries = vm.current().all_entries.clone();
+        vm.current_mut().scroll_y = 6400.0;
+        renderer.render_to_bgra(&vm, lw, lh, 1.0, &mut bgra, lw as u32, lh as u32, &mut hits);
+        assert!(hits.len() < 120, "virtualized list must emit only viewport hits");
+
+        // Modal overlay clears background hits so clicks cannot pierce through
+        vm.modal = ExplorerModal::NewFolder;
+        vm.modal_input = "TestFolder".into();
+        renderer.render_to_bgra(&vm, lw, lh, 1.0, &mut bgra, lw as u32, lh as u32, &mut hits);
+        assert!(hit_test(&hits, 40.0, 200.0).is_none());
+        assert!(matches!(hit_test(&hits, (lw - 400.0) * 0.5 + 340.0, (lh - 156.0) * 0.5 + 123.0), Some(ExplorerAction::SubmitModal)));
+    }
 }

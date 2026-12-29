@@ -350,6 +350,18 @@ pub enum IconKind {
     InfoCircle,
     GridDashboard,
     SidebarToggle,
+    Folder,
+    Drive,
+    FileGeneric,
+    FileCode,
+    FileImage,
+    FileAudio,
+    FileArchive,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    Pin,
+    TaskbarLayout,
 }
 
 pub fn point_in(pt: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) -> bool {
@@ -1433,7 +1445,96 @@ impl<'a> Canvas<'a> {
                 self.stroke_rrect(cx - r * 0.86, cy - r * 0.68, r * 1.72, r * 1.36, r * 0.26, sw * 0.95, color);
                 self.draw_line(cx - r * 0.28, cy - r * 0.66, cx - r * 0.28, cy + r * 0.66, sw * 0.95, color);
             }
+            IconKind::Folder => {
+                let s = self.scale;
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx - r * 0.88) * s, (cy - r * 0.48) * s);
+                pb.line_to((cx - r * 0.88) * s, (cy - r * 0.64) * s);
+                pb.line_to((cx - r * 0.20) * s, (cy - r * 0.64) * s);
+                pb.line_to((cx - r * 0.02) * s, (cy - r * 0.40) * s);
+                pb.line_to((cx + r * 0.88) * s, (cy - r * 0.40) * s);
+                pb.line_to((cx + r * 0.88) * s, (cy + r * 0.64) * s);
+                pb.line_to((cx - r * 0.88) * s, (cy + r * 0.64) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.stroke_path_round(&p, sw * 0.95, color);
+                }
+            }
+            IconKind::Drive => {
+                self.stroke_rrect(cx - r * 0.86, cy - r * 0.50, r * 1.72, r * 1.00, r * 0.22, sw * 0.95, color);
+                self.draw_line(cx - r * 0.82, cy + r * 0.08, cx + r * 0.82, cy + r * 0.08, sw * 0.8, color);
+                self.fill_circle(cx + r * 0.52, cy + r * 0.30, (sw * 0.55).max(0.9), color);
+            }
+            IconKind::FileGeneric => {
+                let s = self.scale;
+                let mut pb = PathBuilder::new();
+                pb.move_to((cx - r * 0.62) * s, (cy - r * 0.84) * s);
+                pb.line_to((cx + r * 0.22) * s, (cy - r * 0.84) * s);
+                pb.line_to((cx + r * 0.64) * s, (cy - r * 0.42) * s);
+                pb.line_to((cx + r * 0.64) * s, (cy + r * 0.84) * s);
+                pb.line_to((cx - r * 0.62) * s, (cy + r * 0.84) * s);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    self.stroke_path_round(&p, sw * 0.92, color);
+                }
+                self.draw_line(cx + r * 0.20, cy - r * 0.82, cx + r * 0.20, cy - r * 0.42, sw * 0.8, color);
+                self.draw_line(cx + r * 0.20, cy - r * 0.42, cx + r * 0.62, cy - r * 0.42, sw * 0.8, color);
+            }
+            IconKind::FileCode => {
+                self.draw_icon(IconKind::FileGeneric, cx, cy, size, color.mul_alpha(0.7));
+                self.draw_line(cx - r * 0.20, cy + r * 0.02, cx - r * 0.40, cy + r * 0.22, sw * 0.82, color);
+                self.draw_line(cx - r * 0.40, cy + r * 0.22, cx - r * 0.20, cy + r * 0.42, sw * 0.82, color);
+                self.draw_line(cx + r * 0.20, cy + r * 0.02, cx + r * 0.40, cy + r * 0.22, sw * 0.82, color);
+                self.draw_line(cx + r * 0.40, cy + r * 0.22, cx + r * 0.20, cy + r * 0.42, sw * 0.82, color);
+            }
+            IconKind::FileImage => {
+                self.stroke_rrect(cx - r * 0.82, cy - r * 0.68, r * 1.64, r * 1.36, r * 0.22, sw * 0.92, color);
+                self.fill_circle(cx - r * 0.34, cy - r * 0.22, (r * 0.16).max(1.0), color);
+                self.draw_line(cx - r * 0.72, cy + r * 0.48, cx - r * 0.18, cy + r * 0.02, sw * 0.85, color);
+                self.draw_line(cx - r * 0.18, cy + r * 0.02, cx + r * 0.16, cy + r * 0.32, sw * 0.85, color);
+                self.draw_line(cx + r * 0.16, cy + r * 0.32, cx + r * 0.42, cy + r * 0.10, sw * 0.85, color);
+                self.draw_line(cx + r * 0.42, cy + r * 0.10, cx + r * 0.74, cy + r * 0.48, sw * 0.85, color);
+            }
+            IconKind::FileAudio => {
+                self.draw_icon(IconKind::Music, cx, cy, size * 0.94, color);
+            }
+            IconKind::FileArchive => {
+                self.stroke_rrect(cx - r * 0.72, cy - r * 0.76, r * 1.44, r * 1.52, r * 0.20, sw * 0.92, color);
+                self.draw_line(cx - r * 0.72, cy - r * 0.24, cx + r * 0.72, cy - r * 0.24, sw * 0.85, color);
+                self.fill_rrect(cx - r * 0.16, cy - r * 0.06, r * 0.32, r * 0.56, r * 0.10, color);
+            }
+            IconKind::ArrowLeft => {
+                self.draw_line(cx + r * 0.70, cy, cx - r * 0.64, cy, sw * 1.02, color);
+                self.draw_line(cx - r * 0.10, cy - r * 0.56, cx - r * 0.68, cy, sw * 1.02, color);
+                self.draw_line(cx - r * 0.10, cy + r * 0.56, cx - r * 0.68, cy, sw * 1.02, color);
+            }
+            IconKind::ArrowRight => {
+                self.draw_line(cx - r * 0.70, cy, cx + r * 0.64, cy, sw * 1.02, color);
+                self.draw_line(cx + r * 0.10, cy - r * 0.56, cx + r * 0.68, cy, sw * 1.02, color);
+                self.draw_line(cx + r * 0.10, cy + r * 0.56, cx + r * 0.68, cy, sw * 1.02, color);
+            }
+            IconKind::ArrowUp => {
+                self.draw_line(cx, cy + r * 0.70, cx, cy - r * 0.64, sw * 1.02, color);
+                self.draw_line(cx - r * 0.54, cy - r * 0.12, cx, cy - r * 0.68, sw * 1.02, color);
+                self.draw_line(cx + r * 0.54, cy - r * 0.12, cx, cy - r * 0.68, sw * 1.02, color);
+            }
+            IconKind::Pin => {
+                self.draw_line(cx - r * 0.42, cy - r * 0.74, cx + r * 0.42, cy - r * 0.74, sw, color);
+                self.draw_line(cx - r * 0.28, cy - r * 0.72, cx - r * 0.44, cy + r * 0.08, sw * 0.9, color);
+                self.draw_line(cx + r * 0.28, cy - r * 0.72, cx + r * 0.44, cy + r * 0.08, sw * 0.9, color);
+                self.draw_line(cx - r * 0.62, cy + r * 0.08, cx + r * 0.62, cy + r * 0.08, sw, color);
+                self.draw_line(cx, cy + r * 0.08, cx, cy + r * 0.86, sw, color);
+            }
+            IconKind::TaskbarLayout => {
+                self.stroke_rrect(cx - r * 0.88, cy - r * 0.68, r * 1.76, r * 1.36, r * 0.22, sw * 0.92, color);
+                self.draw_line(cx - r * 0.84, cy + r * 0.28, cx + r * 0.84, cy + r * 0.28, sw * 0.9, color);
+                self.fill_rrect(cx - r * 0.38, cy + r * 0.40, r * 0.76, r * 0.16, r * 0.08, color);
+            }
         }
+    }
+
+    pub fn draw_pixmap_scaled(&mut self, src: &Pixmap, x: f32, y: f32, w: f32, h: f32) {
+        self.draw_rounded_premul_rgba(src.data(), src.width(), src.height(), x, y, w, h, 4.0);
     }
 
     pub fn draw_rounded_premul_rgba(

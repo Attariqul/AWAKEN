@@ -8,6 +8,9 @@ mod crypto;
 mod db;
 mod discord_jockie;
 mod events;
+mod explorer_fs;
+mod explorer_ui;
+mod explorer_win;
 mod finance;
 mod gfx;
 mod island_ui;
@@ -20,6 +23,9 @@ mod screen_time;
 mod shazam;
 mod streak;
 mod sync;
+mod taskbar_sys;
+mod taskbar_ui;
+mod taskbar_win;
 mod tests;
 mod win32_notch;
 mod win_audio;
@@ -29,15 +35,35 @@ mod win_sys;
 
 use std::path::PathBuf;
 
+pub fn restore_windows_taskbar_emergency() {
+    taskbar_sys::restore_windows_taskbar_emergency();
+}
+
 pub fn run_app(
     background: bool,
     relaunch: bool,
     render_preview: Option<PathBuf>,
     generate_icons: Option<PathBuf>,
     probe_discord_song: Option<PathBuf>,
+    restore_taskbar: bool,
+    explorer: Option<PathBuf>,
 ) -> Result<(), String> {
+    if restore_taskbar {
+        taskbar_sys::restore_windows_taskbar_emergency();
+        return Ok(());
+    }
+
     if relaunch {
         win_sys::wait_for_previous_instance_exit(5_000);
+    }
+
+    if let Some(exp_path) = explorer {
+        let initial = if exp_path.as_os_str().is_empty() {
+            None
+        } else {
+            Some(exp_path)
+        };
+        return explorer_win::run_standalone(initial);
     }
 
     if let Some(out_path) = probe_discord_song {

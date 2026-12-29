@@ -68,6 +68,11 @@ pub enum ConsoleAction {
     ToggleDiscordJockieLyrics,
     ToggleHudOsd,
     ToggleDownloadsPill,
+    OpenExplorer,
+    ToggleCustomTaskbar,
+    ToggleTaskbarHideWindows,
+    ToggleTaskbarSysStats,
+    RestoreWindowsTaskbar,
     QuitAll,
     // Finance
     SetTimeline(&'static str),
@@ -164,7 +169,7 @@ pub struct ConsoleVm {
     pub dash_activity_tab: usize,
     pub dash_tab_spring: Spring,
     pub dash_seg_spring: Spring,
-    pub toggle_springs: [Spring; 7],
+    pub toggle_springs: [Spring; 10],
     pub form_anim: Spring,
     last_form: FormKind,
 }
@@ -224,7 +229,7 @@ impl ConsoleVm {
             dash_activity_tab: 0,
             dash_tab_spring: Spring::new(0.0),
             dash_seg_spring: Spring::new(0.25),
-            toggle_springs: [Spring::new(0.0); 7],
+            toggle_springs: [Spring::new(0.0); 10],
             form_anim: Spring::new(0.0),
             last_form: FormKind::None,
         };
@@ -232,7 +237,7 @@ impl ConsoleVm {
         vm
     }
 
-    pub fn toggle_targets(&self) -> [f32; 7] {
+    pub fn toggle_targets(&self) -> [f32; 10] {
         [
             if self.settings.hud_osd { 1.0 } else { 0.0 },
             if self.settings.auto_lyrics { 1.0 } else { 0.0 },
@@ -241,6 +246,9 @@ impl ConsoleVm {
             if self.settings.show_downloads_pill { 1.0 } else { 0.0 },
             if self.settings.fullscreen_auto_hide { 1.0 } else { 0.0 },
             if self.settings.auto_start { 1.0 } else { 0.0 },
+            if self.settings.custom_taskbar_enabled { 1.0 } else { 0.0 },
+            if self.settings.taskbar_hide_windows_bar { 1.0 } else { 0.0 },
+            if self.settings.taskbar_show_sys_stats { 1.0 } else { 0.0 },
         ]
     }
 
@@ -297,7 +305,7 @@ impl ConsoleVm {
         self.dash_tab_spring.snap(self.dash_activity_tab as f32);
         self.dash_seg_spring.snap(self.dash_seg_target());
         let toggles = self.toggle_targets();
-        for i in 0..7 {
+        for i in 0..10 {
             self.toggle_springs[i].snap(toggles[i]);
         }
         self.last_form = self.form;
@@ -318,7 +326,7 @@ impl ConsoleVm {
             || st_anim
             || !self.dash_tab_spring.is_settled(self.dash_activity_tab as f32, 0.005, 0.02)
             || !self.dash_seg_spring.is_settled(self.dash_seg_target(), 0.005, 0.02)
-            || (0..7).any(|i| !self.toggle_springs[i].is_settled(toggles[i], 0.005, 0.02))
+            || (0..10).any(|i| !self.toggle_springs[i].is_settled(toggles[i], 0.005, 0.02))
             || !self.form_anim.is_settled(form_t, 0.005, 0.02)
             || self.form != self.last_form
     }
@@ -369,7 +377,7 @@ impl ConsoleVm {
         self.dash_seg_spring.settle_if_close(ds_t, 0.005, 0.02);
 
         let toggles = self.toggle_targets();
-        for i in 0..7 {
+        for i in 0..10 {
             self.toggle_springs[i].step_spec(toggles[i], UI_SNAPPY, dt);
             self.toggle_springs[i].settle_if_close(toggles[i], 0.005, 0.02);
         }
@@ -580,6 +588,21 @@ impl ConsoleRenderer {
             draw_nav_item(c, &mut self.fonts, tab, label, icon, sy_nav);
             sy_nav += 35.0;
         }
+        // Quick-launch Standalone File Explorer
+        let exp_hov = point_in(vm.hover_pos, 12.0, sy_nav, SIDEBAR_W - 24.0, 32.0);
+        if exp_hov {
+            c.fill_rrect(12.0, sy_nav, SIDEBAR_W - 24.0, 32.0, 9.0, pal.surface_subtle);
+        }
+        c.draw_icon(IconKind::Folder, 28.0, sy_nav + 16.0, 14.5, pal.text_secondary);
+        c.draw_text(&mut self.fonts, "File Explorer", 45.0, sy_nav + 20.0, FontFace::InterMed, 12.0, pal.text_secondary);
+        hits.push(ConsoleHit {
+            x: 12.0,
+            y: sy_nav,
+            w: SIDEBAR_W - 24.0,
+            h: 32.0,
+            action: ConsoleAction::OpenExplorer,
+        });
+        sy_nav += 35.0;
 
         // Bottom "Status Sistem" card (mirrors reference "What's new?" card)
         let card_y = (h - 166.0).max(sy_nav + 20.0);
@@ -1817,8 +1840,35 @@ impl ConsoleRenderer {
             hits.push(ConsoleHit { x, y: ry, w, h: row_h, action: act });
         }
 
+        // Custom Taskbar (AppBar) & File Explorer card
+        let tb_y = gy + gh + 12.0;
+        let tb_toggles: [(&str, &str, usize, ConsoleAction); 3] = [
+            ("Custom Taskbar (AppBar)", "Gantikan taskbar bawah Windows (4 lapis failsafe pemulihan)", 7, ConsoleAction::ToggleCustomTaskbar),
+            ("Sembunyikan Taskbar Windows", "Otomatis sembunyikan Shell_TrayWnd saat Custom Taskbar aktif", 8, ConsoleAction::ToggleTaskbarHideWindows),
+            ("Statistik CPU/RAM di Taskbar", "Tampilkan pill pemakaian CPU & RAM di sisi kanan taskbar", 9, ConsoleAction::ToggleTaskbarSysStats),
+        ];
+        let tb_count = tb_toggles.len();
+        let tb_h = row_h * tb_count as f32 + 52.0;
+        self.card(c, pal, x, tb_y, w, tb_h);
+        for (idx, (title, desc, sp_idx, act)) in tb_toggles.into_iter().enumerate() {
+            let ry = tb_y + idx as f32 * row_h;
+            if idx > 0 {
+                c.draw_line(x + 16.0, ry, x + w - 16.0, ry, 1.0, pal.border);
+            }
+            c.draw_text(&mut self.fonts, title, x + 16.0, ry + 17.5, FontFace::InterSemi, 12.0, pal.text_primary);
+            c.draw_text(&mut self.fonts, desc, x + 16.0, ry + 32.5, FontFace::InterReg, 10.2, pal.text_muted);
+            c.draw_toggle_switch_animated(x + w - 54.0, ry + 10.0, vm.toggle_springs[sp_idx].value, pal);
+            hits.push(ConsoleHit { x, y: ry, w, h: row_h, action: act });
+        }
+        let tb_act_y = tb_y + row_h * tb_count as f32;
+        c.draw_line(x + 16.0, tb_act_y, x + w - 16.0, tb_act_y, 1.0, pal.border);
+        c.draw_icon(IconKind::TaskbarLayout, x + 28.0, tb_act_y + 26.0, 15.0, pal.text_secondary);
+        c.draw_text(&mut self.fonts, "Aksi Cepat Desktop & Pemulihan", x + 46.0, tb_act_y + 29.5, FontFace::InterMed, 11.4, pal.text_secondary);
+        self.btn(c, vm, pal, x + w - 332.0, tb_act_y + 11.0, 134.0, 30.0, "Buka File Explorer", true, ConsoleAction::OpenExplorer, hits);
+        self.btn(c, vm, pal, x + w - 190.0, tb_act_y + 11.0, 174.0, 30.0, "Pulihkan Taskbar Windows", false, ConsoleAction::RestoreWindowsTaskbar, hits);
+
         // Display, Theme & Version card
-        let fy = gy + gh + 12.0;
+        let fy = tb_y + tb_h + 12.0;
         self.card(c, pal, x, fy, w, 104.0);
         c.draw_text(&mut self.fonts, "Tema Antarmuka", x + 16.0, fy + 21.0, FontFace::InterSemi, 12.2, pal.text_primary);
         c.draw_text(&mut self.fonts, "Selaraskan Island & Console dengan palet Gelap/Terang", x + 16.0, fy + 37.0, FontFace::InterReg, 10.5, pal.text_muted);

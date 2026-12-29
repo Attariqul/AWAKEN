@@ -9,6 +9,8 @@ static HUD_OSD_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_MSG_HWND: AtomicIsize = AtomicIsize::new(0);
 static MAIN_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static CONSOLE_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static TASKBAR_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static EXPLORER_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 
 #[cfg(windows)]
 const WM_ALARM_CTRL_PLUS: u32 = 0x8000 + 201; // WM_APP + 201
@@ -27,6 +29,10 @@ const HOTKEY_SYNC_NOW: i32 = 1003;
 const HOTKEY_NOTIFICATIONS: i32 = 1004;
 #[cfg(windows)]
 const HOTKEY_SNOOZE: i32 = 1005;
+#[cfg(windows)]
+const HOTKEY_OPEN_EXPLORER: i32 = 1006;
+#[cfg(windows)]
+const HOTKEY_TOGGLE_TASKBAR: i32 = 1007;
 
 pub fn set_alarm_ringing_flag(ringing: bool) {
     ALARM_RINGING_FLAG.store(ringing, Ordering::SeqCst);
@@ -43,6 +49,22 @@ pub fn register_main_hwnd(hwnd_raw: isize) {
 
 pub fn register_console_hwnd(hwnd_raw: isize) {
     CONSOLE_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+pub fn register_taskbar_hwnd(hwnd_raw: isize) {
+    TASKBAR_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+pub fn register_explorer_hwnd(hwnd_raw: isize) {
+    EXPLORER_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+fn is_own_hwnd(raw: isize) -> bool {
+    raw != 0
+        && (raw == MAIN_APP_HWND.load(Ordering::SeqCst)
+            || raw == CONSOLE_APP_HWND.load(Ordering::SeqCst)
+            || raw == TASKBAR_APP_HWND.load(Ordering::SeqCst)
+            || raw == EXPLORER_APP_HWND.load(Ordering::SeqCst))
 }
 
 pub fn start_shortcut_thread(events: EventBus, stop_flag: Arc<AtomicBool>) {
@@ -87,12 +109,7 @@ pub fn is_fullscreen_or_busy_active() -> bool {
         use windows::Win32::Foundation::RECT;
 
         let fg = GetForegroundWindow();
-        let main_hwnd = MAIN_APP_HWND.load(Ordering::SeqCst);
-        let console_hwnd = CONSOLE_APP_HWND.load(Ordering::SeqCst);
-        if !fg.0.is_null()
-            && ((main_hwnd != 0 && fg.0 as isize == main_hwnd)
-                || (console_hwnd != 0 && fg.0 as isize == console_hwnd))
-        {
+        if !fg.0.is_null() && is_own_hwnd(fg.0 as isize) {
             return false;
         }
 
@@ -148,12 +165,7 @@ fn should_suppress_shortcuts() -> bool {
         };
 
         let fg = GetForegroundWindow();
-        let main_hwnd = MAIN_APP_HWND.load(Ordering::SeqCst);
-        let console_hwnd = CONSOLE_APP_HWND.load(Ordering::SeqCst);
-        if !fg.0.is_null()
-            && ((main_hwnd != 0 && fg.0 as isize == main_hwnd)
-                || (console_hwnd != 0 && fg.0 as isize == console_hwnd))
-        {
+        if !fg.0.is_null() && is_own_hwnd(fg.0 as isize) {
             return false;
         }
         if !fg.0.is_null() && IsWindowVisible(fg).as_bool() && !IsIconic(fg).as_bool() {
@@ -295,6 +307,8 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_SYNC_NOW, mods, b'S' as u32);
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_NOTIFICATIONS, mods, b'N' as u32);
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_SNOOZE, mods, b'Z' as u32);
+        let _ = RegisterHotKey(msg_hwnd, HOTKEY_OPEN_EXPLORER, mods, b'E' as u32);
+        let _ = RegisterHotKey(msg_hwnd, HOTKEY_TOGGLE_TASKBAR, mods, b'T' as u32);
 
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), h_inst, 0).ok();
 
@@ -308,6 +322,8 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
                         HOTKEY_SYNC_NOW => Some(ShortcutAction::SyncNow),
                         HOTKEY_NOTIFICATIONS => Some(ShortcutAction::OpenNotifications),
                         HOTKEY_SNOOZE => Some(ShortcutAction::SnoozeAlarm),
+                        HOTKEY_OPEN_EXPLORER => Some(ShortcutAction::OpenExplorer),
+                        HOTKEY_TOGGLE_TASKBAR => Some(ShortcutAction::ToggleTaskbar),
                         _ => None,
                     };
                     if let Some(act) = action {
@@ -337,6 +353,8 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_SYNC_NOW);
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_NOTIFICATIONS);
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_SNOOZE);
+        let _ = UnregisterHotKey(msg_hwnd, HOTKEY_OPEN_EXPLORER);
+        let _ = UnregisterHotKey(msg_hwnd, HOTKEY_TOGGLE_TASKBAR);
         let _ = DestroyWindow(msg_hwnd);
         HOOK_MSG_HWND.store(0, Ordering::SeqCst);
     }

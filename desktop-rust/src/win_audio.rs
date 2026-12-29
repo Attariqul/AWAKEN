@@ -295,27 +295,33 @@ pub use imp::{
     set_default_audio_output, step_master_volume, toggle_master_mute,
 };
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_sys::{
+    current_default_audio_output, get_master_volume, list_audio_outputs,
+    set_default_audio_output, step_master_volume, toggle_master_mute,
+};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn current_default_audio_output() -> Option<AudioOutputDevice> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn list_audio_outputs() -> Vec<AudioOutputDevice> {
     Vec::new()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_default_audio_output(_device_id: &str) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn get_master_volume() -> Option<(f32, bool)> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn step_master_volume(_delta: f32) -> Option<(f32, bool)> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn toggle_master_mute() -> Option<(f32, bool)> {
     None
 }

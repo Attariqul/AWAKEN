@@ -1727,9 +1727,12 @@ mod host {
 #[cfg(windows)]
 pub use host::run;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_wayland::run_island as run;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn run(_core: Arc<AppCore>, _open_console_on_start: bool) -> Result<(), String> {
-    Err("Native Dynamic Island hanya didukung di Windows.".into())
+    Err("Native Dynamic Island hanya didukung di Windows dan Linux Wayland.".into())
 }
 
 // ---------------------------------------------------------------------------

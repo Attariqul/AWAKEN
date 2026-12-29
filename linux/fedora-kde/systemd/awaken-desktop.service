@@ -1,0 +1,16 @@
+[Unit]
+Description=AWAKEN Pure Rust Dynamic Island & Custom Taskbar (Wayland)
+PartOf=graphical-session.target
+After=graphical-session.target plasma-plasmashell.service
+Wants=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/awaken-desktop --background
+ExecStopPost=%h/.local/bin/awaken-desktop --restore-taskbar
+Restart=on-failure
+RestartSec=3
+Environment=RUST_BACKTRACE=1
+
+[Install]
+WantedBy=graphical-session.target

@@ -858,9 +858,26 @@ pub use imp::{
     media_next, media_play_pause, media_prev, request_media_poll, set_media_wakeup,
 };
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_sys::{media_next, media_play_pause, media_prev};
+#[cfg(target_os = "linux")]
 pub fn set_media_wakeup(_hwnd_raw: usize, _msg: u32) {}
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn request_media_poll<F>(_cached_thumb_sig: Option<u64>, on_done: F) -> bool
+where
+    F: FnOnce(MediaSnapshot) + Send + 'static,
+{
+    let _ = std::thread::Builder::new()
+        .name("awaken-mpris".into())
+        .spawn(move || {
+            on_done(crate::linux_sys::poll_media_snapshot());
+        });
+    true
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn set_media_wakeup(_hwnd_raw: usize, _msg: u32) {}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn request_media_poll<F>(_cached_thumb_sig: Option<u64>, on_done: F) -> bool
 where
     F: FnOnce(MediaSnapshot) + Send + 'static,
@@ -868,9 +885,9 @@ where
     on_done(MediaSnapshot::default());
     true
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn media_play_pause() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn media_next() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn media_prev() {}

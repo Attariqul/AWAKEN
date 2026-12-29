@@ -40,35 +40,42 @@ pub fn is_excluded_dir_name(name: &str) -> bool {
 }
 
 pub fn default_index_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut push_unique = |p: PathBuf| {
-        if p.is_dir() {
-            let k = p.to_string_lossy().to_ascii_lowercase();
-            if seen.insert(k) {
-                roots.push(p);
+    #[cfg(target_os = "linux")]
+    {
+        return crate::linux_sys::default_index_roots();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut push_unique = |p: PathBuf| {
+            if p.is_dir() {
+                let k = p.to_string_lossy().to_ascii_lowercase();
+                if seen.insert(k) {
+                    roots.push(p);
+                }
+            }
+        };
+
+        if let Ok(profile) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+            let home = PathBuf::from(profile);
+            for sub in ["Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"] {
+                push_unique(home.join(sub));
             }
         }
-    };
 
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let home = PathBuf::from(profile);
-        for sub in ["Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"] {
-            push_unique(home.join(sub));
-        }
-    }
-
-    // Prefer the Drive D: workspace root relative to the running exe if present.
-    if let Ok(exe) = std::env::current_exe() {
-        for anc in exe.ancestors() {
-            let s = anc.to_string_lossy();
-            if s.len() > 3 && anc.join("projects").is_dir() && anc.join("tools").is_dir() {
-                push_unique(anc.to_path_buf());
-                break;
+        // Prefer the Drive D: workspace root relative to the running exe if present.
+        if let Ok(exe) = std::env::current_exe() {
+            for anc in exe.ancestors() {
+                let s = anc.to_string_lossy();
+                if s.len() > 3 && anc.join("projects").is_dir() && anc.join("tools").is_dir() {
+                    push_unique(anc.to_path_buf());
+                    break;
+                }
             }
         }
+        roots
     }
-    roots
 }
 
 pub fn index_roots_once(roots: &[PathBuf], cap: usize) -> Vec<IndexedFile> {
@@ -222,7 +229,9 @@ impl FileIndex {
                 ready_arc.store(true, Ordering::Release);
                 #[cfg(windows)]
                 watch_roots_loop(roots, entries_arc, stop_flag);
-                #[cfg(not(windows))]
+                #[cfg(target_os = "linux")]
+                crate::linux_sys::watch_roots_notify(roots, entries_arc, stop_flag);
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let _ = stop_flag;
             });
     }
@@ -375,58 +384,65 @@ fn watch_roots_loop(
 }
 
 pub fn scan_start_menu_apps() -> Vec<StartAppEntry> {
-    let mut dirs = Vec::new();
-    for var in ["ProgramData", "APPDATA"] {
-        if let Ok(base) = std::env::var(var) {
-            let p = PathBuf::from(base)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs");
-            if p.is_dir() {
-                dirs.push((p, 0usize));
+    #[cfg(target_os = "linux")]
+    {
+        return crate::linux_sys::scan_desktop_apps();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut dirs = Vec::new();
+        for var in ["ProgramData", "APPDATA"] {
+            if let Ok(base) = std::env::var(var) {
+                let p = PathBuf::from(base)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs");
+                if p.is_dir() {
+                    dirs.push((p, 0usize));
+                }
             }
         }
-    }
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
-    while let Some((dir, depth)) = dirs.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for item in rd.flatten() {
-            let path = item.path();
-            if path.is_dir() {
-                if depth < 4 {
-                    dirs.push((path, depth + 1));
-                }
-                continue;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            if ext != "lnk" && ext != "url" {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out = Vec::new();
+        while let Some((dir, depth)) = dirs.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else {
                 continue;
             };
-            let name = stem.trim().to_string();
-            let lower = name.to_ascii_lowercase();
-            if name.is_empty() || lower.contains("uninstall") || lower.starts_with("readme") {
-                continue;
-            }
-            if seen.insert(lower.clone()) {
-                out.push(StartAppEntry {
-                    name,
-                    name_lower: lower,
-                    target_path: path,
-                });
+            for item in rd.flatten() {
+                let path = item.path();
+                if path.is_dir() {
+                    if depth < 4 {
+                        dirs.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if ext != "lnk" && ext != "url" {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let name = stem.trim().to_string();
+                let lower = name.to_ascii_lowercase();
+                if name.is_empty() || lower.contains("uninstall") || lower.starts_with("readme") {
+                    continue;
+                }
+                if seen.insert(lower.clone()) {
+                    out.push(StartAppEntry {
+                        name,
+                        name_lower: lower,
+                        target_path: path,
+                    });
+                }
             }
         }
+        out.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
+        out
     }
-    out.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
-    out
 }

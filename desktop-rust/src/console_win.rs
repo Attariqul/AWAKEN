@@ -1308,5 +1308,8 @@ mod host {
 #[cfg(windows)]
 pub use host::open_or_focus;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_wayland::open_console as open_or_focus;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_or_focus(_core: Arc<AppCore>, _initial_tab: Option<ConsoleTab>) {}

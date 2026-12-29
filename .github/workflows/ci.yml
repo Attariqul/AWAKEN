@@ -39,6 +39,35 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
+  desktop-rust-linux:
+    name: Desktop Rust Linux Wayland (test + release build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop-rust
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Wayland & audio build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libasound2-dev libdbus-1-dev pkg-config
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rust
+
+      - name: Run Rust unit tests (Linux)
+        run: cargo test --lib
+
+      - name: Build Linux release binary
+        run: cargo build --release
+
   flutter-android:
     name: Flutter Mobile (analyze + test)
     runs-on: ubuntu-latest

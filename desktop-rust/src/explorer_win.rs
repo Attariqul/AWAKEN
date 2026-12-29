@@ -1097,9 +1097,14 @@ mod host {
 #[cfg(windows)]
 pub use host::{open_or_focus, run_standalone};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_wayland::{
+    open_explorer as open_or_focus, run_explorer_standalone as run_standalone,
+};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_or_focus(_core: Arc<AppCore>, _initial_path: Option<PathBuf>) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn run_standalone(_initial_path: Option<PathBuf>) -> Result<(), String> {
-    Err("File Explorer hanya didukung di Windows.".into())
+    Err("File Explorer hanya didukung di Windows dan Linux Wayland.".into())
 }

@@ -1083,23 +1083,61 @@ pub use imp::{
     wait_for_previous_instance_exit,
 };
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_sys::{
+    battery_status, clipboard_get_text, clipboard_set_text, enumerate_monitors,
+    focus_existing_instance, is_autostart_enabled, lock_workstation, memory_metrics, ping_host,
+    restart_system, sample_system_stats, set_autostart_enabled, shell_open, shutdown_system,
+    sleep_system, trim_working_set, try_acquire_single_instance, wait_for_previous_instance_exit,
+};
+#[cfg(target_os = "linux")]
+pub fn resolve_target_monitor(_mode: &str, _cursor_pt: Option<(i32, i32)>) -> MonitorRect {
+    enumerate_monitors()[0]
+}
+#[cfg(target_os = "linux")]
+pub fn monitor_dpi_scale(_mon: &MonitorRect, _fallback_hwnd: isize) -> f32 {
+    1.0
+}
+#[cfg(target_os = "linux")]
+pub fn pick_open_file(
+    _owner: isize,
+    title: &str,
+    _filter_pairs: &[(&str, &str)],
+) -> Option<std::path::PathBuf> {
+    crate::linux_sys::pick_open_file(title)
+}
+#[cfg(target_os = "linux")]
+pub fn rasterize_system_glyph(_ch: char, _px_size: f32, _weight: u16) -> Option<SystemGlyph> {
+    None
+}
+#[cfg(target_os = "linux")]
+pub fn suppress_osd_hwnd(_hwnd_raw: isize) -> bool {
+    false
+}
+#[cfg(target_os = "linux")]
+pub fn suppress_legacy_osd_window() -> bool {
+    false
+}
+#[cfg(target_os = "linux")]
+pub fn send_vk(_vk: u8) {}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn try_acquire_single_instance() -> bool {
     true
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn focus_existing_instance(_open_console: bool) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn wait_for_previous_instance_exit(_max_wait_ms: u64) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn memory_metrics() -> MemoryMetrics {
     MemoryMetrics::default()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn trim_working_set() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn enumerate_monitors() -> Vec<MonitorRect> {
     vec![MonitorRect {
         index: 1,
@@ -1110,69 +1148,69 @@ pub fn enumerate_monitors() -> Vec<MonitorRect> {
         is_primary: true,
     }]
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn resolve_target_monitor(_mode: &str, _cursor_pt: Option<(i32, i32)>) -> MonitorRect {
     enumerate_monitors()[0]
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn monitor_dpi_scale(_mon: &MonitorRect, _fallback_hwnd: isize) -> f32 {
     1.0
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn shell_open(_target: &str) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn clipboard_set_text(_text: &str) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn clipboard_get_text() -> Option<String> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pick_open_file(_owner: isize, _title: &str, _filter_pairs: &[(&str, &str)]) -> Option<std::path::PathBuf> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn is_autostart_enabled() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
     Ok(())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn rasterize_system_glyph(_ch: char, _px_size: f32, _weight: u16) -> Option<SystemGlyph> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn battery_status() -> (Option<u8>, bool) {
     (None, false)
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn sample_system_stats(_sampler: &mut CpuSampler) -> SystemStats {
     SystemStats::default()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn ping_host(_host: &str) -> Result<u32, String> {
     Err("Unsupported".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn suppress_osd_hwnd(_hwnd_raw: isize) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn suppress_legacy_osd_window() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn send_vk(_vk: u8) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn lock_workstation() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn sleep_system() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn restart_system() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn shutdown_system() {}

@@ -2198,4 +2198,64 @@ mod tests {
             assert!(matches!(hit_test(&shits, 40.0, 88.0), Some(StartMenuAction::OpenConsole)));
         }
     }
+
+    #[test]
+    fn v350_linux_parsers_desktop_entries_proc_trash_and_mpris() {
+        use crate::linux_sys::{
+            format_trashinfo, parse_desktop_entry, parse_mpris_metadata, parse_proc_meminfo,
+            parse_proc_mounts, parse_wpctl_volume,
+        };
+
+        // .desktop parsing (valid app, field code strip, NoDisplay skip)
+        let ok_entry = "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n";
+        let parsed = parse_desktop_entry(ok_entry).expect("valid desktop entry");
+        assert_eq!(parsed.name, "Firefox");
+        assert_eq!(parsed.exec, "firefox");
+        assert!(parse_desktop_entry("[Desktop Entry]\nType=Application\nName=Hidden\nExec=x\nNoDisplay=true\n").is_none());
+
+        // /proc/meminfo
+        let mem = "MemTotal:       16384000 kB\nMemFree:         2048000 kB\nMemAvailable:    8192000 kB\n";
+        let (pct, used_gb, total_gb) = parse_proc_meminfo(mem);
+        assert_eq!(pct, 50);
+        assert!((used_gb - total_gb * 0.5).abs() < 0.1);
+
+        // /proc/mounts
+        let mounts = "tmpfs /run tmpfs rw 0 0\n/dev/nvme0n1p3 / btrfs rw 0 0\n/dev/nvme0n1p2 /boot ext4 rw 0 0\n/dev/sda1 /mnt/Data\\040Disk ntfs3 rw 0 0\n";
+        let parsed_mounts = parse_proc_mounts(mounts);
+        assert_eq!(parsed_mounts.len(), 2);
+        assert_eq!(parsed_mounts[0].1, "/");
+        assert_eq!(parsed_mounts[1].1, "/mnt/Data Disk");
+
+        // wpctl volume
+        assert_eq!(parse_wpctl_volume("Volume: 0.65"), Some((0.65, false)));
+        assert_eq!(parse_wpctl_volume("Volume: 0.40 [MUTED]"), Some((0.40, true)));
+        assert_eq!(parse_wpctl_volume("Invalid"), None);
+
+        // MPRIS metadata
+        let mpris = "Playing\tNights\tFrank Ocean\tBlonde\t45000000\t307000000\n";
+        let (title, artist, album, playing, pos, dur) =
+            parse_mpris_metadata(mpris).expect("valid mpris");
+        assert_eq!(title, "Nights");
+        assert_eq!(artist, "Frank Ocean");
+        assert_eq!(album, "Blonde");
+        assert!(playing);
+        assert!((pos - 45.0).abs() < 0.01);
+        assert!((dur - 307.0).abs() < 0.01);
+
+        // FreeDesktop .trashinfo
+        let ti = format_trashinfo("/home/user/My File.txt", "2026-12-30T01:00:00");
+        assert!(ti.contains("Path=/home/user/My%20File.txt\n"));
+        assert!(ti.contains("DeletionDate=2026-12-30T01:00:00\n"));
+
+        // Ensure Fedora KDE shell scripts stay strictly LF (no CRLF).
+        let pack_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("linux")
+            .join("fedora-kde");
+        for name in ["install-fedora-kde.sh", "uninstall-fedora-kde.sh"] {
+            let p = pack_dir.join(name);
+            let bytes = std::fs::read(&p).expect("read shell script");
+            assert!(!bytes.contains(&b'\r'), "{name} must use LF line endings");
+        }
+    }
 }

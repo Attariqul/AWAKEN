@@ -1,0 +1,33 @@
+[General]
+count=2
+rules=1,2
+
+[1]
+Description=AWAKEN Console - Obsidian Carbon
+above=false
+acceptfocus=true
+ignoregeometry=false
+noborder=false
+noborderrule=3
+placement=centered
+placementrule=3
+skippager=false
+skiptaskbar=false
+wmclass=id.awaken.desktop
+wmclasscomplete=false
+wmclassmatch=1
+
+[2]
+Description=AWAKEN File Explorer - Obsidian Carbon
+above=false
+acceptfocus=true
+ignoregeometry=false
+noborder=false
+noborderrule=3
+placement=centered
+placementrule=3
+skippager=false
+skiptaskbar=false
+wmclass=id.awaken.explorer
+wmclasscomplete=false
+wmclassmatch=1

@@ -1,7 +1,7 @@
 # PRD — AWAKEN Next Update Roadmap (`v2.2.0` → `v2.3.x` → `v3.x.x` → `v4.0.0`)
 
-**Status:** Active Roadmap · `v3.4.0+22` (Quick Launcher, Virtual `.zip` Explorer, Hybrid File Index & Start Menu) Verified  
-**Tanggal Pembaruan:** 2026-12-29  
+**Status:** Active Roadmap · `v3.5.0+23` (Full Custom Linux Fedora KDE Plasma 6 Obsidian Carbon Edition) Verified  
+**Tanggal Pembaruan:** 2026-12-30  
 **Repositori:** `d:\laporan antigravity\projects\AWAKEN` (`origin/main` · baseline commit `e049cda`)  
 
 > **PRD Aktif Berikutnya (`v3.2.2` → `v3.3.0`):** Lihat [PRD-V3.3-AUDIT-TASKBAR-EXPLORER.md](./PRD-V3.3-AUDIT-TASKBAR-EXPLORER.md) untuk rencana perbaikan hasil `/ponytail-audit` (**Fase 0 · `v3.2.2`**) dan implementasi Pure Rust **Custom Taskbar (AppBar)** + **Standalone Custom File Explorer** (**Fase 1 · `v3.3.0`**).

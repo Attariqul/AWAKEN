@@ -17,6 +17,10 @@ mod gfx;
 mod island_ui;
 mod island_win;
 mod launcher;
+#[cfg(any(target_os = "linux", test))]
+mod linux_sys;
+#[cfg(target_os = "linux")]
+mod linux_wayland;
 mod lyrics;
 mod media_privacy;
 mod models;
@@ -38,29 +42,49 @@ mod win_sys;
 
 use std::path::PathBuf;
 
+pub struct RunOptions {
+    pub background: bool,
+    pub relaunch: bool,
+    pub render_preview: Option<PathBuf>,
+    pub generate_icons: Option<PathBuf>,
+    pub probe_discord_song: Option<PathBuf>,
+    pub restore_taskbar: bool,
+    pub explorer: Option<PathBuf>,
+    pub toggle_launcher: bool,
+    pub toggle_start_menu: bool,
+    pub toggle_console: bool,
+    pub toggle_taskbar: bool,
+    pub toggle_island: bool,
+}
+
 pub fn restore_windows_taskbar_emergency() {
     taskbar_sys::restore_windows_taskbar_emergency();
 }
 
-pub fn run_app(
-    background: bool,
-    relaunch: bool,
-    render_preview: Option<PathBuf>,
-    generate_icons: Option<PathBuf>,
-    probe_discord_song: Option<PathBuf>,
-    restore_taskbar: bool,
-    explorer: Option<PathBuf>,
-) -> Result<(), String> {
-    if restore_taskbar {
+pub fn run_app(opts: RunOptions) -> Result<(), String> {
+    if opts.restore_taskbar {
         taskbar_sys::restore_windows_taskbar_emergency();
         return Ok(());
     }
 
-    if relaunch {
+    if let Some(cmd) = ipc_toggle_command(&opts) {
+        #[cfg(target_os = "linux")]
+        {
+            return linux_sys::send_ipc_command(cmd);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = cmd;
+            let _ = win_sys::focus_existing_instance(opts.toggle_console);
+            return Ok(());
+        }
+    }
+
+    if opts.relaunch {
         win_sys::wait_for_previous_instance_exit(5_000);
     }
 
-    if let Some(exp_path) = explorer {
+    if let Some(exp_path) = opts.explorer {
         let initial = if exp_path.as_os_str().is_empty() {
             None
         } else {
@@ -69,7 +93,7 @@ pub fn run_app(
         return explorer_win::run_standalone(initial);
     }
 
-    if let Some(out_path) = probe_discord_song {
+    if let Some(out_path) = opts.probe_discord_song {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -85,20 +109,36 @@ pub fn run_app(
         return Ok(());
     }
 
-    if let Some(icons_dir) = generate_icons {
+    if let Some(icons_dir) = opts.generate_icons {
         return gfx::generate_brand_icon_assets(&icons_dir);
     }
 
-    if let Some(out_dir) = render_preview {
+    if let Some(out_dir) = opts.render_preview {
         return island_win::render_preview_suite(&out_dir);
     }
 
     if !win_sys::try_acquire_single_instance() {
-        let _ = win_sys::focus_existing_instance(!background);
+        let _ = win_sys::focus_existing_instance(!opts.background);
         return Ok(());
     }
 
     let core = app_core::AppCore::initialize()?;
     core.start_background_services();
-    island_win::run(core, !background)
+    island_win::run(core, !opts.background)
+}
+
+fn ipc_toggle_command(opts: &RunOptions) -> Option<&'static str> {
+    if opts.toggle_launcher {
+        Some("toggle_launcher")
+    } else if opts.toggle_start_menu {
+        Some("toggle_start_menu")
+    } else if opts.toggle_console {
+        Some("toggle_console")
+    } else if opts.toggle_taskbar {
+        Some("toggle_taskbar")
+    } else if opts.toggle_island {
+        Some("toggle_island")
+    } else {
+        None
+    }
 }

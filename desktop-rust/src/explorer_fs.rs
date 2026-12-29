@@ -457,7 +457,10 @@ fn is_hidden_entry(name: &str, _meta: &std::fs::Metadata) -> bool {
 
 pub fn list_quick_access() -> Vec<QuickAccessItem> {
     let mut out = Vec::new();
-    let profile = std::env::var("USERPROFILE").ok().map(PathBuf::from);
+    let profile = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()
+        .map(PathBuf::from);
     if let Some(home) = profile {
         for (label, sub) in [
             ("Desktop", Some("Desktop")),
@@ -606,6 +609,7 @@ pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, String> {
 pub fn default_start_dir() -> PathBuf {
     let candidates = [
         std::env::var("USERPROFILE").ok().map(PathBuf::from),
+        std::env::var("HOME").ok().map(PathBuf::from),
         std::env::current_dir().ok(),
     ];
     for c in candidates.into_iter().flatten() {
@@ -613,7 +617,14 @@ pub fn default_start_dir() -> PathBuf {
             return c;
         }
     }
-    PathBuf::from("C:\\")
+    #[cfg(windows)]
+    {
+        PathBuf::from("C:\\")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/")
+    }
 }
 
 #[cfg(windows)]
@@ -760,17 +771,34 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{list_drives, move_to_recycle_bin, open_in_terminal, open_with_default_app};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn list_drives() -> Vec<DriveInfo> {
+    crate::linux_sys::list_drives()
+}
+#[cfg(target_os = "linux")]
+pub fn open_with_default_app(path: &Path) -> bool {
+    crate::linux_sys::shell_open(&path.to_string_lossy())
+}
+#[cfg(target_os = "linux")]
+pub fn open_in_terminal(dir: &Path) {
+    crate::linux_sys::open_in_terminal(dir);
+}
+#[cfg(target_os = "linux")]
+pub fn move_to_recycle_bin(paths: &[PathBuf]) -> Result<(), String> {
+    crate::linux_sys::move_to_trash(paths)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn list_drives() -> Vec<DriveInfo> {
     Vec::new()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_with_default_app(_path: &Path) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_in_terminal(_dir: &Path) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn move_to_recycle_bin(paths: &[PathBuf]) -> Result<(), String> {
     for p in paths {
         if p.is_dir() {

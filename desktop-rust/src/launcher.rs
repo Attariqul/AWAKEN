@@ -746,5 +746,8 @@ mod host {
 #[cfg(windows)]
 pub use host::toggle_popup;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_wayland::toggle_launcher as toggle_popup;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn toggle_popup(_core: Arc<AppCore>) {}

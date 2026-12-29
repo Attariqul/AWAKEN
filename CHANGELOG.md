@@ -6,6 +6,18 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-30
+
+### Added
+- **Full Custom Linux Fedora KDE Plasma 6 Edition (`desktop-rust/src/linux_sys.rs`, `linux_wayland.rs`):** dukungan penuh Wayland native (`smithay-client-toolkit = "0.19"` + `wayland-client = "0.31"` + `zwlr_layer_shell_v1` & `xdg_toplevel`) untuk seluruh 6 permukaan AWAKEN (Dynamic Island `Layer::Top`, Custom Taskbar `Layer::Bottom` dengan exclusive zone, Quick Launcher `Alt+Space` & Start Menu `Meta+Shift+A` `Layer::Overlay` fokus keyboard eksklusif, Console & File Explorer `xdg_toplevel`).
+- **Adaptor Sistem Native Linux (`linux_sys.rs`):** PipeWire (`wpctl`), MPRIS2 (`playerctl`), Clipboard (`wl-copy`/`wl-paste`), `/proc/stat`/`/proc/meminfo`/`/proc/self/statm`, `/sys/class/power_supply/*`, FreeDesktop Trash + `.trashinfo`, `/proc/mounts` + `libc::statvfs`, `notify = "7"` file watcher, `.desktop` app scanner, IPC Unix domain socket (`$XDG_RUNTIME_DIR/awaken.sock`), serta integrasi KDE Plasma 6 (`qdbus6` hide/restore panel & Show Desktop, `kdotool` window list/focus/minimize/close).
+- **Paket Obsidian Carbon Fedora KDE (`linux/fedora-kde/`):** skema warna `AwakenObsidianCarbon.colors`, aturan KWin `awaken-window-rules.kwinrule`, shortcut global `awaken-kde-shortcuts.kksrc`, unit `systemd --user` dengan `ExecStopPost` `--restore-taskbar`, berkas `.desktop`, installer idempoten `install-fedora-kde.sh`, rollback `uninstall-fedora-kde.sh`, serta dokumentasi `README.md` (seluruh berkas berformat LF via `.gitattributes`).
+- **CLI Toggle IPC & CI Linux:** menambahkan flag `--toggle-launcher`, `--toggle-start-menu`, `--toggle-console`, `--toggle-taskbar`, `--toggle-island`, job GitHub Actions `desktop-rust-linux` (`ubuntu-latest`), serta tes regresi `v350_linux_parsers_desktop_entries_proc_trash_and_mpris`.
+
+### Changed
+- **Multi-OS `Cargo.toml`:** memindahkan `keyring` `windows-native` ke `[target.'cfg(windows)'.dependencies]` dan membatasi seluruh dependensi Linux strictly di `[target.'cfg(target_os = "linux")'.dependencies]` sehingga build offline Windows tetap **0 crate baru** dan bebas warning.
+- **Penyelarasan Versi `v3.5.0+23`:** memperbarui seluruh manifest & PRD via `scripts/bump_version.ps1 -Bump minor`.
+
 ## [3.4.0] - 2026-12-30
 
 ### Added

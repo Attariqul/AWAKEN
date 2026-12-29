@@ -121,7 +121,12 @@ pub fn sample_active_foreground_app(idle_threshold_ms: u32) -> Option<String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn sample_active_foreground_app(_idle_threshold_ms: u32) -> Option<String> {
+    crate::linux_sys::active_window_app_name()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn sample_active_foreground_app(_idle_threshold_ms: u32) -> Option<String> {
     None
 }

@@ -748,7 +748,13 @@ mod host {
 #[cfg(windows)]
 pub use host::{shutdown_and_restore, start_or_sync};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_wayland::{
+    shutdown_and_restore_taskbar as shutdown_and_restore,
+    start_or_sync_taskbar as start_or_sync,
+};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn start_or_sync(_core: Arc<AppCore>) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn shutdown_and_restore() {}

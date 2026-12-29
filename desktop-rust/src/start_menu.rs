@@ -552,5 +552,10 @@ mod host {
 #[cfg(windows)]
 pub use host::toggle_popup;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn toggle_popup(core: Arc<AppCore>, _taskbar_rect: AppBarRect) {
+    crate::linux_wayland::toggle_start_menu(core);
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn toggle_popup(_core: Arc<AppCore>, _taskbar_rect: AppBarRect) {}

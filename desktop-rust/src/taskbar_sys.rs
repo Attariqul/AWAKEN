@@ -642,37 +642,88 @@ pub use imp::{
     restore_windows_taskbar_emergency, toggle_show_desktop, unregister_appbar, update_appbar_pos,
 };
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn register_appbar(_hwnd_raw: isize, _callback_msg: u32) -> bool {
-    false
+    true
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn update_appbar_pos(_hwnd_raw: isize, mon: MonitorRect, height_px: i32) -> AppBarRect {
     compute_appbar_rect(mon, height_px)
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn unregister_appbar(_hwnd_raw: isize) {}
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn hide_windows_taskbar() {
+    crate::linux_sys::hide_kde_panels();
+}
+#[cfg(target_os = "linux")]
+pub fn restore_windows_taskbar() {
+    crate::linux_sys::restore_kde_panels();
+}
+#[cfg(target_os = "linux")]
+pub fn restore_windows_taskbar_emergency() {
+    crate::linux_sys::restore_kde_panels();
+}
+#[cfg(target_os = "linux")]
+pub fn enumerate_taskbar_windows(_exclude_hwnds: &[isize]) -> Vec<RunningWindow> {
+    crate::linux_sys::enumerate_kdotool_windows()
+}
+#[cfg(target_os = "linux")]
+pub fn focus_or_toggle_window(hwnd_raw: isize) {
+    crate::linux_sys::focus_window_by_hwnd(hwnd_raw);
+}
+#[cfg(target_os = "linux")]
+pub fn minimize_window(hwnd_raw: isize) {
+    crate::linux_sys::minimize_window_by_hwnd(hwnd_raw);
+}
+#[cfg(target_os = "linux")]
+pub fn close_window(hwnd_raw: isize) {
+    crate::linux_sys::close_window_by_hwnd(hwnd_raw);
+}
+#[cfg(target_os = "linux")]
+pub fn launch_exe(exe_path: &str) {
+    crate::linux_sys::launch_app(exe_path);
+}
+#[cfg(target_os = "linux")]
+pub fn toggle_show_desktop() {
+    crate::linux_sys::toggle_show_desktop();
+}
+#[cfg(target_os = "linux")]
+pub fn extract_app_icon_pixmap(_hwnd_raw: isize, _exe_path: &str) -> Option<Pixmap> {
+    None
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn register_appbar(_hwnd_raw: isize, _callback_msg: u32) -> bool {
+    false
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn update_appbar_pos(_hwnd_raw: isize, mon: MonitorRect, height_px: i32) -> AppBarRect {
+    compute_appbar_rect(mon, height_px)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn unregister_appbar(_hwnd_raw: isize) {}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn hide_windows_taskbar() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn restore_windows_taskbar() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn restore_windows_taskbar_emergency() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn enumerate_taskbar_windows(_exclude_hwnds: &[isize]) -> Vec<RunningWindow> {
     Vec::new()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn focus_or_toggle_window(_hwnd_raw: isize) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn minimize_window(_hwnd_raw: isize) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn close_window(_hwnd_raw: isize) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn launch_exe(_exe_path: &str) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn toggle_show_desktop() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn extract_app_icon_pixmap(_hwnd_raw: isize, _exe_path: &str) -> Option<Pixmap> {
     None
 }

@@ -7,8 +7,7 @@ Sebelum menyunting kode apa pun, baca dan patuhi aturan lengkap di [AGENTS.md](A
 1. **Branch Tugas Khusus:** Selalu buat branch baru dari `integration` dengan format `ai/claude/<nama-tugas>` (contoh: `ai/claude/fix-secrets-dpapi`).
 2. **Dilarang Push ke `main`:** Jangan pernah melakukan commit/push langsung ke `main`, dan jangan melakukan `--force` push ke `main` atau `integration`.
 3. **Target Integrasi:** Arahkan semua perubahan kembali ke branch `integration` agar direview dan digabungkan oleh **Gemini** (pengintegrasi utama).
-4. **Simpan di Drive `D:`:** Jangan menyimpan file proyek, cache, atau script di drive `C:`; jangan pernah meng-commit secret, API key, atau file `.secrets.json`.
-5. **Verifikasi Sebelum Selesai:** Pastikan perintah berikut lulus sesuai area yang diubah:
-   - `cargo test --lib` (di `desktop-rust/src-tauri`)
-   - `npm run build` (di `desktop-rust`)
-   - `flutter analyze --no-pub` & `flutter test --no-pub` (di root repo)
+4. **Penyimpanan & Keamanan:** Di Windows simpan di Drive `D:` (bukan `C:`); di Linux gunakan `~/workspace/projects/AWAKEN`. Jangan pernah meng-commit secret, API key, `*.keystore`, `key.properties`, `*.db`, atau `.secrets.json`.
+5. **Verifikasi Sebelum Selesai (sesuai area yang diubah):**
+   - Desktop Pure Rust (Windows & Linux, di `desktop-rust/`): `cargo test --lib` dan `cargo build --release`
+   - Android Flutter (di root repo): `flutter analyze --no-pub --no-fatal-infos` dan `flutter test --no-pub`

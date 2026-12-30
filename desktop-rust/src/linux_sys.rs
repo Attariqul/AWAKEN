@@ -821,32 +821,66 @@ mod imp {
 
     // ---- KDE Plasma 6 Panel & KWin / kdotool ----
 
-    fn run_plasmashell_script(js: &str) {
+    fn plasma_panel_state_path() -> PathBuf {
+        let cfg = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".config"));
+        cfg.join("awaken-plasma-panel.state")
+    }
+
+    fn run_plasmashell_script_output(js: &str) -> Option<String> {
         for qdbus in ["qdbus6", "qdbus-qt6", "qdbus"] {
-            if Command::new(qdbus)
-                .args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-            {
-                return;
+            if let Some(out) = run_output(
+                qdbus,
+                &["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js],
+            ) {
+                return Some(out);
             }
         }
+        None
+    }
+
+    fn run_plasmashell_script(js: &str) {
+        let _ = run_plasmashell_script_output(js);
     }
 
     pub fn hide_kde_panels() {
+        let state_path = plasma_panel_state_path();
+        if !state_path.exists() {
+            if let Some(out) = run_plasmashell_script_output(
+                "panels().forEach(function(p) { if (p.location == 'bottom') print(p.floating + ':' + p.height); });",
+            ) {
+                if let Some(line) = out.lines().map(str::trim).find(|l| l.contains(':')) {
+                    if let Some(parent) = state_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&state_path, line);
+                }
+            }
+        }
         run_plasmashell_script(
-            "panels().forEach(function(p) { if (p.location == 'bottom') p.hiding = 'autohide'; });",
+            "panels().forEach(function(p) { if (p.location == 'bottom') { p.floating = false; p.hiding = 'windowsgobelow'; if (p.height > 36) p.height = 36; } });",
         );
     }
 
     pub fn restore_kde_panels() {
-        run_plasmashell_script(
-            "panels().forEach(function(p) { p.hiding = 'none'; });",
+        let state_path = plasma_panel_state_path();
+        let mut floating = true;
+        let mut height: u32 = 46;
+        if let Ok(raw) = std::fs::read_to_string(&state_path) {
+            if let Some((f_str, h_str)) = raw.trim().split_once(':') {
+                let f_trim = f_str.trim();
+                floating = f_trim.eq_ignore_ascii_case("true") || f_trim == "1";
+                if let Ok(parsed_h) = h_str.trim().parse::<u32>() {
+                    height = parsed_h.clamp(28, 120);
+                }
+            }
+            let _ = std::fs::remove_file(&state_path);
+        }
+        let js = format!(
+            "panels().forEach(function(p) {{ if (p.location == 'bottom') {{ p.hiding = 'normal'; p.floating = {floating}; p.height = {height}; }} else {{ p.hiding = 'normal'; }} }});"
         );
+        run_plasmashell_script(&js);
     }
 
     pub fn toggle_show_desktop() {
@@ -920,6 +954,9 @@ mod imp {
     }
 
     pub fn active_window_app_name() -> Option<String> {
+        if let Some(name) = crate::linux_kwin::active_window_friendly_name() {
+            return Some(name);
+        }
         let wid = run_output("kdotool", &["getactivewindow"])?;
         let wid = wid.trim();
         if wid.is_empty() {
@@ -960,7 +997,11 @@ mod imp {
     }
 
     pub fn launch_app(target: &str) {
-        let p = Path::new(target);
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let p = Path::new(trimmed);
         if p.extension().and_then(|e| e.to_str()) == Some("desktop") {
             if let Ok(body) = std::fs::read_to_string(p) {
                 if let Some(parsed) = parse_desktop_entry(&body) {
@@ -969,7 +1010,15 @@ mod imp {
                 }
             }
         }
-        let _ = spawn_detached("sh", &["-c", target]);
+        if let Some(desk) = crate::linux_icons::resolve_desktop_file_path(trimmed) {
+            if let Ok(body) = std::fs::read_to_string(&desk) {
+                if let Some(parsed) = parse_desktop_entry(&body) {
+                    let _ = spawn_detached("sh", &["-c", &parsed.exec]);
+                    return;
+                }
+            }
+        }
+        let _ = spawn_detached("sh", &["-c", trimmed]);
     }
 
     // ---- FreeDesktop `.desktop` App Scanner ----

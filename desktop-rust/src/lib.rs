@@ -9,6 +9,7 @@ mod db;
 mod discord_jockie;
 mod events;
 mod explorer_fs;
+mod explorer_ops;
 mod explorer_ui;
 mod explorer_win;
 mod file_index;
@@ -17,6 +18,10 @@ mod gfx;
 mod island_ui;
 mod island_win;
 mod launcher;
+#[cfg(any(target_os = "linux", test))]
+mod linux_icons;
+#[cfg(any(target_os = "linux", test))]
+mod linux_kwin;
 #[cfg(any(target_os = "linux", test))]
 mod linux_sys;
 #[cfg(target_os = "linux")]
@@ -30,6 +35,8 @@ mod shazam;
 mod start_menu;
 mod streak;
 mod sync;
+#[cfg(any(target_os = "linux", test))]
+mod taskbar_popups;
 mod taskbar_sys;
 mod taskbar_ui;
 mod taskbar_win;
@@ -85,12 +92,33 @@ pub fn run_app(opts: RunOptions) -> Result<(), String> {
     }
 
     if let Some(exp_path) = opts.explorer {
-        let initial = if exp_path.as_os_str().is_empty() {
-            None
-        } else {
-            Some(exp_path)
-        };
-        return explorer_win::run_standalone(initial);
+        let raw = exp_path.to_string_lossy().to_string();
+        #[cfg(target_os = "linux")]
+        {
+            let ipc_cmd = if raw.trim().is_empty() {
+                "open_explorer".to_string()
+            } else {
+                format!("open_explorer:{raw}")
+            };
+            if linux_sys::send_ipc_command(&ipc_cmd).is_ok() {
+                return Ok(());
+            }
+            let initial = if raw.trim().is_empty() {
+                None
+            } else {
+                Some(explorer_ops::resolve_explorer_arg(&raw).0)
+            };
+            return explorer_win::run_standalone(initial);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let initial = if exp_path.as_os_str().is_empty() {
+                None
+            } else {
+                Some(exp_path)
+            };
+            return explorer_win::run_standalone(initial);
+        }
     }
 
     if let Some(out_path) = opts.probe_discord_song {

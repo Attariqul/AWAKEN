@@ -18,10 +18,14 @@ use crate::events::ConsoleTab;
 use crate::explorer_fs::{
     self, default_start_dir, list_drives, list_quick_access, FsEntry, SortOrder,
 };
+use crate::explorer_ops::{
+    self, ClipboardMode, ConflictPolicy, ExplorerUndoOp, FileClipboard,
+};
 use crate::explorer_ui::{
-    hit_test as explorer_hit_test, ExplorerAction, ExplorerHit, ExplorerModal, ExplorerRenderer,
-    ExplorerTab, ExplorerViewModel, FocusTarget, DEFAULT_EXPLORER_H, DEFAULT_EXPLORER_W, HEADER_H,
-    ROW_H, STATUS_H, TAB_BAR_H, TOOLBAR_H,
+    hit_test as explorer_hit_test, ContextMenuCommand, ContextMenuItem, ExplorerAction,
+    ExplorerContextMenu, ExplorerHit, ExplorerJobBanner, ExplorerModal, ExplorerRenderer,
+    ExplorerTab, ExplorerViewMode, ExplorerViewModel, FocusTarget, PreviewData, DEFAULT_EXPLORER_H,
+    DEFAULT_EXPLORER_W, GRID_GAP, GRID_TILE_H, HEADER_H, ROW_H, STATUS_H, TAB_BAR_H, TOOLBAR_H,
 };
 use crate::file_index::{scan_start_menu_apps, StartAppEntry};
 use crate::finance;
@@ -32,10 +36,18 @@ use crate::launcher::{
     build_results, LauncherAction, LauncherHit, LauncherItem, LauncherRenderer, LAUNCHER_H,
     LAUNCHER_W,
 };
+use crate::linux_kwin::{
+    self, BluetoothStatus, NetworkStatus, SniTrayItem, VirtualDesktopInfo, WifiNetwork,
+};
 use crate::linux_sys;
 use crate::models::{AiProviderAccountInput, DiscoveredPeer, ScheduleItemInput};
 use crate::start_menu::{
     hit_test as start_hit_test, StartMenuAction, StartMenuHit, StartMenuRenderer, START_H, START_W,
+};
+use crate::taskbar_popups::{
+    hit_test_popup, CalendarAction, CalendarRenderer, CalendarVm, PopupHit, QuickSettingsAction,
+    QuickSettingsRenderer, QuickSettingsVm, TaskbarMenuKind, TaskbarPopupAction,
+    TaskbarPopupRenderer, CALENDAR_H, CALENDAR_W,
 };
 use crate::taskbar_sys::{enumerate_taskbar_windows, group_taskbar_items, RunningWindow};
 use crate::taskbar_ui::{
@@ -158,6 +170,9 @@ pub fn toggle_start_menu(_core: Arc<AppCore>) {
 enum SurfaceRole {
     Island,
     Taskbar,
+    TaskbarPopup,
+    QuickSettings,
+    CalendarPopup,
     Launcher,
     StartMenu,
     Console,
@@ -168,6 +183,11 @@ struct LinuxPollSnapshot {
     windows: Vec<RunningWindow>,
     media: MediaSnapshot,
     audio_outputs: Vec<AudioOutputDevice>,
+    virtual_desktops: Vec<VirtualDesktopInfo>,
+    sni_items: Option<Vec<SniTrayItem>>,
+    network: Option<NetworkStatus>,
+    bt: Option<BluetoothStatus>,
+    brightness_pct: Option<u8>,
 }
 
 enum WaylandAsyncMsg {
@@ -175,6 +195,18 @@ enum WaylandAsyncMsg {
     Discovered(Vec<DiscoveredPeer>),
     PingResult(Result<u32, String>),
     AudioOutputs(Vec<AudioOutputDevice>),
+    WifiScanned(Vec<WifiNetwork>),
+    BtRefreshed(BluetoothStatus),
+    NetRefreshed(NetworkStatus),
+    ExplorerToast(String),
+    ExplorerJobProgress { label: String, progress: f32 },
+    ExplorerJobDone { message: String, undo: Option<ExplorerUndoOp>, reload: bool },
+    ExplorerThumbReady { path: PathBuf, pixmap: Option<tiny_skia::Pixmap> },
+    ExplorerPreviewReady(PreviewData),
+    ExplorerDirSizeReady { path: PathBuf, bytes: u64, files: usize, dirs: usize },
+    ExplorerDeviceMounted(Result<PathBuf, String>),
+    ExplorerDeviceUnmounted(Result<String, String>),
+    ExplorerFsChanged(PathBuf),
 }
 
 fn form_field_count(form: FormKind) -> usize {
@@ -233,20 +265,70 @@ fn run_event_loop(
     let pool = SlotPool::new(1920 * 1080 * 4, &shm)
         .map_err(|e| format!("Gagal alokasi Wayland SlotPool: {e}"))?;
 
+    if standalone_explorer.is_none() {
+        linux_kwin::start_kwin_active_window_tracker();
+    }
+
     let (poll_tx, poll_rx) = mpsc::channel::<LinuxPollSnapshot>();
     let poll_exit = core.force_exit.clone();
+    let is_standalone_poll = standalone_explorer.is_some();
     let _ = std::thread::Builder::new()
         .name("awaken-linux-poll".into())
         .spawn(move || {
+            let mut tick: u32 = 0;
             while !poll_exit.load(Ordering::Relaxed) {
-                let windows = enumerate_taskbar_windows(&[]);
-                let media = linux_sys::poll_media_snapshot();
-                let audio_outputs = linux_sys::list_audio_outputs();
+                let windows = if is_standalone_poll {
+                    Vec::new()
+                } else {
+                    enumerate_taskbar_windows(&[])
+                };
+                let media = if is_standalone_poll {
+                    MediaSnapshot::default()
+                } else {
+                    linux_sys::poll_media_snapshot()
+                };
+                let audio_outputs = if is_standalone_poll {
+                    Vec::new()
+                } else {
+                    linux_sys::list_audio_outputs()
+                };
+                let virtual_desktops = if is_standalone_poll {
+                    Vec::new()
+                } else {
+                    linux_kwin::list_virtual_desktops()
+                };
+                let slow_poll = !is_standalone_poll && (tick % 3 == 0);
+                let sni_items = if slow_poll {
+                    Some(linux_kwin::list_sni_items())
+                } else {
+                    None
+                };
+                let network = if slow_poll {
+                    Some(linux_kwin::poll_network_status())
+                } else {
+                    None
+                };
+                let bt = if slow_poll {
+                    Some(linux_kwin::poll_bluetooth_status())
+                } else {
+                    None
+                };
+                let brightness_pct = if slow_poll {
+                    linux_kwin::get_brightness_pct()
+                } else {
+                    None
+                };
+                tick = tick.wrapping_add(1);
                 if poll_tx
                     .send(LinuxPollSnapshot {
                         windows,
                         media,
                         audio_outputs,
+                        virtual_desktops,
+                        sni_items,
+                        network,
+                        bt,
+                        brightness_pct,
                     })
                     .is_err()
                 {
@@ -267,10 +349,11 @@ fn run_event_loop(
     let apps = scan_start_menu_apps();
     let is_standalone = standalone_explorer.is_some();
 
-    let mut explorer_vm = ExplorerViewModel::new(
-        standalone_explorer.clone().unwrap_or_else(default_start_dir),
-        settings.theme_mode != "light",
-    );
+    let (initial_exp_dir, initial_exp_select) = match standalone_explorer.as_ref() {
+        Some(p) => explorer_ops::resolve_explorer_arg(&p.to_string_lossy()),
+        None => (default_start_dir(), None),
+    };
+    let mut explorer_vm = ExplorerViewModel::new(initial_exp_dir, settings.theme_mode != "light");
     explorer_vm.show_hidden = settings.explorer_show_hidden;
     explorer_vm.favorites = settings
         .explorer_favorites
@@ -278,6 +361,9 @@ fn run_event_loop(
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
         .collect();
+    if let Some(sel) = initial_exp_select {
+        explorer_vm.current_mut().selected.insert(sel);
+    }
 
     let mut state = AwakenWayland {
         registry_state: RegistryState::new(&globals),
@@ -332,6 +418,33 @@ fn run_event_loop(
         taskbar_renderer: TaskbarRenderer::new(),
         taskbar_hits: Vec::new(),
 
+        // Taskbar Popup Menu
+        tb_popup_surface: None,
+        tb_popup_configured: false,
+        tb_popup_kind: None,
+        tb_popup_w: 280,
+        tb_popup_h: 160,
+        tb_popup_renderer: TaskbarPopupRenderer::new(),
+        tb_popup_hits: Vec::new(),
+
+        // Quick Settings Popup
+        qs_surface: None,
+        qs_configured: false,
+        qs_w: 340,
+        qs_h: 280,
+        qs_vm: QuickSettingsVm::default(),
+        qs_renderer: QuickSettingsRenderer::new(),
+        qs_hits: Vec::new(),
+
+        // Calendar Popup
+        cal_surface: None,
+        cal_configured: false,
+        cal_w: CALENDAR_W as i32,
+        cal_h: CALENDAR_H as i32,
+        cal_vm: CalendarVm::default(),
+        cal_renderer: CalendarRenderer::new(),
+        cal_hits: Vec::new(),
+
         // Launcher
         launcher_surface: None,
         launcher_configured: false,
@@ -375,6 +488,9 @@ fn run_event_loop(
         explorer_vm,
         explorer_renderer: ExplorerRenderer::new(),
         explorer_hits: Vec::new(),
+        explorer_undo: Vec::new(),
+        explorer_watcher: None,
+        explorer_watched_dirs: Vec::new(),
     };
 
     if let Some(start_dir) = standalone_explorer {
@@ -434,12 +550,30 @@ fn run_event_loop(
         if let Some(p) = latest_poll {
             let s = state.core.settings();
             state.taskbar_vm.items = group_taskbar_items(&s.taskbar_pinned_apps, &p.windows);
+            state.taskbar_vm.virtual_desktops = p.virtual_desktops;
+            if let Some(sni) = p.sni_items {
+                state.taskbar_vm.sni_items = sni;
+            }
+            if let Some(net) = p.network {
+                state.taskbar_vm.network = net.clone();
+                state.qs_vm.network = net;
+            }
+            if let Some(bt) = p.bt {
+                state.taskbar_vm.bt_powered = bt.powered;
+                state.taskbar_vm.bt_connected_name = bt.connected_name.clone();
+                state.qs_vm.bt = bt;
+            }
+            if let Some(bp) = p.brightness_pct {
+                state.taskbar_vm.brightness_pct = Some(bp);
+                state.qs_vm.brightness_pct = Some(bp);
+            }
+            state.qs_vm.audio_outputs = p.audio_outputs.clone();
             state.island_vm.media = p.media;
             state.island_vm.audio_devices = p.audio_outputs;
             state.dirty = true;
         }
 
-        // Drain async UI messages (Console + Island)
+        // Drain async UI messages (Console + Island + Taskbar + Explorer)
         let mut async_msgs = Vec::new();
         while let Ok(m) = state.console_async_rx.try_recv() {
             async_msgs.push(m);
@@ -461,7 +595,83 @@ fn run_event_loop(
                         state.island_vm.ping_ms = Some(res);
                     }
                     WaylandAsyncMsg::AudioOutputs(devs) => {
-                        state.island_vm.audio_devices = devs;
+                        state.island_vm.audio_devices = devs.clone();
+                        state.qs_vm.audio_outputs = devs;
+                    }
+                    WaylandAsyncMsg::WifiScanned(list) => {
+                        state.qs_vm.wifi_list = list;
+                        state.resize_quick_settings_if_open();
+                    }
+                    WaylandAsyncMsg::BtRefreshed(bt) => {
+                        state.taskbar_vm.bt_powered = bt.powered;
+                        state.taskbar_vm.bt_connected_name = bt.connected_name.clone();
+                        state.qs_vm.bt = bt;
+                        state.resize_quick_settings_if_open();
+                    }
+                    WaylandAsyncMsg::NetRefreshed(net) => {
+                        state.taskbar_vm.network = net.clone();
+                        state.qs_vm.network = net;
+                    }
+                    WaylandAsyncMsg::ExplorerToast(t) => {
+                        state.explorer_vm.toast = Some(t);
+                    }
+                    WaylandAsyncMsg::ExplorerJobProgress { label, progress } => {
+                        state.explorer_vm.job_banner = Some(ExplorerJobBanner { label, progress });
+                    }
+                    WaylandAsyncMsg::ExplorerJobDone { message, undo, reload } => {
+                        state.explorer_vm.job_banner = None;
+                        state.explorer_vm.toast = Some(message);
+                        if let Some(u) = undo {
+                            state.explorer_undo.push(u);
+                            if state.explorer_undo.len() > 25 {
+                                state.explorer_undo.remove(0);
+                            }
+                        }
+                        if reload {
+                            state.refresh_explorer_sidebar();
+                            state.reload_current_explorer_tab();
+                        }
+                    }
+                    WaylandAsyncMsg::ExplorerThumbReady { path, pixmap } => {
+                        state.explorer_renderer.thumbnails.insert(path, pixmap);
+                    }
+                    WaylandAsyncMsg::ExplorerPreviewReady(pd) => {
+                        state.explorer_vm.preview_data = Some(pd);
+                    }
+                    WaylandAsyncMsg::ExplorerDirSizeReady { path, bytes, files, dirs } => {
+                        if let ExplorerModal::Properties(ref mut props) = state.explorer_vm.modal {
+                            if props.path == path {
+                                props.size_bytes = bytes;
+                                props.dir_items = Some((files, dirs));
+                                props.calculating_size = false;
+                            }
+                        }
+                    }
+                    WaylandAsyncMsg::ExplorerDeviceMounted(res) => {
+                        match res {
+                            Ok(mp) => {
+                                state.refresh_explorer_sidebar();
+                                state.explorer_vm.toast = Some(format!("Mounted: {}", mp.display()));
+                                state.navigate_explorer(mp, true);
+                            }
+                            Err(e) => {
+                                state.explorer_vm.toast = Some(e);
+                            }
+                        }
+                    }
+                    WaylandAsyncMsg::ExplorerDeviceUnmounted(res) => {
+                        state.refresh_explorer_sidebar();
+                        state.explorer_vm.toast = Some(match res {
+                            Ok(m) => m,
+                            Err(e) => e,
+                        });
+                    }
+                    WaylandAsyncMsg::ExplorerFsChanged(dir) => {
+                        if state.explorer_window.is_some()
+                            && state.explorer_vm.current().active_pane().path == dir
+                        {
+                            state.reload_current_explorer_tab();
+                        }
                     }
                 }
             }
@@ -501,6 +711,9 @@ fn run_event_loop(
         }
     }
 
+    if !is_standalone {
+        linux_kwin::stop_kwin_active_window_tracker();
+    }
     Ok(())
 }
 
@@ -555,6 +768,30 @@ struct AwakenWayland {
     taskbar_renderer: TaskbarRenderer,
     taskbar_hits: Vec<TaskbarHit>,
 
+    tb_popup_surface: Option<LayerSurface>,
+    tb_popup_configured: bool,
+    tb_popup_kind: Option<TaskbarMenuKind>,
+    tb_popup_w: i32,
+    tb_popup_h: i32,
+    tb_popup_renderer: TaskbarPopupRenderer,
+    tb_popup_hits: Vec<PopupHit<TaskbarPopupAction>>,
+
+    qs_surface: Option<LayerSurface>,
+    qs_configured: bool,
+    qs_w: i32,
+    qs_h: i32,
+    qs_vm: QuickSettingsVm,
+    qs_renderer: QuickSettingsRenderer,
+    qs_hits: Vec<PopupHit<QuickSettingsAction>>,
+
+    cal_surface: Option<LayerSurface>,
+    cal_configured: bool,
+    cal_w: i32,
+    cal_h: i32,
+    cal_vm: CalendarVm,
+    cal_renderer: CalendarRenderer,
+    cal_hits: Vec<PopupHit<CalendarAction>>,
+
     launcher_surface: Option<LayerSurface>,
     launcher_configured: bool,
     launcher_scale: i32,
@@ -594,6 +831,9 @@ struct AwakenWayland {
     explorer_vm: ExplorerViewModel,
     explorer_renderer: ExplorerRenderer,
     explorer_hits: Vec<ExplorerHit>,
+    explorer_undo: Vec<ExplorerUndoOp>,
+    explorer_watcher: Option<notify::RecommendedWatcher>,
+    explorer_watched_dirs: Vec<PathBuf>,
 }
 
 impl AwakenWayland {
@@ -610,6 +850,24 @@ impl AwakenWayland {
             .is_some_and(|s| s.wl_surface() == surface)
         {
             Some(SurfaceRole::Taskbar)
+        } else if self
+            .tb_popup_surface
+            .as_ref()
+            .is_some_and(|s| s.wl_surface() == surface)
+        {
+            Some(SurfaceRole::TaskbarPopup)
+        } else if self
+            .qs_surface
+            .as_ref()
+            .is_some_and(|s| s.wl_surface() == surface)
+        {
+            Some(SurfaceRole::QuickSettings)
+        } else if self
+            .cal_surface
+            .as_ref()
+            .is_some_and(|s| s.wl_surface() == surface)
+        {
+            Some(SurfaceRole::CalendarPopup)
         } else if self
             .launcher_surface
             .as_ref()
@@ -687,7 +945,7 @@ impl AwakenWayland {
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
             wl,
-            Layer::Bottom,
+            Layer::Top,
             Some("awaken-taskbar"),
             None,
         );
@@ -698,6 +956,163 @@ impl AwakenWayland {
         layer.commit();
         self.taskbar_configured = false;
         self.taskbar_surface = Some(layer);
+    }
+
+    fn close_taskbar_popups(&mut self) {
+        self.tb_popup_surface = None;
+        self.tb_popup_configured = false;
+        self.tb_popup_kind = None;
+        self.qs_surface = None;
+        self.qs_configured = false;
+        self.cal_surface = None;
+        self.cal_configured = false;
+    }
+
+    fn open_taskbar_popup(&mut self, kind: TaskbarMenuKind, anchor_x: f32) {
+        self.close_taskbar_popups();
+        self.launcher_surface = None;
+        self.start_surface = None;
+        let (pw, ph) = TaskbarPopupRenderer::compute_size(&kind);
+        self.tb_popup_w = pw.round() as i32;
+        self.tb_popup_h = ph.round() as i32;
+        self.tb_popup_kind = Some(kind);
+
+        let left = (anchor_x - pw * 0.5)
+            .clamp(8.0, (self.taskbar_w as f32 - pw - 8.0).max(8.0))
+            .round() as i32;
+
+        let wl = self.compositor.create_surface(&self.qh);
+        wl.set_buffer_scale(self.taskbar_scale);
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            wl,
+            Layer::Overlay,
+            Some("awaken-tb-popup"),
+            None,
+        );
+        layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
+        layer.set_margin(0, 0, self.taskbar_h + 6, left);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.set_size(self.tb_popup_w as u32, self.tb_popup_h as u32);
+        layer.commit();
+        self.tb_popup_configured = false;
+        self.tb_popup_surface = Some(layer);
+        self.focused_role = Some(SurfaceRole::TaskbarPopup);
+    }
+
+    fn toggle_quick_settings(&mut self) {
+        if self.qs_surface.is_some() {
+            self.qs_surface = None;
+            self.qs_configured = false;
+            return;
+        }
+        self.close_taskbar_popups();
+        self.launcher_surface = None;
+        self.start_surface = None;
+        self.qs_vm.is_dark = self.core.settings().theme_mode != "light";
+        self.qs_vm.volume_pct = self.taskbar_vm.volume_pct;
+        self.qs_vm.muted = self.taskbar_vm.muted;
+        self.qs_vm.battery_pct = self.taskbar_vm.battery_pct;
+        self.qs_vm.ac_plugged = self.taskbar_vm.ac_plugged;
+        self.qs_vm.wifi_expanded = false;
+        self.qs_vm.bt_expanded = false;
+        self.qs_vm.audio_expanded = false;
+        self.qs_vm.status_msg = None;
+
+        let (pw, ph) = QuickSettingsRenderer::compute_size(&self.qs_vm);
+        self.qs_w = pw.round() as i32;
+        self.qs_h = ph.round() as i32;
+
+        let wl = self.compositor.create_surface(&self.qh);
+        wl.set_buffer_scale(self.taskbar_scale);
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            wl,
+            Layer::Overlay,
+            Some("awaken-quick-settings"),
+            None,
+        );
+        layer.set_anchor(Anchor::BOTTOM | Anchor::RIGHT);
+        layer.set_margin(0, 8, self.taskbar_h + 6, 0);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.set_size(self.qs_w as u32, self.qs_h as u32);
+        layer.commit();
+        self.qs_configured = false;
+        self.qs_surface = Some(layer);
+        self.focused_role = Some(SurfaceRole::QuickSettings);
+
+        let tx = self.console_async_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("awaken-qs-refresh".into())
+            .spawn(move || {
+                let _ = tx.send(WaylandAsyncMsg::NetRefreshed(linux_kwin::poll_network_status()));
+                let _ = tx.send(WaylandAsyncMsg::BtRefreshed(linux_kwin::poll_bluetooth_status()));
+                let _ = tx.send(WaylandAsyncMsg::AudioOutputs(linux_sys::list_audio_outputs()));
+            });
+    }
+
+    fn resize_quick_settings_if_open(&mut self) {
+        let (pw, ph) = QuickSettingsRenderer::compute_size(&self.qs_vm);
+        self.qs_w = pw.round() as i32;
+        self.qs_h = ph.round() as i32;
+        if let Some(ref layer) = self.qs_surface {
+            layer.set_size(self.qs_w as u32, self.qs_h as u32);
+            layer.commit();
+        }
+    }
+
+    fn toggle_calendar_popup(&mut self) {
+        if self.cal_surface.is_some() {
+            self.cal_surface = None;
+            self.cal_configured = false;
+            return;
+        }
+        self.close_taskbar_popups();
+        self.launcher_surface = None;
+        self.start_surface = None;
+        let now = chrono::Local::now();
+        use chrono::Datelike;
+        self.cal_vm = CalendarVm::default();
+        self.cal_vm.is_dark = self.core.settings().theme_mode != "light";
+        if let Ok(snap) = self.core.snapshot() {
+            let mut lines = Vec::new();
+            let wd = now.weekday().number_from_monday() as i64;
+            for sc in &snap.schedule_items {
+                if sc.day_of_week == wd {
+                    lines.push((sc.start_time.clone(), sc.title.clone()));
+                }
+            }
+            for al in &snap.alarms {
+                if al.enabled && lines.len() < 5 {
+                    lines.push((al.time_hhmm.clone(), al.title.clone()));
+                }
+            }
+            lines.sort_by(|a, b| a.0.cmp(&b.0));
+            lines.truncate(3);
+            self.cal_vm.agenda_lines = lines;
+            self.cal_vm.marked_days.insert(now.day());
+        }
+
+        let wl = self.compositor.create_surface(&self.qh);
+        wl.set_buffer_scale(self.taskbar_scale);
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            wl,
+            Layer::Overlay,
+            Some("awaken-calendar"),
+            None,
+        );
+        layer.set_anchor(Anchor::BOTTOM | Anchor::RIGHT);
+        layer.set_margin(0, 8, self.taskbar_h + 6, 0);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.set_size(self.cal_w as u32, self.cal_h as u32);
+        layer.commit();
+        self.cal_configured = false;
+        self.cal_surface = Some(layer);
+        self.focused_role = Some(SurfaceRole::CalendarPopup);
     }
 
     fn toggle_launcher_surface(&mut self) {
@@ -792,17 +1207,20 @@ impl AwakenWayland {
     fn open_explorer_surface(&mut self, path: Option<PathBuf>) {
         self.refresh_explorer_sidebar();
         if let Some(p) = path {
-            if explorer_fs::parse_virtual_zip_path(&p).is_some() || p.is_dir() {
-                let mut tab = ExplorerTab::new(p);
-                let _ = self.load_explorer_tab(&mut tab);
-                self.explorer_vm.tabs.push(tab);
-                self.explorer_vm.active_tab = self.explorer_vm.tabs.len() - 1;
-                self.explorer_vm.address_input =
-                    self.explorer_vm.current().path.to_string_lossy().to_string();
+            let (dir, select_file) = explorer_ops::resolve_explorer_arg(&p.to_string_lossy());
+            let mut tab = ExplorerTab::new(dir);
+            let _ = self.load_explorer_tab(&mut tab);
+            if let Some(sel) = select_file {
+                tab.selected.insert(sel);
             }
+            self.explorer_vm.tabs.push(tab);
+            self.explorer_vm.active_tab = self.explorer_vm.tabs.len() - 1;
+            self.explorer_vm.address_input =
+                self.explorer_vm.active_pane().path.to_string_lossy().to_string();
         } else {
             self.reload_current_explorer_tab();
         }
+        self.sync_explorer_watcher();
         self.dirty = true;
         if self.explorer_window.is_some() {
             return;
@@ -824,7 +1242,9 @@ impl AwakenWayland {
     fn refresh_explorer_sidebar(&mut self) {
         let s = self.core.settings();
         self.explorer_vm.quick_access = list_quick_access();
+        self.explorer_vm.devices = explorer_ops::list_block_devices();
         self.explorer_vm.drives = list_drives();
+        self.explorer_vm.trash_count = explorer_ops::trash_item_count();
         self.explorer_vm.favorites = s
             .explorer_favorites
             .iter()
@@ -835,7 +1255,141 @@ impl AwakenWayland {
         self.explorer_vm.is_dark = s.theme_mode != "light";
     }
 
+    fn sync_explorer_watcher(&mut self) {
+        use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+        let mut desired: Vec<PathBuf> = Vec::new();
+        let tab = self.explorer_vm.current();
+        if tab.path.is_dir() {
+            desired.push(tab.path.clone());
+        }
+        if let Some(ref right) = tab.split_pane {
+            if right.path.is_dir() && !desired.contains(&right.path) {
+                desired.push(right.path.clone());
+            }
+        }
+        if desired == self.explorer_watched_dirs {
+            return;
+        }
+        self.explorer_watcher = None;
+        self.explorer_watched_dirs.clear();
+        if desired.is_empty() {
+            return;
+        }
+        let tx = self.console_async_tx.clone();
+        let last_fire = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(5)));
+        if let Ok(mut watcher) = RecommendedWatcher::new(
+            move |res: Result<notify::Event, notify::Error>| {
+                if let Ok(ev) = res {
+                    if let Ok(mut lf) = last_fire.lock() {
+                        if lf.elapsed() < Duration::from_millis(250) {
+                            return;
+                        }
+                        *lf = Instant::now();
+                    }
+                    if let Some(parent) = ev.paths.first().and_then(|p| p.parent()) {
+                        let _ = tx.send(WaylandAsyncMsg::ExplorerFsChanged(parent.to_path_buf()));
+                    }
+                }
+            },
+            notify::Config::default(),
+        ) {
+            for d in &desired {
+                let _ = watcher.watch(d, RecursiveMode::NonRecursive);
+            }
+            self.explorer_watcher = Some(watcher);
+            self.explorer_watched_dirs = desired;
+        }
+    }
+
+    fn queue_visible_thumbnails(&mut self) {
+        if self.explorer_vm.view_mode != ExplorerViewMode::Grid {
+            return;
+        }
+        let entries = self.explorer_vm.active_pane().visible_entries.clone();
+        let mut queued = 0usize;
+        for e in entries.into_iter().take(60) {
+            if e.is_dir || !explorer_ops::is_thumbnail_image(&e.path) {
+                continue;
+            }
+            if self.explorer_renderer.thumbnails.contains(&e.path) {
+                continue;
+            }
+            self.explorer_renderer.thumbnails.insert(e.path.clone(), None);
+            let tx = self.console_async_tx.clone();
+            let p = e.path;
+            let _ = std::thread::Builder::new()
+                .name("awaken-thumb".into())
+                .spawn(move || {
+                    let pm = explorer_ops::generate_image_thumbnail(&p, 96);
+                    let _ = tx.send(WaylandAsyncMsg::ExplorerThumbReady { path: p, pixmap: pm });
+                });
+            queued += 1;
+            if queued >= 16 {
+                break;
+            }
+        }
+    }
+
+    fn load_preview_for_selected(&mut self) {
+        if !self.explorer_vm.show_preview_panel {
+            return;
+        }
+        let Some(path) = self.explorer_vm.active_pane().selected.iter().next().cloned() else {
+            self.explorer_vm.preview_data = None;
+            return;
+        };
+        if explorer_ops::is_trash_path(&path) || explorer_fs::parse_virtual_zip_path(&path).is_some() {
+            self.explorer_vm.preview_data = None;
+            return;
+        }
+        let tx = self.console_async_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("awaken-preview".into())
+            .spawn(move || {
+                let Ok(props) = explorer_ops::read_file_properties(&path) else {
+                    return;
+                };
+                let image = if !props.is_dir && explorer_ops::is_thumbnail_image(&path) {
+                    explorer_ops::generate_image_thumbnail(&path, 220)
+                } else {
+                    None
+                };
+                let text_lines = if !props.is_dir && image.is_none() {
+                    explorer_ops::read_text_preview(&path, 4096, 16).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let _ = tx.send(WaylandAsyncMsg::ExplorerPreviewReady(PreviewData {
+                    path,
+                    image,
+                    text_lines,
+                    mime_type: props.mime_type,
+                    unix_mode: props.unix_mode,
+                    modified_label: props.modified_label,
+                    size_bytes: props.size_bytes,
+                    is_dir: props.is_dir,
+                }));
+            });
+    }
+
     fn load_explorer_tab(&self, tab: &mut ExplorerTab) -> Result<(), String> {
+        tab.trash_info.clear();
+        if explorer_ops::is_trash_path(&tab.path) {
+            let items = explorer_ops::list_trash_entries();
+            let mut entries = Vec::with_capacity(items.len());
+            for ti in items {
+                tab.trash_info.insert(
+                    ti.entry.path.clone(),
+                    (ti.trash_name, ti.deletion_date, ti.original_path),
+                );
+                entries.push(ti.entry);
+            }
+            tab.error_msg = None;
+            tab.all_entries = entries;
+            tab.is_recursive_results = false;
+            tab.apply_filter_and_sort();
+            return Ok(());
+        }
         let res = if let Some(vz) = explorer_fs::parse_virtual_zip_path(&tab.path) {
             explorer_fs::read_zip_directory(&vz.archive, &vz.inner_dir)
         } else {
@@ -860,39 +1414,61 @@ impl AwakenWayland {
 
     fn reload_current_explorer_tab(&mut self) {
         let show_hidden = self.explorer_vm.show_hidden;
-        let path = self.explorer_vm.current().path.clone();
-        let res = if let Some(vz) = explorer_fs::parse_virtual_zip_path(&path) {
-            explorer_fs::read_zip_directory(&vz.archive, &vz.inner_dir)
-        } else {
-            explorer_fs::read_directory(&path, show_hidden)
-        };
-        let tab = self.explorer_vm.current_mut();
-        match res {
-            Ok(entries) => {
-                tab.error_msg = None;
-                tab.all_entries = entries;
-                tab.is_recursive_results = false;
-                tab.apply_filter_and_sort();
+        let path = self.explorer_vm.active_pane().path.clone();
+        let pane = self.explorer_vm.active_pane_mut();
+        pane.trash_info.clear();
+        if explorer_ops::is_trash_path(&path) {
+            let items = explorer_ops::list_trash_entries();
+            let mut entries = Vec::with_capacity(items.len());
+            for ti in items {
+                pane.trash_info.insert(
+                    ti.entry.path.clone(),
+                    (ti.trash_name, ti.deletion_date, ti.original_path),
+                );
+                entries.push(ti.entry);
             }
-            Err(e) => {
-                tab.error_msg = Some(e);
-                tab.all_entries.clear();
-                tab.visible_entries.clear();
+            pane.error_msg = None;
+            pane.all_entries = entries;
+            pane.is_recursive_results = false;
+            pane.apply_filter_and_sort();
+        } else {
+            let res = if let Some(vz) = explorer_fs::parse_virtual_zip_path(&path) {
+                explorer_fs::read_zip_directory(&vz.archive, &vz.inner_dir)
+            } else {
+                explorer_fs::read_directory(&path, show_hidden)
+            };
+            match res {
+                Ok(entries) => {
+                    pane.error_msg = None;
+                    pane.all_entries = entries;
+                    pane.is_recursive_results = false;
+                    pane.apply_filter_and_sort();
+                }
+                Err(e) => {
+                    pane.error_msg = Some(e);
+                    pane.all_entries.clear();
+                    pane.visible_entries.clear();
+                }
             }
         }
+        self.explorer_vm.trash_count = explorer_ops::trash_item_count();
         self.explorer_vm.address_input = path.to_string_lossy().to_string();
+        self.queue_visible_thumbnails();
+        self.sync_explorer_watcher();
         self.dirty = true;
     }
 
     fn navigate_explorer(&mut self, path: PathBuf, push_history: bool) {
-        let valid_target = explorer_fs::parse_virtual_zip_path(&path).is_some() || path.is_dir();
+        let valid_target = explorer_ops::is_trash_path(&path)
+            || explorer_fs::parse_virtual_zip_path(&path).is_some()
+            || path.is_dir();
         if !valid_target {
             self.explorer_vm.toast = Some("Folder tidak ditemukan".into());
             self.dirty = true;
             return;
         }
         {
-            let tab = self.explorer_vm.current_mut();
+            let tab = self.explorer_vm.active_pane_mut();
             tab.path = path.clone();
             tab.search_query.clear();
             tab.is_recursive_results = false;
@@ -908,16 +1484,354 @@ impl AwakenWayland {
                 }
             }
         }
+        self.explorer_vm.context_menu = None;
         self.explorer_vm.focus = FocusTarget::List;
         self.explorer_vm.address_input = path.to_string_lossy().to_string();
         self.reload_current_explorer_tab();
     }
 
     fn explorer_max_scroll(&self) -> f32 {
-        let list_h =
-            (self.explorer_h as f32 - TAB_BAR_H - TOOLBAR_H - HEADER_H - STATUS_H).max(32.0);
-        let content_h = self.explorer_vm.current().visible_entries.len() as f32 * ROW_H;
-        (content_h - list_h).max(0.0)
+        let pane = self.explorer_vm.active_pane();
+        let list_h = (self.explorer_h as f32 - TAB_BAR_H - TOOLBAR_H - STATUS_H
+            - if self.explorer_vm.view_mode == ExplorerViewMode::Details { HEADER_H } else { 8.0 })
+            .max(32.0);
+        if self.explorer_vm.view_mode == ExplorerViewMode::Grid {
+            let preview_w = if self.explorer_vm.show_preview_panel { 260.0 } else { 0.0 };
+            let avail_w = (self.explorer_w as f32 - 233.0 - preview_w)
+                / if self.explorer_vm.current().split_pane.is_some() { 2.0 } else { 1.0 };
+            let cols = (((avail_w - 20.0 + GRID_GAP) / (112.0 + GRID_GAP)).floor() as usize).max(1);
+            let rows = (pane.visible_entries.len() + cols - 1) / cols;
+            (rows as f32 * (GRID_TILE_H + GRID_GAP) - list_h).max(0.0)
+        } else {
+            let content_h = pane.visible_entries.len() as f32 * ROW_H;
+            (content_h - list_h).max(0.0)
+        }
+    }
+
+    fn start_explorer_paste_job(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+        mode: ClipboardMode,
+        policy: ConflictPolicy,
+    ) {
+        let tx = self.console_async_tx.clone();
+        let label_prefix = if mode == ClipboardMode::Copy { "Menyalin" } else { "Memindahkan" };
+        let _ = std::thread::Builder::new()
+            .name("awaken-fs-job".into())
+            .spawn(move || {
+                let res = explorer_ops::paste_paths(&sources, &dest_dir, mode, policy, |prog, name| {
+                    let _ = tx.send(WaylandAsyncMsg::ExplorerJobProgress {
+                        label: format!("{label_prefix}: {name}"),
+                        progress: prog,
+                    });
+                });
+                match res {
+                    Ok((n, undo)) => {
+                        let _ = tx.send(WaylandAsyncMsg::ExplorerJobDone {
+                            message: format!("{n} item selesai ({label_prefix})"),
+                            undo,
+                            reload: true,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(WaylandAsyncMsg::ExplorerJobDone {
+                            message: e,
+                            undo: None,
+                            reload: true,
+                        });
+                    }
+                }
+            });
+    }
+
+    fn trigger_explorer_paste(&mut self) {
+        let dest = self.explorer_vm.active_pane().path.clone();
+        if explorer_ops::is_trash_path(&dest) || explorer_fs::parse_virtual_zip_path(&dest).is_some() {
+            self.explorer_vm.toast = Some("Tidak dapat menempel di lokasi ini".into());
+            return;
+        }
+        let Some(cb) = self.explorer_vm.clipboard.clone() else {
+            self.explorer_vm.toast = Some("Clipboard berkas kosong".into());
+            return;
+        };
+        if let Some(conflict) = explorer_ops::find_first_conflict(&cb.paths, &dest) {
+            self.explorer_vm.modal = ExplorerModal::ConflictPrompt {
+                sources: cb.paths,
+                dest_dir: dest,
+                mode: cb.mode,
+                conflict_name: conflict,
+            };
+            return;
+        }
+        if cb.mode == ClipboardMode::Cut {
+            self.explorer_vm.clipboard = None;
+        }
+        self.start_explorer_paste_job(cb.paths, dest, cb.mode, ConflictPolicy::AutoRename);
+    }
+
+    fn open_explorer_properties(&mut self) {
+        let target = self
+            .explorer_vm
+            .active_pane()
+            .selected
+            .iter()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| self.explorer_vm.active_pane().path.clone());
+        if explorer_ops::is_trash_path(&target) || explorer_fs::parse_virtual_zip_path(&target).is_some() {
+            self.explorer_vm.toast = Some("Properti tidak tersedia untuk lokasi virtual".into());
+            return;
+        }
+        match explorer_ops::read_file_properties(&target) {
+            Ok(props) => {
+                let is_dir = props.is_dir;
+                let p_clone = props.path.clone();
+                self.explorer_vm.modal = ExplorerModal::Properties(props);
+                if is_dir {
+                    let tx = self.console_async_tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("awaken-dir-size".into())
+                        .spawn(move || {
+                            let (bytes, files, dirs) = explorer_ops::compute_dir_stats(&p_clone);
+                            let _ = tx.send(WaylandAsyncMsg::ExplorerDirSizeReady {
+                                path: p_clone,
+                                bytes,
+                                files,
+                                dirs,
+                            });
+                        });
+                }
+            }
+            Err(e) => {
+                self.explorer_vm.toast = Some(e);
+            }
+        }
+    }
+
+    fn build_explorer_context_menu(&mut self, x: f32, y: f32, target: Option<PathBuf>) {
+        let in_trash = explorer_ops::is_trash_path(&self.explorer_vm.active_pane().path);
+        let in_zip = explorer_fs::parse_virtual_zip_path(&self.explorer_vm.active_pane().path).is_some();
+        let has_other_pane = self.explorer_vm.current().inactive_pane_path().is_some();
+        let has_clip = self.explorer_vm.clipboard.is_some();
+
+        self.explorer_vm.open_with_submenu.clear();
+        let mut items = Vec::new();
+        if in_trash {
+            if target.is_some() {
+                items.push(ContextMenuItem { label: "Pulihkan".into(), cmd: Some(ContextMenuCommand::TrashRestore), shortcut: "", danger: false });
+                items.push(ContextMenuItem { label: "Hapus Permanen".into(), cmd: Some(ContextMenuCommand::TrashDeletePermanent), shortcut: "", danger: true });
+                items.push(ContextMenuItem { label: String::new(), cmd: None, shortcut: "", danger: false });
+            }
+            items.push(ContextMenuItem { label: "Kosongkan Tempat Sampah".into(), cmd: Some(ContextMenuCommand::TrashEmpty), shortcut: "", danger: true });
+        } else if let Some(ref p) = target {
+            if !p.is_dir() && !in_zip {
+                self.explorer_vm.open_with_submenu = explorer_ops::list_open_with_apps(p);
+            }
+            items.push(ContextMenuItem { label: "Buka".into(), cmd: Some(ContextMenuCommand::Open), shortcut: "Enter", danger: false });
+            if p.is_dir() {
+                items.push(ContextMenuItem { label: "Buka di Tab Baru".into(), cmd: Some(ContextMenuCommand::OpenInNewTab), shortcut: "", danger: false });
+            }
+            if !self.explorer_vm.open_with_submenu.is_empty() {
+                items.push(ContextMenuItem { label: "Buka dengan…  ▸".into(), cmd: Some(ContextMenuCommand::ToggleOpenWith), shortcut: "", danger: false });
+            }
+            if !in_zip {
+                items.push(ContextMenuItem { label: String::new(), cmd: None, shortcut: "", danger: false });
+                items.push(ContextMenuItem { label: "Potong".into(), cmd: Some(ContextMenuCommand::Cut), shortcut: "Ctrl+X", danger: false });
+                items.push(ContextMenuItem { label: "Salin".into(), cmd: Some(ContextMenuCommand::Copy), shortcut: "Ctrl+C", danger: false });
+                items.push(ContextMenuItem { label: "Duplikat".into(), cmd: Some(ContextMenuCommand::Duplicate), shortcut: "Ctrl+D", danger: false });
+                if has_other_pane {
+                    items.push(ContextMenuItem { label: "Salin ke Panel Lain".into(), cmd: Some(ContextMenuCommand::CopyToOtherPane), shortcut: "F5", danger: false });
+                    items.push(ContextMenuItem { label: "Pindah ke Panel Lain".into(), cmd: Some(ContextMenuCommand::MoveToOtherPane), shortcut: "F6", danger: false });
+                }
+                items.push(ContextMenuItem { label: "Ubah Nama".into(), cmd: Some(ContextMenuCommand::Rename), shortcut: "F2", danger: false });
+                items.push(ContextMenuItem { label: "Salin Path".into(), cmd: Some(ContextMenuCommand::CopyPath), shortcut: "Ctrl+Shift+C", danger: false });
+                items.push(ContextMenuItem { label: String::new(), cmd: None, shortcut: "", danger: false });
+                if explorer_ops::is_supported_archive(p) {
+                    items.push(ContextMenuItem { label: "Ekstrak di Sini".into(), cmd: Some(ContextMenuCommand::ExtractArchive), shortcut: "", danger: false });
+                }
+                items.push(ContextMenuItem { label: "Kompres ke ZIP".into(), cmd: Some(ContextMenuCommand::CompressZip), shortcut: "", danger: false });
+                items.push(ContextMenuItem { label: "Kompres ke tar.gz".into(), cmd: Some(ContextMenuCommand::CompressTarGz), shortcut: "", danger: false });
+                if p.is_dir() {
+                    let is_fav = self.explorer_vm.favorites.contains(p);
+                    items.push(ContextMenuItem {
+                        label: if is_fav { "Hapus dari Favorit".into() } else { "Sematkan ke Favorit".into() },
+                        cmd: Some(ContextMenuCommand::ToggleFavorite),
+                        shortcut: "",
+                        danger: false,
+                    });
+                }
+                items.push(ContextMenuItem { label: String::new(), cmd: None, shortcut: "", danger: false });
+                items.push(ContextMenuItem { label: "Pindah ke Trash".into(), cmd: Some(ContextMenuCommand::MoveToTrash), shortcut: "Del", danger: false });
+                items.push(ContextMenuItem { label: "Hapus Permanen".into(), cmd: Some(ContextMenuCommand::DeletePermanent), shortcut: "Shift+Del", danger: true });
+                items.push(ContextMenuItem { label: String::new(), cmd: None, shortcut: "", danger: false });
+                items.push(ContextMenuItem { label: "Properti & Izin".into(), cmd: Some(ContextMenuCommand::Properties), shortcut: "Alt+Enter", danger: false });
+            }
+        } else {
+            if has_clip && !in_zip {
+                items.push(ContextMenuItem { label: "Tempel di Sini".into(), cmd: Some(ContextMenuCommand::Paste), shortcut: "Ctrl+V", danger: false });
+                items.push(ContextMenuItem { label: String::new(), cmd: None, shortcut: "", danger: false });
+            }
+            if !in_zip {
+                items.push(ContextMenuItem { label: "Folder Baru".into(), cmd: Some(ContextMenuCommand::NewFolder), shortcut: "Ctrl+Shift+N", danger: false });
+                items.push(ContextMenuItem { label: "Berkas Baru".into(), cmd: Some(ContextMenuCommand::NewFile), shortcut: "Ctrl+Alt+N", danger: false });
+                items.push(ContextMenuItem { label: String::new(), cmd: None, shortcut: "", danger: false });
+            }
+            items.push(ContextMenuItem { label: "Buka di Terminal".into(), cmd: Some(ContextMenuCommand::OpenTerminal), shortcut: "F4", danger: false });
+            items.push(ContextMenuItem { label: "Properti Folder".into(), cmd: Some(ContextMenuCommand::Properties), shortcut: "Alt+Enter", danger: false });
+        }
+
+        self.explorer_vm.context_menu = Some(ExplorerContextMenu {
+            x,
+            y,
+            target_path: target,
+            items,
+            show_open_with: false,
+        });
+    }
+
+    fn execute_context_command(&mut self, cmd: ContextMenuCommand) {
+        let target = self
+            .explorer_vm
+            .context_menu
+            .as_ref()
+            .and_then(|m| m.target_path.clone());
+        if cmd == ContextMenuCommand::ToggleOpenWith {
+            if let Some(ref mut m) = self.explorer_vm.context_menu {
+                m.show_open_with = !m.show_open_with;
+            }
+            return;
+        }
+        self.explorer_vm.context_menu = None;
+        let selected: Vec<PathBuf> = self.explorer_vm.active_pane().selected.iter().cloned().collect();
+        let active_paths = if !selected.is_empty() {
+            selected
+        } else {
+            target.clone().into_iter().collect()
+        };
+        match cmd {
+            ContextMenuCommand::Open => {
+                if let Some(p) = target {
+                    if let Some(entry) = self.explorer_vm.active_pane().visible_entries.iter().find(|e| e.path == p).cloned() {
+                        self.open_explorer_entry(entry);
+                    }
+                }
+            }
+            ContextMenuCommand::OpenInNewTab => {
+                if let Some(p) = target {
+                    self.open_explorer_surface(Some(p));
+                }
+            }
+            ContextMenuCommand::Copy => {
+                if !active_paths.is_empty() {
+                    explorer_ops::sync_uris_to_wayland_clipboard(&active_paths);
+                    self.explorer_vm.toast = Some(format!("{} item disalin", active_paths.len()));
+                    self.explorer_vm.clipboard = Some(FileClipboard { mode: ClipboardMode::Copy, paths: active_paths });
+                }
+            }
+            ContextMenuCommand::Cut => {
+                if !active_paths.is_empty() {
+                    self.explorer_vm.toast = Some(format!("{} item dipotong", active_paths.len()));
+                    self.explorer_vm.clipboard = Some(FileClipboard { mode: ClipboardMode::Cut, paths: active_paths });
+                }
+            }
+            ContextMenuCommand::Paste => self.trigger_explorer_paste(),
+            ContextMenuCommand::Duplicate => {
+                if let Ok(created) = explorer_ops::duplicate_paths(&active_paths) {
+                    self.explorer_vm.toast = Some(format!("{} item diduplikasi", created.len()));
+                    self.reload_current_explorer_tab();
+                }
+            }
+            ContextMenuCommand::Rename => self.open_explorer_rename_selected(),
+            ContextMenuCommand::CopyPath => {
+                if let Some(p) = active_paths.first() {
+                    if linux_sys::clipboard_set_text(&p.to_string_lossy()) {
+                        self.explorer_vm.toast = Some("Path disalin".into());
+                    }
+                }
+            }
+            ContextMenuCommand::MoveToTrash => self.delete_explorer_selected(),
+            ContextMenuCommand::DeletePermanent => {
+                if !active_paths.is_empty() {
+                    self.explorer_vm.modal = ExplorerModal::ConfirmPermanentDelete(active_paths);
+                }
+            }
+            ContextMenuCommand::CompressZip | ContextMenuCommand::CompressTarGz => {
+                let is_zip = cmd == ContextMenuCommand::CompressZip;
+                let parent = self.explorer_vm.active_pane().path.clone();
+                if let Some(first) = active_paths.first() {
+                    let stem = first.file_stem().and_then(|s| s.to_str()).unwrap_or("arsip");
+                    let ext = if is_zip { "zip" } else { "tar.gz" };
+                    let out = explorer_ops::unique_dest_path(&parent, &format!("{stem}.{ext}"));
+                    let tx = self.console_async_tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("awaken-compress".into())
+                        .spawn(move || {
+                            let res = if is_zip {
+                                explorer_ops::compress_to_zip(&active_paths, &out).map(|n| format!("ZIP dibuat ({n} berkas)"))
+                            } else {
+                                explorer_ops::compress_to_tar_gz(&active_paths, &out).map(|_| "tar.gz dibuat".to_string())
+                            };
+                            let msg = res.unwrap_or_else(|e| e);
+                            let _ = tx.send(WaylandAsyncMsg::ExplorerJobDone { message: msg, undo: None, reload: true });
+                        });
+                }
+            }
+            ContextMenuCommand::ExtractArchive => {
+                if let Some(arc) = target {
+                    let stem = arc.file_stem().and_then(|s| s.to_str()).unwrap_or("ekstrak").trim_end_matches(".tar");
+                    let parent = arc.parent().map(PathBuf::from).unwrap_or_else(default_start_dir);
+                    let dest = explorer_ops::unique_dest_path(&parent, stem);
+                    let tx = self.console_async_tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("awaken-extract".into())
+                        .spawn(move || {
+                            let msg = explorer_ops::extract_archive_any(&arc, &dest).unwrap_or_else(|e| e);
+                            let _ = tx.send(WaylandAsyncMsg::ExplorerJobDone { message: msg, undo: None, reload: true });
+                        });
+                }
+            }
+            ContextMenuCommand::ToggleFavorite => {
+                if let Some(p) = target {
+                    if self.explorer_vm.favorites.contains(&p) {
+                        self.explorer_vm.favorites.retain(|f| f != &p);
+                        self.explorer_vm.toast = Some("Dihapus dari Favorit".into());
+                    } else {
+                        self.explorer_vm.favorites.push(p);
+                        self.explorer_vm.toast = Some("Disematkan ke Favorit".into());
+                    }
+                    let favs: Vec<String> = self.explorer_vm.favorites.iter().map(|f| f.to_string_lossy().to_string()).collect();
+                    let _ = self.core.update_settings(|s| s.explorer_favorites = favs);
+                }
+            }
+            ContextMenuCommand::NewFolder => self.handle_explorer_action(ExplorerAction::OpenNewFolderModal, false, false),
+            ContextMenuCommand::NewFile => self.handle_explorer_action(ExplorerAction::OpenNewFileModal, false, false),
+            ContextMenuCommand::OpenTerminal => self.handle_explorer_action(ExplorerAction::OpenTerminalHere, false, false),
+            ContextMenuCommand::Properties => self.open_explorer_properties(),
+            ContextMenuCommand::TrashRestore => self.handle_explorer_action(ExplorerAction::TrashRestoreSelected, false, false),
+            ContextMenuCommand::TrashDeletePermanent => {
+                let names: Vec<String> = active_paths
+                    .iter()
+                    .filter_map(|p| self.explorer_vm.active_pane().trash_info.get(p).map(|t| t.0.clone()))
+                    .collect();
+                if let Ok(n) = explorer_ops::delete_trash_items_permanently(&names) {
+                    self.explorer_vm.toast = Some(format!("{n} item dihapus permanen"));
+                    self.reload_current_explorer_tab();
+                }
+            }
+            ContextMenuCommand::TrashEmpty => self.handle_explorer_action(ExplorerAction::TrashEmptyPrompt, false, false),
+            ContextMenuCommand::CopyToOtherPane => {
+                if let Some(dest) = self.explorer_vm.current().inactive_pane_path() {
+                    self.start_explorer_paste_job(active_paths, dest, ClipboardMode::Copy, ConflictPolicy::AutoRename);
+                }
+            }
+            ContextMenuCommand::MoveToOtherPane => {
+                if let Some(dest) = self.explorer_vm.current().inactive_pane_path() {
+                    self.start_explorer_paste_job(active_paths, dest, ClipboardMode::Cut, ConflictPolicy::AutoRename);
+                }
+            }
+            ContextMenuCommand::ToggleOpenWith => {}
+        }
     }
 
     fn start_max_scroll(&self) -> f32 {
@@ -967,12 +1881,14 @@ impl AwakenWayland {
     }
 
     fn open_explorer_rename_selected(&mut self) {
-        if explorer_fs::parse_virtual_zip_path(&self.explorer_vm.current().path).is_some() {
-            self.explorer_vm.toast = Some("Arsip ZIP bersifat baca-saja".into());
+        if explorer_ops::is_trash_path(&self.explorer_vm.active_pane().path)
+            || explorer_fs::parse_virtual_zip_path(&self.explorer_vm.active_pane().path).is_some()
+        {
+            self.explorer_vm.toast = Some("Tidak dapat mengubah nama di lokasi ini".into());
             self.dirty = true;
             return;
         }
-        let target = self.explorer_vm.current().selected.iter().next().cloned();
+        let target = self.explorer_vm.active_pane().selected.iter().next().cloned();
         if let Some(p) = target {
             let name = p
                 .file_name()
@@ -988,19 +1904,36 @@ impl AwakenWayland {
     }
 
     fn delete_explorer_selected(&mut self) {
-        if explorer_fs::parse_virtual_zip_path(&self.explorer_vm.current().path).is_some() {
+        if explorer_ops::is_trash_path(&self.explorer_vm.active_pane().path) {
+            let names: Vec<String> = self
+                .explorer_vm
+                .active_pane()
+                .selected
+                .iter()
+                .filter_map(|p| self.explorer_vm.active_pane().trash_info.get(p).map(|t| t.0.clone()))
+                .collect();
+            if !names.is_empty() {
+                if let Ok(n) = explorer_ops::delete_trash_items_permanently(&names) {
+                    self.explorer_vm.active_pane_mut().selected.clear();
+                    self.explorer_vm.toast = Some(format!("{n} item dihapus permanen"));
+                    self.reload_current_explorer_tab();
+                }
+            }
+            return;
+        }
+        if explorer_fs::parse_virtual_zip_path(&self.explorer_vm.active_pane().path).is_some() {
             self.explorer_vm.toast = Some("Arsip ZIP bersifat baca-saja".into());
             self.dirty = true;
             return;
         }
-        let paths: Vec<PathBuf> = self.explorer_vm.current().selected.iter().cloned().collect();
+        let paths: Vec<PathBuf> = self.explorer_vm.active_pane().selected.iter().cloned().collect();
         if paths.is_empty() {
             return;
         }
         match explorer_fs::move_to_recycle_bin(&paths) {
             Ok(()) => {
-                self.explorer_vm.current_mut().selected.clear();
-                self.explorer_vm.current_mut().primary_idx = None;
+                self.explorer_vm.active_pane_mut().selected.clear();
+                self.explorer_vm.active_pane_mut().primary_idx = None;
                 self.explorer_vm.toast = Some("Dipindahkan ke Trash".into());
                 self.reload_current_explorer_tab();
             }
@@ -1016,8 +1949,11 @@ impl AwakenWayland {
             ExplorerAction::SelectTab(i) => {
                 if i < self.explorer_vm.tabs.len() {
                     self.explorer_vm.active_tab = i;
+                    self.explorer_vm.context_menu = None;
                     self.explorer_vm.address_input =
-                        self.explorer_vm.current().path.to_string_lossy().to_string();
+                        self.explorer_vm.active_pane().path.to_string_lossy().to_string();
+                    self.queue_visible_thumbnails();
+                    self.sync_explorer_watcher();
                 }
             }
             ExplorerAction::CloseTab(i) => {
@@ -1026,22 +1962,25 @@ impl AwakenWayland {
                     if self.explorer_vm.active_tab >= self.explorer_vm.tabs.len() {
                         self.explorer_vm.active_tab = self.explorer_vm.tabs.len() - 1;
                     }
+                    self.explorer_vm.context_menu = None;
                     self.explorer_vm.address_input =
-                        self.explorer_vm.current().path.to_string_lossy().to_string();
+                        self.explorer_vm.active_pane().path.to_string_lossy().to_string();
+                    self.sync_explorer_watcher();
                 }
             }
             ExplorerAction::NewTab => {
-                let p = self.explorer_vm.current().path.clone();
+                let p = self.explorer_vm.active_pane().path.clone();
                 let mut t = ExplorerTab::new(p);
                 let _ = self.load_explorer_tab(&mut t);
                 self.explorer_vm.tabs.push(t);
                 self.explorer_vm.active_tab = self.explorer_vm.tabs.len() - 1;
                 self.explorer_vm.address_input =
-                    self.explorer_vm.current().path.to_string_lossy().to_string();
+                    self.explorer_vm.active_pane().path.to_string_lossy().to_string();
+                self.sync_explorer_watcher();
             }
             ExplorerAction::Back => {
                 let prev = {
-                    let tab = self.explorer_vm.current_mut();
+                    let tab = self.explorer_vm.active_pane_mut();
                     if tab.can_back() {
                         tab.hist_idx -= 1;
                         Some(tab.history[tab.hist_idx].clone())
@@ -1055,7 +1994,7 @@ impl AwakenWayland {
             }
             ExplorerAction::Forward => {
                 let next = {
-                    let tab = self.explorer_vm.current_mut();
+                    let tab = self.explorer_vm.active_pane_mut();
                     if tab.can_forward() {
                         tab.hist_idx += 1;
                         Some(tab.history[tab.hist_idx].clone())
@@ -1068,7 +2007,10 @@ impl AwakenWayland {
                 }
             }
             ExplorerAction::Up => {
-                let cur_path = self.explorer_vm.current().path.clone();
+                let cur_path = self.explorer_vm.active_pane().path.clone();
+                if explorer_ops::is_trash_path(&cur_path) {
+                    return;
+                }
                 if let Some(vz) = explorer_fs::parse_virtual_zip_path(&cur_path) {
                     if let Some((parent_inner, _)) = vz.inner_dir.rsplit_once('/') {
                         self.navigate_explorer(
@@ -1097,7 +2039,7 @@ impl AwakenWayland {
             ExplorerAction::StartEditPath => {
                 self.explorer_vm.focus = FocusTarget::AddressBar;
                 self.explorer_vm.address_input =
-                    self.explorer_vm.current().path.to_string_lossy().to_string();
+                    self.explorer_vm.active_pane().path.to_string_lossy().to_string();
             }
             ExplorerAction::FocusSearch => {
                 self.explorer_vm.focus = FocusTarget::SearchBar;
@@ -1108,8 +2050,54 @@ impl AwakenWayland {
                 let _ = self.core.update_settings(|s| s.explorer_show_hidden = val);
                 self.reload_current_explorer_tab();
             }
-            ExplorerAction::SortBy(col) => {
+            ExplorerAction::ToggleViewMode => {
+                self.explorer_vm.view_mode = match self.explorer_vm.view_mode {
+                    ExplorerViewMode::Details => ExplorerViewMode::Grid,
+                    ExplorerViewMode::Grid => ExplorerViewMode::Details,
+                };
+                self.explorer_vm.active_pane_mut().scroll_y = 0.0;
+                self.queue_visible_thumbnails();
+            }
+            ExplorerAction::ToggleSplitView => {
+                let p = self.explorer_vm.current().path.clone();
+                if self.explorer_vm.current().split_pane.is_some() {
+                    self.explorer_vm.current_mut().split_pane = None;
+                    self.explorer_vm.current_mut().active_pane_right = false;
+                } else {
+                    let mut right = ExplorerTab::new(p);
+                    let _ = self.load_explorer_tab(&mut right);
+                    self.explorer_vm.current_mut().split_pane = Some(Box::new(right));
+                }
+                self.sync_explorer_watcher();
+            }
+            ExplorerAction::TogglePreviewPanel => {
+                self.explorer_vm.show_preview_panel = !self.explorer_vm.show_preview_panel;
+                if self.explorer_vm.show_preview_panel {
+                    self.load_preview_for_selected();
+                } else {
+                    self.explorer_vm.preview_data = None;
+                }
+            }
+            ExplorerAction::SelectPane(is_right) => {
                 let tab = self.explorer_vm.current_mut();
+                if tab.split_pane.is_some() && tab.active_pane_right != is_right {
+                    tab.active_pane_right = is_right;
+                    self.explorer_vm.address_input =
+                        self.explorer_vm.active_pane().path.to_string_lossy().to_string();
+                }
+            }
+            ExplorerAction::OpenTerminalHere => {
+                let dir = self.explorer_vm.active_pane().path.clone();
+                if let Some(vz) = explorer_fs::parse_virtual_zip_path(&dir) {
+                    if let Some(parent) = vz.archive.parent() {
+                        explorer_fs::open_in_terminal(parent);
+                    }
+                } else if !explorer_ops::is_trash_path(&dir) {
+                    explorer_fs::open_in_terminal(&dir);
+                }
+            }
+            ExplorerAction::SortBy(col) => {
+                let tab = self.explorer_vm.active_pane_mut();
                 if tab.sort_col == col {
                     tab.sort_order = tab.sort_order.toggle();
                 } else {
@@ -1119,34 +2107,51 @@ impl AwakenWayland {
                 tab.apply_filter_and_sort();
             }
             ExplorerAction::SelectRow(idx) => {
+                self.explorer_vm.context_menu = None;
                 self.explorer_vm.focus = FocusTarget::List;
-                let Some(entry) = self.explorer_vm.current().visible_entries.get(idx).cloned()
+                let Some(entry) = self.explorer_vm.active_pane().visible_entries.get(idx).cloned()
                 else {
                     return;
                 };
                 if is_dbl {
                     self.open_explorer_entry(entry);
                 } else {
-                    let tab = self.explorer_vm.current_mut();
-                    if ctrl_down {
+                    let shift_down = self.modifiers.shift;
+                    let tab = self.explorer_vm.active_pane_mut();
+                    if shift_down {
+                        if let Some(anchor) = tab.primary_idx {
+                            let (lo, hi) = if anchor <= idx { (anchor, idx) } else { (idx, anchor) };
+                            tab.selected.clear();
+                            for item in tab.visible_entries.iter().skip(lo).take(hi - lo + 1) {
+                                tab.selected.insert(item.path.clone());
+                            }
+                        } else {
+                            tab.selected.insert(entry.path);
+                            tab.primary_idx = Some(idx);
+                        }
+                    } else if ctrl_down {
                         if !tab.selected.remove(&entry.path) {
                             tab.selected.insert(entry.path);
                         }
+                        tab.primary_idx = Some(idx);
                     } else {
                         tab.selected.clear();
                         tab.selected.insert(entry.path);
+                        tab.primary_idx = Some(idx);
                     }
-                    tab.primary_idx = Some(idx);
+                    self.load_preview_for_selected();
                 }
             }
             ExplorerAction::OpenRow(idx) => {
-                if let Some(entry) = self.explorer_vm.current().visible_entries.get(idx).cloned() {
+                if let Some(entry) = self.explorer_vm.active_pane().visible_entries.get(idx).cloned() {
                     self.open_explorer_entry(entry);
                 }
             }
             ExplorerAction::OpenNewFolderModal => {
-                if explorer_fs::parse_virtual_zip_path(&self.explorer_vm.current().path).is_some() {
-                    self.explorer_vm.toast = Some("Arsip ZIP bersifat baca-saja".into());
+                if explorer_ops::is_trash_path(&self.explorer_vm.active_pane().path)
+                    || explorer_fs::parse_virtual_zip_path(&self.explorer_vm.active_pane().path).is_some()
+                {
+                    self.explorer_vm.toast = Some("Tidak dapat membuat folder di sini".into());
                     return;
                 }
                 self.explorer_vm.modal = ExplorerModal::NewFolder;
@@ -1154,8 +2159,20 @@ impl AwakenWayland {
                 self.explorer_vm.modal_error = None;
                 self.explorer_vm.focus = FocusTarget::ModalInput;
             }
+            ExplorerAction::OpenNewFileModal => {
+                if explorer_ops::is_trash_path(&self.explorer_vm.active_pane().path)
+                    || explorer_fs::parse_virtual_zip_path(&self.explorer_vm.active_pane().path).is_some()
+                {
+                    self.explorer_vm.toast = Some("Tidak dapat membuat berkas di sini".into());
+                    return;
+                }
+                self.explorer_vm.modal = ExplorerModal::NewFile;
+                self.explorer_vm.modal_input.clear();
+                self.explorer_vm.modal_error = None;
+                self.explorer_vm.focus = FocusTarget::ModalInput;
+            }
             ExplorerAction::ExtractZipAll => {
-                let cur_path = self.explorer_vm.current().path.clone();
+                let cur_path = self.explorer_vm.active_pane().path.clone();
                 if let Some(vz) = explorer_fs::parse_virtual_zip_path(&cur_path) {
                     let stem = vz
                         .archive
@@ -1167,11 +2184,11 @@ impl AwakenWayland {
                         .parent()
                         .map(PathBuf::from)
                         .unwrap_or_else(default_start_dir);
-                    let dest = parent.join(format!("{stem}_extracted"));
-                    match explorer_fs::extract_zip_entries(&vz.archive, &dest, 256 * 1024 * 1024) {
+                    let dest = explorer_ops::unique_dest_path(&parent, &format!("{stem}_extracted"));
+                    match explorer_fs::extract_zip_entries(&vz.archive, &dest, 512 * 1024 * 1024) {
                         Ok(n) => {
                             self.explorer_vm.toast =
-                                Some(format!("{n} berkas diekstrak ke {stem}_extracted"));
+                                Some(format!("{n} berkas diekstrak"));
                             self.navigate_explorer(dest, true);
                         }
                         Err(e) => {
@@ -1189,20 +2206,31 @@ impl AwakenWayland {
                 self.explorer_vm.focus = FocusTarget::ModalInput;
             }
             ExplorerAction::SubmitModal => {
+                let parent = self.explorer_vm.active_pane().path.clone();
                 let res = match self.explorer_vm.modal.clone() {
                     ExplorerModal::NewFolder => {
-                        let parent = self.explorer_vm.current().path.clone();
                         explorer_fs::create_new_folder(&parent, &self.explorer_vm.modal_input)
-                            .map(|_| "Folder dibuat".to_string())
+                            .map(|p| ("Folder dibuat".to_string(), Some(ExplorerUndoOp::Created(p))))
+                    }
+                    ExplorerModal::NewFile => {
+                        explorer_fs::create_new_file(&parent, &self.explorer_vm.modal_input)
+                            .map(|p| ("Berkas dibuat".to_string(), Some(ExplorerUndoOp::Created(p))))
                     }
                     ExplorerModal::Rename(p) => {
-                        explorer_fs::rename_entry(&p, &self.explorer_vm.modal_input)
-                            .map(|_| "Nama diperbarui".to_string())
+                        explorer_fs::rename_entry(&p, &self.explorer_vm.modal_input).map(|new_p| {
+                            (
+                                "Nama diperbarui".to_string(),
+                                Some(ExplorerUndoOp::Renamed { from: p, to: new_p }),
+                            )
+                        })
                     }
-                    ExplorerModal::None => return,
+                    _ => return,
                 };
                 match res {
-                    Ok(msg) => {
+                    Ok((msg, undo)) => {
+                        if let Some(u) = undo {
+                            self.explorer_undo.push(u);
+                        }
                         self.explorer_vm.modal = ExplorerModal::None;
                         self.explorer_vm.modal_error = None;
                         self.explorer_vm.focus = FocusTarget::List;
@@ -1214,11 +2242,143 @@ impl AwakenWayland {
                     }
                 }
             }
+            ExplorerAction::ConfirmDeletePermanent => {
+                if let ExplorerModal::ConfirmPermanentDelete(paths) = self.explorer_vm.modal.clone() {
+                    self.explorer_vm.modal = ExplorerModal::None;
+                    match explorer_ops::permanent_delete_paths(&paths) {
+                        Ok(n) => {
+                            self.explorer_vm.active_pane_mut().selected.clear();
+                            self.explorer_vm.toast = Some(format!("{n} item dihapus permanen"));
+                            self.reload_current_explorer_tab();
+                        }
+                        Err(e) => {
+                            self.explorer_vm.toast = Some(e);
+                        }
+                    }
+                }
+            }
+            ExplorerAction::ConfirmEmptyTrash => {
+                self.explorer_vm.modal = ExplorerModal::None;
+                match explorer_ops::empty_trash() {
+                    Ok(n) => {
+                        self.explorer_vm.toast = Some(format!("Trash dikosongkan ({n} item)"));
+                        self.reload_current_explorer_tab();
+                    }
+                    Err(e) => {
+                        self.explorer_vm.toast = Some(e);
+                    }
+                }
+            }
+            ExplorerAction::ResolveConflict(policy) => {
+                if let ExplorerModal::ConflictPrompt {
+                    sources,
+                    dest_dir,
+                    mode,
+                    ..
+                } = self.explorer_vm.modal.clone()
+                {
+                    self.explorer_vm.modal = ExplorerModal::None;
+                    if mode == ClipboardMode::Cut {
+                        self.explorer_vm.clipboard = None;
+                    }
+                    self.start_explorer_paste_job(sources, dest_dir, mode, policy);
+                }
+            }
+            ExplorerAction::ToggleChmodBit(mask) => {
+                if let ExplorerModal::Properties(ref mut props) = self.explorer_vm.modal {
+                    if let Some(cur_mode) = props.unix_mode {
+                        let next_mode = cur_mode ^ mask;
+                        match explorer_ops::apply_unix_mode(&props.path, next_mode) {
+                            Ok(()) => {
+                                props.unix_mode = Some(next_mode);
+                                self.explorer_vm.toast = Some(format!("Izin diubah ke {:04o}", next_mode & 0o7777));
+                            }
+                            Err(e) => {
+                                self.explorer_vm.toast = Some(e);
+                            }
+                        }
+                    }
+                }
+            }
+            ExplorerAction::DeviceMount(dev_path) => {
+                let tx = self.console_async_tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("awaken-mount".into())
+                    .spawn(move || {
+                        let res = explorer_ops::mount_block_device(&dev_path);
+                        let _ = tx.send(WaylandAsyncMsg::ExplorerDeviceMounted(res));
+                    });
+            }
+            ExplorerAction::DeviceUnmount(dev_path, removable) => {
+                let tx = self.console_async_tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("awaken-unmount".into())
+                    .spawn(move || {
+                        let res = explorer_ops::unmount_or_eject_device(&dev_path, removable);
+                        let _ = tx.send(WaylandAsyncMsg::ExplorerDeviceUnmounted(res));
+                    });
+            }
+            ExplorerAction::TrashRestoreSelected => {
+                let names: Vec<String> = if !self.explorer_vm.active_pane().selected.is_empty() {
+                    self.explorer_vm
+                        .active_pane()
+                        .selected
+                        .iter()
+                        .filter_map(|p| self.explorer_vm.active_pane().trash_info.get(p).map(|t| t.0.clone()))
+                        .collect()
+                } else {
+                    self.explorer_vm
+                        .active_pane()
+                        .trash_info
+                        .values()
+                        .map(|t| t.0.clone())
+                        .collect()
+                };
+                match explorer_ops::restore_trash_items(&names) {
+                    Ok(n) => {
+                        self.explorer_vm.active_pane_mut().selected.clear();
+                        self.explorer_vm.toast = Some(format!("{n} item dipulihkan"));
+                        self.reload_current_explorer_tab();
+                    }
+                    Err(e) => {
+                        self.explorer_vm.toast = Some(e);
+                    }
+                }
+            }
+            ExplorerAction::TrashEmptyPrompt => {
+                let count = explorer_ops::trash_item_count();
+                if count == 0 {
+                    self.explorer_vm.toast = Some("Tempat Sampah sudah kosong".into());
+                } else {
+                    self.explorer_vm.modal = ExplorerModal::ConfirmEmptyTrash(count);
+                }
+            }
+            ExplorerAction::ContextAction(cmd) => self.execute_context_command(cmd),
+            ExplorerAction::OpenWithLaunch(desktop_path) => {
+                let file = self
+                    .explorer_vm
+                    .context_menu
+                    .as_ref()
+                    .and_then(|m| m.target_path.clone())
+                    .or_else(|| self.explorer_vm.active_pane().selected.iter().next().cloned());
+                self.explorer_vm.context_menu = None;
+                if let Some(fp) = file {
+                    explorer_ops::launch_open_with(&desktop_path, &fp);
+                }
+            }
+            ExplorerAction::DismissContextMenu => {
+                self.explorer_vm.context_menu = None;
+            }
+            ExplorerAction::OpenPropertiesSelected => {
+                self.open_explorer_properties();
+            }
         }
     }
 
     fn open_explorer_entry(&mut self, entry: FsEntry) {
-        if entry.is_dir {
+        if explorer_ops::is_trash_path(&entry.path) {
+            self.explorer_vm.toast = Some("Klik 'Pulihkan' untuk mengembalikan dari Trash".into());
+        } else if entry.is_dir {
             self.navigate_explorer(entry.path, true);
         } else if explorer_fs::is_zip_file(&entry.path) {
             self.navigate_explorer(explorer_fs::make_virtual_zip_path(&entry.path, ""), true);
@@ -2155,6 +3315,109 @@ impl AwakenWayland {
             }
         }
 
+        // Taskbar Popup Menu
+        if self.tb_popup_configured {
+            if let (Some(layer), Some(ref kind)) =
+                (self.tb_popup_surface.as_ref(), self.tb_popup_kind.as_ref())
+            {
+                let w = self.tb_popup_w.max(120);
+                let h = self.tb_popup_h.max(60);
+                let scale = self.taskbar_scale.clamp(1, 3);
+                let fb_w = w * scale;
+                let fb_h = h * scale;
+                let need = (fb_w * fb_h * 4) as usize;
+                if self.render_buf.len() < need {
+                    self.render_buf.resize(need, 0);
+                }
+                let is_dark = self.core.settings().theme_mode != "light";
+                self.tb_popup_renderer.render_to_bgra(
+                    kind,
+                    is_dark,
+                    Some(self.pointer_pos),
+                    w as f32,
+                    h as f32,
+                    scale as f32,
+                    &mut self.render_buf[..need],
+                    fb_w as u32,
+                    fb_h as u32,
+                    &mut self.tb_popup_hits,
+                );
+                Self::blit_bgra_to_surface(
+                    &mut self.pool,
+                    layer.wl_surface(),
+                    fb_w,
+                    fb_h,
+                    &self.render_buf[..need],
+                );
+            }
+        }
+
+        // Quick Settings Popup
+        if self.qs_configured {
+            if let Some(layer) = self.qs_surface.as_ref() {
+                let w = self.qs_w.max(240);
+                let h = self.qs_h.max(160);
+                let scale = self.taskbar_scale.clamp(1, 3);
+                let fb_w = w * scale;
+                let fb_h = h * scale;
+                let need = (fb_w * fb_h * 4) as usize;
+                if self.render_buf.len() < need {
+                    self.render_buf.resize(need, 0);
+                }
+                self.qs_vm.hover_pos = Some(self.pointer_pos);
+                self.qs_renderer.render_to_bgra(
+                    &self.qs_vm,
+                    w as f32,
+                    h as f32,
+                    scale as f32,
+                    &mut self.render_buf[..need],
+                    fb_w as u32,
+                    fb_h as u32,
+                    &mut self.qs_hits,
+                );
+                Self::blit_bgra_to_surface(
+                    &mut self.pool,
+                    layer.wl_surface(),
+                    fb_w,
+                    fb_h,
+                    &self.render_buf[..need],
+                );
+            }
+        }
+
+        // Calendar Popup
+        if self.cal_configured {
+            if let Some(layer) = self.cal_surface.as_ref() {
+                let w = self.cal_w.max(240);
+                let h = self.cal_h.max(240);
+                let scale = self.taskbar_scale.clamp(1, 3);
+                let fb_w = w * scale;
+                let fb_h = h * scale;
+                let need = (fb_w * fb_h * 4) as usize;
+                if self.render_buf.len() < need {
+                    self.render_buf.resize(need, 0);
+                }
+                self.cal_vm.hover_pos = Some(self.pointer_pos);
+                self.cal_renderer.render_to_bgra(
+                    &self.cal_vm,
+                    w as f32,
+                    h as f32,
+                    scale as f32,
+                    &mut self.render_buf[..need],
+                    fb_w as u32,
+                    fb_h as u32,
+                    &mut self.cal_hits,
+                );
+                Self::blit_bgra_to_surface(
+                    &mut self.pool,
+                    layer.wl_surface(),
+                    fb_w,
+                    fb_h,
+                    &self.render_buf[..need],
+                );
+            }
+        }
+
         // Launcher
         if self.launcher_configured {
             if let Some(layer) = self.launcher_surface.as_ref() {
@@ -2311,19 +3574,69 @@ impl AwakenWayland {
             SurfaceRole::Taskbar => {
                 if let Some(act) = taskbar_hit_test(&self.taskbar_hits, x, y) {
                     match act {
-                        TaskbarAction::StartConsole => self.toggle_start_menu_surface(),
-                        TaskbarAction::OpenExplorer => self.open_explorer_surface(None),
-                        TaskbarAction::Search => self.toggle_launcher_surface(),
+                        TaskbarAction::StartConsole => {
+                            self.close_taskbar_popups();
+                            self.toggle_start_menu_surface();
+                        }
+                        TaskbarAction::OpenExplorer => {
+                            self.close_taskbar_popups();
+                            self.open_explorer_surface(None);
+                        }
+                        TaskbarAction::Search => {
+                            self.close_taskbar_popups();
+                            self.toggle_launcher_surface();
+                        }
                         TaskbarAction::AppClick(key) => {
                             if let Some(item) =
-                                self.taskbar_vm.items.iter().find(|i| i.app_key == key)
+                                self.taskbar_vm.items.iter().find(|i| i.app_key == key).cloned()
                             {
-                                if let Some(win) = item.windows.first() {
-                                    linux_sys::focus_window_by_hwnd(win.hwnd);
+                                if item.windows.len() > 1 {
+                                    self.open_taskbar_popup(
+                                        TaskbarMenuKind::AppWindows {
+                                            app_key: item.app_key,
+                                            display_name: item.display_name,
+                                            exe_path: item.exe_path,
+                                            pinned: item.pinned,
+                                            windows: item.windows,
+                                        },
+                                        x,
+                                    );
+                                } else if let Some(win) = item.windows.first() {
+                                    self.close_taskbar_popups();
+                                    linux_kwin::focus_or_toggle_window(win.hwnd);
                                 } else if !item.exe_path.is_empty() {
+                                    self.close_taskbar_popups();
                                     linux_sys::launch_app(&item.exe_path);
+                                } else if item.app_key == "awaken:console" {
+                                    self.close_taskbar_popups();
+                                    self.open_console_surface(None);
+                                } else if item.app_key == "awaken:explorer" {
+                                    self.close_taskbar_popups();
+                                    self.open_explorer_surface(None);
                                 }
                             }
+                        }
+                        TaskbarAction::SwitchDesktop(id) => {
+                            linux_kwin::switch_virtual_desktop(&id);
+                        }
+                        TaskbarAction::AddDesktop => {
+                            linux_kwin::create_virtual_desktop();
+                        }
+                        TaskbarAction::SniClick(idx) => {
+                            if let Some(item) = self.taskbar_vm.sni_items.get(idx) {
+                                linux_kwin::sni_activate(
+                                    &item.service,
+                                    &item.object_path,
+                                    x.round() as i32,
+                                    y.round() as i32,
+                                );
+                            }
+                        }
+                        TaskbarAction::ToggleQuickSettings => {
+                            self.toggle_quick_settings();
+                        }
+                        TaskbarAction::ToggleCalendar => {
+                            self.toggle_calendar_popup();
                         }
                         TaskbarAction::ToggleMute => {
                             if let Some((v, m)) = linux_sys::toggle_master_mute() {
@@ -2335,11 +3648,234 @@ impl AwakenWayland {
                             }
                         }
                         TaskbarAction::Notifications => {
+                            self.close_taskbar_popups();
                             self.island_vm.expanded = true;
                             self.island_vm.active_tab = IslandTab::Notifications;
                         }
-                        TaskbarAction::ShowDesktop => linux_sys::toggle_show_desktop(),
+                        TaskbarAction::ShowDesktop => {
+                            self.close_taskbar_popups();
+                            linux_sys::toggle_show_desktop();
+                        }
                     }
+                } else {
+                    self.close_taskbar_popups();
+                }
+            }
+            SurfaceRole::TaskbarPopup => {
+                if let Some(act) = hit_test_popup(&self.tb_popup_hits, x, y) {
+                    match act {
+                        TaskbarPopupAction::FocusWindow(hwnd) => {
+                            linux_kwin::activate_window(hwnd);
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::MinimizeWindow(hwnd) => {
+                            linux_kwin::minimize_window(hwnd);
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::MaximizeWindow(hwnd) => {
+                            linux_kwin::toggle_maximize_window(hwnd);
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::CloseWindow(hwnd) => {
+                            linux_kwin::close_window(hwnd);
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::CloseAll(app_key) => {
+                            if let Some(item) = self.taskbar_vm.items.iter().find(|i| i.app_key == app_key) {
+                                for w in &item.windows {
+                                    linux_kwin::close_window(w.hwnd);
+                                }
+                            }
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::LaunchNew(target) => {
+                            if !target.is_empty() {
+                                linux_sys::launch_app(&target);
+                            }
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::TogglePin(app_key, target) => {
+                            let _ = self.core.update_settings(|s| {
+                                let norm_k = crate::taskbar_sys::normalize_app_key(&app_key);
+                                if let Some(pos) = s.taskbar_pinned_apps.iter().position(|p| {
+                                    crate::taskbar_sys::normalize_app_key(p) == norm_k
+                                }) {
+                                    s.taskbar_pinned_apps.remove(pos);
+                                } else {
+                                    s.taskbar_pinned_apps.push(target.clone());
+                                }
+                            });
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::OpenTaskbarSettings => {
+                            self.close_taskbar_popups();
+                            self.open_console_surface(Some(ConsoleTab::Settings));
+                        }
+                        TaskbarPopupAction::ToggleSysStats => {
+                            let _ = self.core.update_settings(|s| {
+                                s.taskbar_show_sys_stats = !s.taskbar_show_sys_stats;
+                            });
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::TogglePlasmaPanel => {
+                            let cur = self.core.settings().taskbar_hide_windows_bar;
+                            let _ = self.core.update_settings(|s| s.taskbar_hide_windows_bar = !cur);
+                            if !cur {
+                                linux_sys::hide_kde_panels();
+                            } else {
+                                linux_sys::restore_kde_panels();
+                            }
+                            self.close_taskbar_popups();
+                        }
+                        TaskbarPopupAction::Dismiss => self.close_taskbar_popups(),
+                    }
+                } else {
+                    self.close_taskbar_popups();
+                }
+            }
+            SurfaceRole::QuickSettings => {
+                if let Some(act) = hit_test_popup(&self.qs_hits, x, y) {
+                    match act {
+                        QuickSettingsAction::ToggleWifi => {
+                            let next = !self.qs_vm.network.wifi_enabled;
+                            self.qs_vm.network.wifi_enabled = next;
+                            let tx = self.console_async_tx.clone();
+                            let _ = std::thread::spawn(move || {
+                                let _ = linux_kwin::toggle_wifi(next);
+                                std::thread::sleep(Duration::from_millis(600));
+                                let _ = tx.send(WaylandAsyncMsg::NetRefreshed(linux_kwin::poll_network_status()));
+                            });
+                        }
+                        QuickSettingsAction::ToggleWifiList => {
+                            self.qs_vm.wifi_expanded = !self.qs_vm.wifi_expanded;
+                            self.qs_vm.bt_expanded = false;
+                            self.qs_vm.audio_expanded = false;
+                            if self.qs_vm.wifi_expanded {
+                                let tx = self.console_async_tx.clone();
+                                let _ = std::thread::spawn(move || {
+                                    let _ = tx.send(WaylandAsyncMsg::WifiScanned(linux_kwin::scan_wifi_networks()));
+                                });
+                            }
+                            self.resize_quick_settings_if_open();
+                        }
+                        QuickSettingsAction::ConnectWifi(ssid) => {
+                            self.qs_vm.status_msg = Some(format!("Menghubungkan ke {ssid}..."));
+                            let tx = self.console_async_tx.clone();
+                            let _ = std::thread::spawn(move || {
+                                let _ = linux_kwin::connect_wifi(&ssid);
+                                let _ = tx.send(WaylandAsyncMsg::NetRefreshed(linux_kwin::poll_network_status()));
+                            });
+                        }
+                        QuickSettingsAction::ToggleBluetooth => {
+                            let next = !self.qs_vm.bt.powered;
+                            self.qs_vm.bt.powered = next;
+                            let tx = self.console_async_tx.clone();
+                            let _ = std::thread::spawn(move || {
+                                let _ = linux_kwin::toggle_bluetooth(next);
+                                std::thread::sleep(Duration::from_millis(500));
+                                let _ = tx.send(WaylandAsyncMsg::BtRefreshed(linux_kwin::poll_bluetooth_status()));
+                            });
+                        }
+                        QuickSettingsAction::ToggleBtList => {
+                            self.qs_vm.bt_expanded = !self.qs_vm.bt_expanded;
+                            self.qs_vm.wifi_expanded = false;
+                            self.qs_vm.audio_expanded = false;
+                            self.resize_quick_settings_if_open();
+                        }
+                        QuickSettingsAction::ToggleBtDevice(mac, connect) => {
+                            let tx = self.console_async_tx.clone();
+                            let _ = std::thread::spawn(move || {
+                                let _ = linux_kwin::set_bt_device_connected(&mac, connect);
+                                let _ = tx.send(WaylandAsyncMsg::BtRefreshed(linux_kwin::poll_bluetooth_status()));
+                            });
+                        }
+                        QuickSettingsAction::ToggleMute => {
+                            if let Some((v, m)) = linux_sys::toggle_master_mute() {
+                                let pct = (v * 100.0).round() as u8;
+                                self.taskbar_vm.volume_pct = Some(pct);
+                                self.taskbar_vm.muted = m;
+                                self.qs_vm.volume_pct = Some(pct);
+                                self.qs_vm.muted = m;
+                            }
+                        }
+                        QuickSettingsAction::SetVolume(pct) => {
+                            if let Some((v, m)) = linux_kwin::set_master_volume_pct(pct) {
+                                let p = (v * 100.0).round() as u8;
+                                self.taskbar_vm.volume_pct = Some(p);
+                                self.taskbar_vm.muted = m;
+                                self.qs_vm.volume_pct = Some(p);
+                                self.qs_vm.muted = m;
+                            }
+                        }
+                        QuickSettingsAction::ToggleAudioList => {
+                            self.qs_vm.audio_expanded = !self.qs_vm.audio_expanded;
+                            self.qs_vm.wifi_expanded = false;
+                            self.qs_vm.bt_expanded = false;
+                            self.resize_quick_settings_if_open();
+                        }
+                        QuickSettingsAction::SelectAudioOutput(id) => {
+                            let _ = linux_sys::set_default_audio_output(&id);
+                            self.spawn_audio_refresh();
+                        }
+                        QuickSettingsAction::SetBrightness(pct) => {
+                            if let Some(p) = linux_kwin::set_brightness_pct(pct) {
+                                self.qs_vm.brightness_pct = Some(p);
+                                self.taskbar_vm.brightness_pct = Some(p);
+                            }
+                        }
+                        QuickSettingsAction::ToggleTheme => {
+                            let next_mode = if self.core.settings().theme_mode == "light" {
+                                "dark"
+                            } else {
+                                "light"
+                            };
+                            let _ = self.core.update_settings(|s| s.theme_mode = next_mode.to_string());
+                            self.qs_vm.is_dark = next_mode != "light";
+                            self.refresh_data();
+                        }
+                        QuickSettingsAction::OpenAwakenSettings => {
+                            self.close_taskbar_popups();
+                            self.open_console_surface(Some(ConsoleTab::Settings));
+                        }
+                        QuickSettingsAction::OpenKdeSettings => {
+                            self.close_taskbar_popups();
+                            linux_sys::launch_app("systemsettings");
+                        }
+                    }
+                } else {
+                    self.close_taskbar_popups();
+                }
+            }
+            SurfaceRole::CalendarPopup => {
+                if let Some(act) = hit_test_popup(&self.cal_hits, x, y) {
+                    match act {
+                        CalendarAction::PrevMonth => {
+                            if self.cal_vm.view_month == 1 {
+                                self.cal_vm.view_month = 12;
+                                self.cal_vm.view_year -= 1;
+                            } else {
+                                self.cal_vm.view_month -= 1;
+                            }
+                        }
+                        CalendarAction::NextMonth => {
+                            if self.cal_vm.view_month == 12 {
+                                self.cal_vm.view_month = 1;
+                                self.cal_vm.view_year += 1;
+                            } else {
+                                self.cal_vm.view_month += 1;
+                            }
+                        }
+                        CalendarAction::GoToday => {
+                            self.cal_vm.view_year = self.cal_vm.today_ymd.0;
+                            self.cal_vm.view_month = self.cal_vm.today_ymd.1;
+                        }
+                        CalendarAction::OpenConsoleSchedule => {
+                            self.close_taskbar_popups();
+                            self.open_console_surface(Some(ConsoleTab::Alarms));
+                        }
+                    }
+                } else {
+                    self.close_taskbar_popups();
                 }
             }
             SurfaceRole::Launcher => {
@@ -2442,7 +3978,16 @@ impl AwakenWayland {
             }
             SurfaceRole::Explorer => {
                 if let Some(act) = explorer_hit_test(&self.explorer_hits, x, y) {
+                    let is_ctx_click = matches!(
+                        act,
+                        ExplorerAction::ContextAction(_) | ExplorerAction::OpenWithLaunch(_)
+                    );
+                    if !is_ctx_click && self.explorer_vm.context_menu.is_some() {
+                        self.explorer_vm.context_menu = None;
+                    }
                     self.handle_explorer_action(act, self.modifiers.ctrl, is_dbl);
+                } else {
+                    self.explorer_vm.context_menu = None;
                 }
             }
         }
@@ -2452,67 +3997,73 @@ impl AwakenWayland {
         self.dirty = true;
         match role {
             SurfaceRole::Taskbar => {
-                if let Some(TaskbarAction::AppClick(key)) =
-                    taskbar_hit_test(&self.taskbar_hits, x, y)
-                {
-                    if let Some(item) = self.taskbar_vm.items.iter().find(|i| i.app_key == key) {
-                        if let Some(win) = item
-                            .windows
-                            .iter()
-                            .find(|w| w.is_active)
-                            .or_else(|| item.windows.first())
+                match taskbar_hit_test(&self.taskbar_hits, x, y) {
+                    Some(TaskbarAction::AppClick(key)) => {
+                        if let Some(item) =
+                            self.taskbar_vm.items.iter().find(|i| i.app_key == key).cloned()
                         {
-                            linux_sys::minimize_window_by_hwnd(win.hwnd);
+                            self.open_taskbar_popup(
+                                TaskbarMenuKind::AppContext {
+                                    app_key: item.app_key,
+                                    display_name: item.display_name,
+                                    exe_path: item.exe_path,
+                                    pinned: item.pinned,
+                                    windows: item.windows,
+                                },
+                                x,
+                            );
                         }
                     }
+                    Some(TaskbarAction::SniClick(idx)) => {
+                        if let Some(item) = self.taskbar_vm.sni_items.get(idx) {
+                            linux_kwin::sni_context_menu(
+                                &item.service,
+                                &item.object_path,
+                                x.round() as i32,
+                                y.round() as i32,
+                            );
+                        }
+                    }
+                    Some(TaskbarAction::ToggleQuickSettings) => {
+                        let (vx0, vx1) = self.taskbar_vm.volume_zone_x;
+                        if vx1 > vx0 && x >= vx0 && x <= vx1 {
+                            if let Some((v, m)) = linux_sys::toggle_master_mute() {
+                                let pct = (v * 100.0).round() as u8;
+                                self.taskbar_vm.volume_pct = Some(pct);
+                                self.taskbar_vm.muted = m;
+                            }
+                        }
+                    }
+                    None => {
+                        let show_stats = self.core.settings().taskbar_show_sys_stats;
+                        self.open_taskbar_popup(
+                            TaskbarMenuKind::EmptyBar {
+                                show_sys_stats: show_stats,
+                            },
+                            x,
+                        );
+                    }
+                    _ => {}
                 }
             }
             SurfaceRole::Explorer => {
                 let hit = explorer_hit_test(&self.explorer_hits, x, y);
                 match hit {
                     Some(ExplorerAction::SelectRow(idx)) | Some(ExplorerAction::OpenRow(idx)) => {
-                        let entry = self.explorer_vm.current().visible_entries.get(idx).cloned();
-                        if let Some(e) = entry {
-                            if e.is_dir
-                                && explorer_fs::parse_virtual_zip_path(&e.path).is_none()
-                            {
-                                if self.explorer_vm.favorites.contains(&e.path) {
-                                    self.explorer_vm.favorites.retain(|f| f != &e.path);
-                                    self.explorer_vm.toast =
-                                        Some("Dihapus dari Favorit".into());
-                                } else {
-                                    self.explorer_vm.favorites.push(e.path);
-                                    self.explorer_vm.toast =
-                                        Some("Disematkan ke Favorit".into());
-                                }
-                                let favs: Vec<String> = self
-                                    .explorer_vm
-                                    .favorites
-                                    .iter()
-                                    .map(|f| f.to_string_lossy().to_string())
-                                    .collect();
-                                let _ = self.core.update_settings(|s| s.explorer_favorites = favs);
-                            } else {
-                                let dir = self.explorer_vm.current().path.clone();
-                                if let Some(vz) = explorer_fs::parse_virtual_zip_path(&dir) {
-                                    if let Some(parent) = vz.archive.parent() {
-                                        explorer_fs::open_in_terminal(parent);
-                                    }
-                                } else {
-                                    explorer_fs::open_in_terminal(&dir);
-                                }
+                        if let Some(entry) =
+                            self.explorer_vm.active_pane().visible_entries.get(idx).cloned()
+                        {
+                            let pane = self.explorer_vm.active_pane_mut();
+                            if !pane.selected.contains(&entry.path) {
+                                pane.selected.clear();
+                                pane.selected.insert(entry.path.clone());
+                                pane.primary_idx = Some(idx);
                             }
+                            self.build_explorer_context_menu(x, y, Some(entry.path));
                         }
                     }
                     _ => {
-                        let dir = self.explorer_vm.current().path.clone();
-                        if let Some(vz) = explorer_fs::parse_virtual_zip_path(&dir) {
-                            if let Some(parent) = vz.archive.parent() {
-                                explorer_fs::open_in_terminal(parent);
-                            }
-                        } else {
-                            explorer_fs::open_in_terminal(&dir);
-                        }
+                        self.build_explorer_context_menu(x, y, None);
                     }
                 }
             }
@@ -2532,7 +4083,7 @@ impl AwakenWayland {
             }
             SurfaceRole::Explorer => {
                 let max_s = self.explorer_max_scroll();
-                let tab = self.explorer_vm.current_mut();
+                let tab = self.explorer_vm.active_pane_mut();
                 tab.scroll_y = (tab.scroll_y + delta).clamp(0.0, max_s);
             }
             SurfaceRole::StartMenu => {
@@ -2545,6 +4096,7 @@ impl AwakenWayland {
             }
             SurfaceRole::Taskbar => {
                 let (vx0, vx1) = self.taskbar_vm.volume_zone_x;
+                let (dx0, dx1) = self.taskbar_vm.desktop_zone_x;
                 if vx1 > vx0 && x >= vx0 && x <= vx1 {
                     let step = if delta < 0.0 { 0.05 } else { -0.05 };
                     if let Some((v, m)) = linux_sys::step_master_volume(step) {
@@ -2554,9 +4106,14 @@ impl AwakenWayland {
                         self.island_vm.master_vol_pct = Some(pct);
                         self.island_vm.master_muted = m;
                     }
+                } else if dx1 > dx0 && x >= dx0 && x <= dx1 {
+                    linux_kwin::step_virtual_desktop(delta > 0.0);
                 }
             }
-            SurfaceRole::Launcher => {}
+            SurfaceRole::Launcher
+            | SurfaceRole::TaskbarPopup
+            | SurfaceRole::QuickSettings
+            | SurfaceRole::CalendarPopup => {}
         }
     }
 
@@ -2885,7 +4442,10 @@ impl CompositorHandler for AwakenWayland {
         };
         match role {
             SurfaceRole::Island => self.island_scale = scale,
-            SurfaceRole::Taskbar => self.taskbar_scale = scale,
+            SurfaceRole::Taskbar
+            | SurfaceRole::TaskbarPopup
+            | SurfaceRole::QuickSettings
+            | SurfaceRole::CalendarPopup => self.taskbar_scale = scale,
             SurfaceRole::Launcher => self.launcher_scale = scale,
             SurfaceRole::StartMenu => self.start_scale = scale,
             SurfaceRole::Console => self.console_scale = scale,
@@ -2963,6 +4523,16 @@ impl LayerShellHandler for AwakenWayland {
         } else if self.start_surface.as_ref().is_some_and(|s| s == layer) {
             self.start_surface = None;
             self.start_configured = false;
+        } else if self.tb_popup_surface.as_ref().is_some_and(|s| s == layer) {
+            self.tb_popup_surface = None;
+            self.tb_popup_configured = false;
+            self.tb_popup_kind = None;
+        } else if self.qs_surface.as_ref().is_some_and(|s| s == layer) {
+            self.qs_surface = None;
+            self.qs_configured = false;
+        } else if self.cal_surface.as_ref().is_some_and(|s| s == layer) {
+            self.cal_surface = None;
+            self.cal_configured = false;
         } else if self.taskbar_surface.as_ref().is_some_and(|s| s == layer) {
             self.taskbar_surface = None;
             self.taskbar_configured = false;
@@ -2990,6 +4560,12 @@ impl LayerShellHandler for AwakenWayland {
             if configure.new_size.1 > 0 {
                 self.taskbar_h = configure.new_size.1 as i32;
             }
+        } else if self.tb_popup_surface.as_ref().is_some_and(|s| s == layer) {
+            self.tb_popup_configured = true;
+        } else if self.qs_surface.as_ref().is_some_and(|s| s == layer) {
+            self.qs_configured = true;
+        } else if self.cal_surface.as_ref().is_some_and(|s| s == layer) {
+            self.cal_configured = true;
         } else if self.launcher_surface.as_ref().is_some_and(|s| s == layer) {
             self.launcher_configured = true;
         } else if self.start_surface.as_ref().is_some_and(|s| s == layer) {
@@ -3124,7 +4700,12 @@ impl PointerHandler for AwakenWayland {
                         Some(SurfaceRole::Explorer) => {
                             self.explorer_vm.hover_pos = Some(pos);
                         }
-                        Some(SurfaceRole::Launcher) | Some(SurfaceRole::StartMenu) | None => {}
+                        Some(SurfaceRole::Launcher)
+                        | Some(SurfaceRole::StartMenu)
+                        | Some(SurfaceRole::TaskbarPopup)
+                        | Some(SurfaceRole::QuickSettings)
+                        | Some(SurfaceRole::CalendarPopup)
+                        | None => {}
                     }
                     self.dirty = true;
                 }
@@ -3144,7 +4725,12 @@ impl PointerHandler for AwakenWayland {
                         Some(SurfaceRole::Explorer) => {
                             self.explorer_vm.hover_pos = None;
                         }
-                        Some(SurfaceRole::Launcher) | Some(SurfaceRole::StartMenu) | None => {}
+                        Some(SurfaceRole::Launcher)
+                        | Some(SurfaceRole::StartMenu)
+                        | Some(SurfaceRole::TaskbarPopup)
+                        | Some(SurfaceRole::QuickSettings)
+                        | Some(SurfaceRole::CalendarPopup)
+                        | None => {}
                     }
                     self.dirty = true;
                 }
@@ -3208,6 +4794,14 @@ impl KeyboardHandler for AwakenWayland {
         event: KeyEvent,
     ) {
         match self.focused_role {
+            Some(SurfaceRole::TaskbarPopup)
+            | Some(SurfaceRole::QuickSettings)
+            | Some(SurfaceRole::CalendarPopup) => {
+                if event.keysym == Keysym::Escape {
+                    self.close_taskbar_popups();
+                    self.dirty = true;
+                }
+            }
             Some(SurfaceRole::Launcher) => {
                 match event.keysym {
                     Keysym::Escape => {
@@ -3504,6 +5098,9 @@ impl KeyboardHandler for AwakenWayland {
                     },
                     FocusTarget::ModalInput => {}
                     FocusTarget::List => match event.keysym {
+                        Keysym::Escape if self.explorer_vm.context_menu.is_some() => {
+                            self.explorer_vm.context_menu = None;
+                        }
                         Keysym::t | Keysym::T if ctrl => {
                             self.handle_explorer_action(ExplorerAction::NewTab, false, false);
                         }
@@ -3512,44 +5109,124 @@ impl KeyboardHandler for AwakenWayland {
                             self.handle_explorer_action(ExplorerAction::CloseTab(i), false, false);
                         }
                         Keysym::l | Keysym::L if ctrl => {
-                            self.handle_explorer_action(
-                                ExplorerAction::StartEditPath,
-                                false,
-                                false,
-                            );
+                            self.handle_explorer_action(ExplorerAction::StartEditPath, false, false);
                         }
                         Keysym::d | Keysym::D if alt => {
-                            self.handle_explorer_action(
-                                ExplorerAction::StartEditPath,
-                                false,
-                                false,
-                            );
+                            self.handle_explorer_action(ExplorerAction::StartEditPath, false, false);
                         }
                         Keysym::f | Keysym::F if ctrl => {
                             self.handle_explorer_action(ExplorerAction::FocusSearch, false, false);
                         }
                         Keysym::n | Keysym::N if ctrl && shift => {
-                            self.handle_explorer_action(
-                                ExplorerAction::OpenNewFolderModal,
-                                false,
-                                false,
-                            );
+                            self.handle_explorer_action(ExplorerAction::OpenNewFolderModal, false, false);
+                        }
+                        Keysym::n | Keysym::N if ctrl && alt => {
+                            self.handle_explorer_action(ExplorerAction::OpenNewFileModal, false, false);
                         }
                         Keysym::h | Keysym::H if ctrl => {
                             self.handle_explorer_action(ExplorerAction::ToggleHidden, false, false);
                         }
-                        Keysym::c | Keysym::C if ctrl => {
-                            if let Some(p) = self.explorer_vm.current().selected.iter().next() {
+                        Keysym::_1 if ctrl => {
+                            self.explorer_vm.view_mode = ExplorerViewMode::Details;
+                        }
+                        Keysym::_2 if ctrl => {
+                            self.explorer_vm.view_mode = ExplorerViewMode::Grid;
+                            self.queue_visible_thumbnails();
+                        }
+                        Keysym::a | Keysym::A if ctrl => {
+                            let pane = self.explorer_vm.active_pane_mut();
+                            pane.selected = pane.visible_entries.iter().map(|e| e.path.clone()).collect();
+                        }
+                        Keysym::c | Keysym::C if ctrl && shift => {
+                            if let Some(p) = self.explorer_vm.active_pane().selected.iter().next() {
                                 if linux_sys::clipboard_set_text(&p.to_string_lossy()) {
                                     self.explorer_vm.toast = Some("Path disalin".into());
                                 }
                             }
                         }
+                        Keysym::c | Keysym::C if ctrl => {
+                            let paths: Vec<PathBuf> = self.explorer_vm.active_pane().selected.iter().cloned().collect();
+                            if !paths.is_empty() {
+                                explorer_ops::sync_uris_to_wayland_clipboard(&paths);
+                                self.explorer_vm.toast = Some(format!("{} item disalin", paths.len()));
+                                self.explorer_vm.clipboard = Some(FileClipboard { mode: ClipboardMode::Copy, paths });
+                            }
+                        }
+                        Keysym::x | Keysym::X if ctrl => {
+                            let paths: Vec<PathBuf> = self.explorer_vm.active_pane().selected.iter().cloned().collect();
+                            if !paths.is_empty() {
+                                self.explorer_vm.toast = Some(format!("{} item dipotong", paths.len()));
+                                self.explorer_vm.clipboard = Some(FileClipboard { mode: ClipboardMode::Cut, paths });
+                            }
+                        }
+                        Keysym::v | Keysym::V if ctrl => {
+                            self.trigger_explorer_paste();
+                        }
+                        Keysym::d | Keysym::D if ctrl => {
+                            let paths: Vec<PathBuf> = self.explorer_vm.active_pane().selected.iter().cloned().collect();
+                            if !paths.is_empty() {
+                                if let Ok(created) = explorer_ops::duplicate_paths(&paths) {
+                                    self.explorer_vm.toast = Some(format!("{} item diduplikasi", created.len()));
+                                    self.reload_current_explorer_tab();
+                                }
+                            }
+                        }
+                        Keysym::z | Keysym::Z if ctrl => {
+                            if let Some(op) = self.explorer_undo.pop() {
+                                match explorer_ops::perform_undo(op) {
+                                    Ok(msg) => {
+                                        self.explorer_vm.toast = Some(msg);
+                                        self.reload_current_explorer_tab();
+                                    }
+                                    Err(e) => {
+                                        self.explorer_vm.toast = Some(e);
+                                    }
+                                }
+                            } else {
+                                self.explorer_vm.toast = Some("Tidak ada aksi untuk dibatalkan".into());
+                            }
+                        }
+                        Keysym::Tab if self.explorer_vm.current().split_pane.is_some() => {
+                            let right = !self.explorer_vm.current().active_pane_right;
+                            self.handle_explorer_action(ExplorerAction::SelectPane(right), false, false);
+                        }
                         Keysym::F2 => {
                             self.open_explorer_rename_selected();
                         }
+                        Keysym::F3 => {
+                            self.handle_explorer_action(ExplorerAction::ToggleSplitView, false, false);
+                        }
+                        Keysym::F4 => {
+                            self.handle_explorer_action(ExplorerAction::OpenTerminalHere, false, false);
+                        }
                         Keysym::F5 => {
-                            self.handle_explorer_action(ExplorerAction::Refresh, false, false);
+                            if self.explorer_vm.current().inactive_pane_path().is_some()
+                                && !self.explorer_vm.active_pane().selected.is_empty()
+                                && !shift
+                            {
+                                self.execute_context_command(ContextMenuCommand::CopyToOtherPane);
+                            } else {
+                                self.handle_explorer_action(ExplorerAction::Refresh, false, false);
+                            }
+                        }
+                        Keysym::F6 => {
+                            if self.explorer_vm.current().inactive_pane_path().is_some()
+                                && !self.explorer_vm.active_pane().selected.is_empty()
+                            {
+                                self.execute_context_command(ContextMenuCommand::MoveToOtherPane);
+                            }
+                        }
+                        Keysym::F11 => {
+                            self.handle_explorer_action(ExplorerAction::TogglePreviewPanel, false, false);
+                        }
+                        Keysym::Return if alt => {
+                            self.open_explorer_properties();
+                        }
+                        Keysym::Delete if shift => {
+                            let paths: Vec<PathBuf> = self.explorer_vm.active_pane().selected.iter().cloned().collect();
+                            if !paths.is_empty() {
+                                self.explorer_vm.modal = ExplorerModal::ConfirmPermanentDelete(paths);
+                            }
                         }
                         Keysym::Delete => {
                             self.delete_explorer_selected();
@@ -3567,58 +5244,51 @@ impl KeyboardHandler for AwakenWayland {
                             self.handle_explorer_action(ExplorerAction::Up, false, false);
                         }
                         Keysym::Up => {
-                            let len = self.explorer_vm.current().visible_entries.len();
+                            let len = self.explorer_vm.active_pane().visible_entries.len();
                             if len > 0 {
-                                let next = self
-                                    .explorer_vm
-                                    .current()
-                                    .primary_idx
-                                    .map(|i| i.saturating_sub(1))
-                                    .unwrap_or(0);
-                                if let Some(p) = self
-                                    .explorer_vm
-                                    .current()
-                                    .visible_entries
-                                    .get(next)
-                                    .map(|e| e.path.clone())
-                                {
-                                    let tab = self.explorer_vm.current_mut();
+                                let next = self.explorer_vm.active_pane().primary_idx.map(|i| i.saturating_sub(1)).unwrap_or(0);
+                                if let Some(p) = self.explorer_vm.active_pane().visible_entries.get(next).map(|e| e.path.clone()) {
+                                    let tab = self.explorer_vm.active_pane_mut();
                                     tab.selected.clear();
                                     tab.selected.insert(p);
                                     tab.primary_idx = Some(next);
+                                    let row_top = next as f32 * ROW_H;
+                                    if row_top < tab.scroll_y {
+                                        tab.scroll_y = row_top;
+                                    }
+                                    self.load_preview_for_selected();
                                 }
                             }
                         }
                         Keysym::Down => {
-                            let len = self.explorer_vm.current().visible_entries.len();
+                            let len = self.explorer_vm.active_pane().visible_entries.len();
                             if len > 0 {
-                                let next = self
-                                    .explorer_vm
-                                    .current()
-                                    .primary_idx
-                                    .map(|i| (i + 1).min(len - 1))
-                                    .unwrap_or(0);
-                                if let Some(p) = self
-                                    .explorer_vm
-                                    .current()
-                                    .visible_entries
-                                    .get(next)
-                                    .map(|e| e.path.clone())
-                                {
-                                    let tab = self.explorer_vm.current_mut();
+                                let next = self.explorer_vm.active_pane().primary_idx.map(|i| (i + 1).min(len - 1)).unwrap_or(0);
+                                if let Some(p) = self.explorer_vm.active_pane().visible_entries.get(next).map(|e| e.path.clone()) {
+                                    let max_s = self.explorer_max_scroll();
+                                    let tab = self.explorer_vm.active_pane_mut();
                                     tab.selected.clear();
                                     tab.selected.insert(p);
                                     tab.primary_idx = Some(next);
+                                    let row_bot = (next + 1) as f32 * ROW_H;
+                                    let vis_h = (self.explorer_h as f32 - TAB_BAR_H - TOOLBAR_H - HEADER_H - STATUS_H).max(ROW_H);
+                                    if row_bot > tab.scroll_y + vis_h {
+                                        tab.scroll_y = (row_bot - vis_h).clamp(0.0, max_s);
+                                    }
+                                    self.load_preview_for_selected();
                                 }
                             }
                         }
+                        Keysym::Home => {
+                            self.explorer_vm.active_pane_mut().scroll_y = 0.0;
+                        }
+                        Keysym::End => {
+                            let max_s = self.explorer_max_scroll();
+                            self.explorer_vm.active_pane_mut().scroll_y = max_s;
+                        }
                         Keysym::Return => {
-                            if let Some(idx) = self.explorer_vm.current().primary_idx {
-                                self.handle_explorer_action(
-                                    ExplorerAction::OpenRow(idx),
-                                    false,
-                                    true,
-                                );
+                            if let Some(idx) = self.explorer_vm.active_pane().primary_idx {
+                                self.handle_explorer_action(ExplorerAction::OpenRow(idx), false, true);
                             }
                         }
                         _ => {}

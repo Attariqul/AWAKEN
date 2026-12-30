@@ -590,8 +590,39 @@ pub fn search_recursive_cancellable(
     results
 }
 
+pub fn create_new_file(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    let valid = validate_filename(name)?;
+    let target = parent.join(valid);
+    if target.exists() {
+        return Err("Folder atau berkas dengan nama tersebut sudah ada.".into());
+    }
+    std::fs::File::create(&target).map_err(|e| format!("Gagal membuat berkas: {e}"))?;
+    Ok(target)
+}
+
+pub fn validate_filename(name: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        validate_windows_filename(name)
+    }
+    #[cfg(not(windows))]
+    {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Nama tidak boleh kosong.".into());
+        }
+        if trimmed == "." || trimmed == ".." {
+            return Err("Nama tidak valid.".into());
+        }
+        if trimmed.contains('/') || trimmed.contains('\0') {
+            return Err("Nama tidak boleh mengandung '/' atau karakter kontrol.".into());
+        }
+        Ok(trimmed.to_string())
+    }
+}
+
 pub fn create_new_folder(parent: &Path, name: &str) -> Result<PathBuf, String> {
-    let valid = validate_windows_filename(name)?;
+    let valid = validate_filename(name)?;
     let target = parent.join(valid);
     if target.exists() {
         return Err("Folder atau berkas dengan nama tersebut sudah ada.".into());
@@ -601,7 +632,7 @@ pub fn create_new_folder(parent: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, String> {
-    let valid = validate_windows_filename(new_name)?;
+    let valid = validate_filename(new_name)?;
     let Some(parent) = path.parent() else {
         return Err("Tidak dapat mengubah nama root.".into());
     };

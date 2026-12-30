@@ -468,6 +468,7 @@ mod host {
                                 .map(|_| "Nama diperbarui".to_string())
                         }
                         ExplorerModal::None => return,
+                        _ => return,
                     };
                     match res {
                         Ok(msg) => {
@@ -483,6 +484,7 @@ mod host {
                         }
                     }
                 }
+                _ => {}
             }
         }
 

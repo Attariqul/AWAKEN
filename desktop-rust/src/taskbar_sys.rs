@@ -165,6 +165,9 @@ impl IconCache {
                     self.map.remove(&oldest);
                 }
             }
+            #[cfg(target_os = "linux")]
+            let pm = crate::linux_icons::resolve_app_icon(app_key, exe_path);
+            #[cfg(not(target_os = "linux"))]
             let pm = extract_app_icon_pixmap(hwnd, exe_path);
             self.map.insert(app_key.to_string(), pm);
         }
@@ -666,19 +669,23 @@ pub fn restore_windows_taskbar_emergency() {
 }
 #[cfg(target_os = "linux")]
 pub fn enumerate_taskbar_windows(_exclude_hwnds: &[isize]) -> Vec<RunningWindow> {
-    crate::linux_sys::enumerate_kdotool_windows()
+    crate::linux_kwin::enumerate_kwin_windows()
 }
 #[cfg(target_os = "linux")]
 pub fn focus_or_toggle_window(hwnd_raw: isize) {
-    crate::linux_sys::focus_window_by_hwnd(hwnd_raw);
+    crate::linux_kwin::focus_or_toggle_window(hwnd_raw);
 }
 #[cfg(target_os = "linux")]
 pub fn minimize_window(hwnd_raw: isize) {
-    crate::linux_sys::minimize_window_by_hwnd(hwnd_raw);
+    crate::linux_kwin::minimize_window(hwnd_raw);
+}
+#[cfg(target_os = "linux")]
+pub fn maximize_or_restore_window(hwnd_raw: isize) {
+    crate::linux_kwin::toggle_maximize_window(hwnd_raw);
 }
 #[cfg(target_os = "linux")]
 pub fn close_window(hwnd_raw: isize) {
-    crate::linux_sys::close_window_by_hwnd(hwnd_raw);
+    crate::linux_kwin::close_window(hwnd_raw);
 }
 #[cfg(target_os = "linux")]
 pub fn launch_exe(exe_path: &str) {
@@ -689,9 +696,15 @@ pub fn toggle_show_desktop() {
     crate::linux_sys::toggle_show_desktop();
 }
 #[cfg(target_os = "linux")]
-pub fn extract_app_icon_pixmap(_hwnd_raw: isize, _exe_path: &str) -> Option<Pixmap> {
-    None
+pub fn extract_app_icon_pixmap(_hwnd_raw: isize, exe_path: &str) -> Option<Pixmap> {
+    crate::linux_icons::resolve_app_icon(exe_path, exe_path)
 }
+
+#[cfg(windows)]
+pub fn maximize_or_restore_window(_hwnd_raw: isize) {}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn maximize_or_restore_window(_hwnd_raw: isize) {}
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn register_appbar(_hwnd_raw: isize, _callback_msg: u32) -> bool {

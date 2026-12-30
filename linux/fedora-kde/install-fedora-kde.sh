@@ -10,6 +10,16 @@ ICONS_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
 SYSTEMD_DIR="${HOME}/.config/systemd/user"
 BACKUP_DIR="${HOME}/.config/awaken-kde-backup-$(date +%Y%m%d-%H%M%S)"
 
+run_qdbus() {
+  for bin in qdbus6 qdbus-qt6 qdbus; do
+    if command -v "$bin" >/dev/null 2>&1; then
+      "$bin" "$@"
+      return $?
+    fi
+  done
+  return 1
+}
+
 echo "==> [1/6] Memeriksa dependensi Fedora KDE Plasma 6..."
 MISSING_PKGS=()
 for pkg in wayland-devel libxkbcommon-devel alsa-lib-devel dbus-devel pkgconf-pkg-config gcc; do
@@ -21,16 +31,14 @@ if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
   echo "    Menginstal dependensi build: ${MISSING_PKGS[*]}"
   sudo dnf install -y "${MISSING_PKGS[@]}"
 fi
-for rt in playerctl wl-clipboard kdialog; do
-  if ! command -v "$rt" >/dev/null 2>&1; then
-    echo "    (Opsional) menginstal utilitas runtime: $rt"
-    sudo dnf install -y "$rt" || true
+for entry in "playerctl:playerctl" "wl-copy:wl-clipboard" "kdialog:kdialog"; do
+  bin="${entry%%:*}"
+  pkg="${entry##*:}"
+  if ! command -v "$bin" >/dev/null 2>&1; then
+    echo "    (Opsional) menginstal utilitas runtime: $pkg"
+    sudo dnf install -y "$pkg" || true
   fi
 done
-if ! command -v kdotool >/dev/null 2>&1; then
-  echo "    Catatan: kdotool belum terinstal (opsional untuk integrasi daftar jendela KDE)."
-  echo "    Instal dengan: cargo install kdotool  (atau melalui COPR kdotool)"
-fi
 
 echo "==> [2/6] Membangun binary Rust release..."
 if ! command -v cargo >/dev/null 2>&1; then
@@ -41,9 +49,12 @@ fi
 
 echo "==> [3/6] Membuat backup konfigurasi KDE ke ${BACKUP_DIR}..."
 mkdir -p "$BACKUP_DIR"
-for f in "${HOME}/.config/kdeglobals" "${HOME}/.config/kwinrulesrc" "${HOME}/.config/kglobalshortcutsrc"; do
+for f in "${HOME}/.config/kdeglobals" "${HOME}/.config/kwinrc" "${HOME}/.config/kwinrulesrc" "${HOME}/.config/kglobalshortcutsrc" "${HOME}/.config/plasmashellrc"; do
   [ -f "$f" ] && cp -a "$f" "$BACKUP_DIR/"
 done
+if command -v xdg-mime >/dev/null 2>&1; then
+  xdg-mime query default inode/directory > "${BACKUP_DIR}/prev-file-manager.txt" 2>/dev/null || true
+fi
 
 echo "==> [4/6] Memasang binary, ikon, dan .desktop entry..."
 mkdir -p "$BIN_DIR" "$APPS_DIR" "$COLORS_DIR" "$ICONS_DIR" "$SYSTEMD_DIR"
@@ -58,6 +69,11 @@ sed "s|^Exec=awaken-desktop|Exec=${BIN_DIR}/awaken-desktop|" \
   "${SCRIPT_DIR}/awaken-explorer.desktop" > "${APPS_DIR}/awaken-explorer.desktop"
 chmod 0644 "${APPS_DIR}/awaken-explorer.desktop"
 update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+
+# Daftarkan AWAKEN File Explorer sebagai file manager default (pengganti Dolphin)
+if command -v xdg-mime >/dev/null 2>&1; then
+  xdg-mime default awaken-explorer.desktop inode/directory >/dev/null 2>&1 || true
+fi
 
 echo "==> [5/6] Menerapkan tema Obsidian Carbon, KWin rules, dan global shortcuts..."
 install -m 0644 "${SCRIPT_DIR}/themes/AwakenObsidianCarbon.colors" "${COLORS_DIR}/AwakenObsidianCarbon.colors"
@@ -101,6 +117,7 @@ if command -v kwriteconfig6 >/dev/null 2>&1; then
 Type=Application
 Name=AWAKEN Quick Launcher
 Exec=${BIN_DIR}/awaken-desktop --toggle-launcher
+X-KDE-Shortcuts=Alt+Space
 NoDisplay=true
 EOF
   cat > "${APPS_DIR}/awaken-start-menu.desktop" <<EOF
@@ -108,22 +125,42 @@ EOF
 Type=Application
 Name=AWAKEN Start Menu
 Exec=${BIN_DIR}/awaken-desktop --toggle-start-menu
+X-KDE-Shortcuts=Meta+Shift+A
 NoDisplay=true
 EOF
-  kwriteconfig6 --file kglobalshortcutsrc --group "awaken-launcher.desktop" --key "_launch" "Alt+Space,Alt+Space,Toggle AWAKEN Quick Launcher"
-  kwriteconfig6 --file kglobalshortcutsrc --group "awaken-start-menu.desktop" --key "_launch" "Meta+Shift+A,Meta+Shift+A,Toggle AWAKEN Start Menu"
-  kwriteconfig6 --file kglobalshortcutsrc --group "awaken-desktop.desktop" --key "_launch" "Meta+Ctrl+A,Meta+Ctrl+A,Toggle AWAKEN Console"
-  kwriteconfig6 --file kglobalshortcutsrc --group "awaken-explorer.desktop" --key "_launch" "Meta+E,Meta+E,Open AWAKEN File Explorer"
-  qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
-  kbuildsycoca6 >/dev/null 2>&1 || true
+  for desk in "awaken-launcher.desktop" "awaken-start-menu.desktop" "awaken-desktop.desktop" "awaken-explorer.desktop"; do
+    kwriteconfig6 --file kglobalshortcutsrc --group "$desk" --delete --key "_launch" >/dev/null 2>&1 || true
+  done
+  kwriteconfig6 --file kglobalshortcutsrc --group services --group "awaken-launcher.desktop" --key "_launch" "Alt+Space"
+  kwriteconfig6 --file kglobalshortcutsrc --group services --group "awaken-start-menu.desktop" --key "_launch" "Meta+Shift+A"
+  kwriteconfig6 --file kglobalshortcutsrc --group services --group "awaken-desktop.desktop" --key "_launch" "Meta+Ctrl+A"
+  kwriteconfig6 --file kglobalshortcutsrc --group services --group "awaken-explorer.desktop" --key "_launch" "Meta+E"
+  kwriteconfig6 --file kglobalshortcutsrc --group services --group "org.kde.dolphin.desktop" --key "_launch" "none"
+
+  # Arahkan tombol Super (Meta tunggal) langsung ke endpoint D-Bus AWAKEN
+  kwriteconfig6 --file kwinrc --group "ModifierOnlyShortcuts" --key "Meta" "id.awaken.Desktop,/AwakenControl,id.awaken.Desktop,ToggleStartMenu"
+
+  kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+  run_qdbus org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 fi
 
-echo "==> [6/6] Mengaktifkan layanan systemd --user..."
+echo "==> [6/6] Mengaktifkan layanan systemd --user & menyembunyikan panel bawah Plasma..."
 install -m 0644 "${SCRIPT_DIR}/systemd/awaken-desktop.service" "${SYSTEMD_DIR}/awaken-desktop.service"
+PANEL_STATE_FILE="${HOME}/.config/awaken-plasma-panel.state"
+if [ ! -f "$PANEL_STATE_FILE" ]; then
+  PREV_PANEL_STATE="$(run_qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+    "panels().forEach(function(p) { if (p.location == 'bottom') print(p.floating + ':' + p.height); });" 2>/dev/null | grep ':' | head -n 1 | tr -d '[:space:]' || true)"
+  if [ -n "$PREV_PANEL_STATE" ]; then
+    printf '%s' "$PREV_PANEL_STATE" > "$PANEL_STATE_FILE"
+  fi
+fi
 systemctl --user daemon-reload
-systemctl --user enable --now awaken-desktop.service
+systemctl --user enable awaken-desktop.service
+systemctl --user restart awaken-desktop.service
+run_qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+  "panels().forEach(function(p) { if (p.location == 'bottom') { p.floating = false; p.hiding = 'windowsgobelow'; if (p.height > 36) p.height = 36; } });" >/dev/null 2>&1 || true
 
 echo ""
-echo "Selesai! AWAKEN Obsidian Carbon aktif di Fedora KDE Plasma 6."
+echo "Selesai! AWAKEN Taskbar & File Explorer aktif menggantikan Plasma Panel & Dolphin di Fedora KDE Plasma 6."
 echo "Rollback kapan saja: bash ${SCRIPT_DIR}/uninstall-fedora-kde.sh"
 echo "Backup KDE lama tersimpan di: ${BACKUP_DIR}"

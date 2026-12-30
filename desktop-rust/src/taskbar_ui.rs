@@ -1,5 +1,7 @@
 use crate::anim::exp_smooth;
 use crate::gfx::{copy_premul_rgba_to_bgra, point_in, Canvas, FontBook, FontFace, IconKind, Rgba, ThemePalette};
+#[cfg(any(target_os = "linux", test))]
+use crate::linux_kwin::{NetworkKind, NetworkStatus, SniTrayItem, VirtualDesktopInfo};
 use crate::taskbar_sys::{IconCache, TaskbarItem};
 use crate::win_sys::SystemStats;
 use chrono::{Datelike, Local, Timelike};
@@ -16,6 +18,11 @@ pub enum TaskbarAction {
     ToggleMute,
     Notifications,
     ShowDesktop,
+    SwitchDesktop(String),
+    AddDesktop,
+    SniClick(usize),
+    ToggleQuickSettings,
+    ToggleCalendar,
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +59,16 @@ pub struct TaskbarViewModel {
     pub hover_pos: Option<(f32, f32)>,
     pub hover_anim: HashMap<String, f32>,
     pub volume_zone_x: (f32, f32),
+    pub desktop_zone_x: (f32, f32),
+    #[cfg(any(target_os = "linux", test))]
+    pub virtual_desktops: Vec<VirtualDesktopInfo>,
+    #[cfg(any(target_os = "linux", test))]
+    pub sni_items: Vec<SniTrayItem>,
+    #[cfg(any(target_os = "linux", test))]
+    pub network: NetworkStatus,
+    pub bt_powered: bool,
+    pub bt_connected_name: Option<String>,
+    pub brightness_pct: Option<u8>,
 }
 
 impl Default for TaskbarViewModel {
@@ -71,6 +88,16 @@ impl Default for TaskbarViewModel {
             hover_pos: None,
             hover_anim: HashMap::new(),
             volume_zone_x: (0.0, 0.0),
+            desktop_zone_x: (0.0, 0.0),
+            #[cfg(any(target_os = "linux", test))]
+            virtual_desktops: Vec::new(),
+            #[cfg(any(target_os = "linux", test))]
+            sni_items: Vec::new(),
+            #[cfg(any(target_os = "linux", test))]
+            network: NetworkStatus::default(),
+            bt_powered: false,
+            bt_connected_name: None,
+            brightness_pct: None,
         };
         vm.refresh_clock();
         vm
@@ -92,6 +119,8 @@ impl TaskbarViewModel {
             Some(TaskbarAction::Search) => Some("__search".into()),
             Some(TaskbarAction::Notifications) => Some("__notif".into()),
             Some(TaskbarAction::ToggleMute) => Some("__vol".into()),
+            Some(TaskbarAction::ToggleQuickSettings) => Some("__qs".into()),
+            Some(TaskbarAction::ToggleCalendar) => Some("__cal".into()),
             Some(TaskbarAction::AppClick(k)) => Some(k),
             _ => None,
         }
@@ -192,6 +221,7 @@ impl TaskbarRenderer {
         c.draw_line(0.0, 0.5, logical_w, 0.5, 1.0, pal.border);
 
         let cy = logical_h * 0.5;
+        let cy_i = cy.round();
         let btn_h = (logical_h - 14.0).clamp(26.0, 34.0);
         let btn_y = (logical_h - btn_h) * 0.5 - 1.0;
 
@@ -239,7 +269,7 @@ impl TaskbarRenderer {
         lx += 40.0;
 
         // Search capsule
-        let search_w = if logical_w >= 1100.0 { 164.0 } else { 112.0 };
+        let search_w = if logical_w >= 1100.0 { 176.0 } else { 112.0 };
         let search_hov = point_in(vm.hover_pos, lx, btn_y + 1.0, search_w, btn_h - 2.0);
         c.fill_rrect(
             lx,
@@ -251,10 +281,10 @@ impl TaskbarRenderer {
         );
         c.stroke_rrect(lx, btn_y + 1.0, search_w, btn_h - 2.0, 9.0, 0.9, pal.border);
         c.draw_icon(IconKind::Search, lx + 16.0, cy, 13.0, pal.text_muted);
-        c.draw_text(&mut self.fonts, "Cari...", lx + 30.0, cy + 4.0, FontFace::InterReg, 11.5, pal.text_muted);
+        c.draw_text(&mut self.fonts, "Cari...", lx + 30.0, cy_i + 4.0, FontFace::InterMed, 12.0, pal.text_secondary);
         if search_w >= 150.0 {
-            c.fill_rrect(lx + search_w - 64.0, cy - 8.5, 56.0, 17.0, 5.0, pal.surface_elevated);
-            c.draw_text_centered(&mut self.fonts, "Alt+Space", lx + search_w - 36.0, cy + 3.0, FontFace::GeistReg, 8.6, pal.text_secondary);
+            c.fill_rrect(lx + search_w - 72.0, cy_i - 9.0, 66.0, 18.0, 5.0, pal.surface_elevated);
+            c.draw_text_centered(&mut self.fonts, "Alt+Space", lx + search_w - 39.0, cy_i + 4.0, FontFace::InterMed, 10.0, pal.text_primary.mul_alpha(0.86));
         }
         hits.push(TaskbarHit {
             x: lx,
@@ -263,9 +293,65 @@ impl TaskbarRenderer {
             h: logical_h,
             action: TaskbarAction::Search,
         });
-        let left_end = lx + search_w + 16.0;
+        lx += search_w + 10.0;
 
-        // ---- Right Zone: Show Desktop, Clock/Date, Notifications, Battery, Volume, CPU/RAM ----
+        // Virtual Desktop Switcher pills (when available on Linux KDE)
+        vm.desktop_zone_x = (0.0, 0.0);
+        #[cfg(any(target_os = "linux", test))]
+        if !vm.virtual_desktops.is_empty() && logical_w >= 960.0 {
+            let dz0 = lx;
+            let show_n = vm.virtual_desktops.len().min(6);
+            for vd in vm.virtual_desktops.iter().take(show_n) {
+                let pw = 24.0;
+                let ph = (btn_h - 6.0).max(20.0);
+                let py = (logical_h - ph) * 0.5 - 1.0;
+                let hov = point_in(vm.hover_pos, lx, py, pw, ph);
+                if vd.is_current {
+                    c.fill_rrect(lx, py, pw, ph, 6.0, pal.primary);
+                } else if hov {
+                    c.fill_rrect(lx, py, pw, ph, 6.0, hover_bg);
+                } else {
+                    c.fill_rrect(lx, py, pw, ph, 6.0, pal.surface);
+                    c.stroke_rrect(lx, py, pw, ph, 6.0, 0.7, pal.border);
+                }
+                let fg = if vd.is_current {
+                    if vm.is_dark { Rgba::hex(0x09090B, 255) } else { Rgba::hex(0xFFFFFF, 255) }
+                } else {
+                    pal.text_secondary
+                };
+                c.draw_text_centered(&mut self.fonts, &vd.index.to_string(), lx + pw * 0.5, cy_i + 4.0, FontFace::InterSemi, 11.0, fg);
+                hits.push(TaskbarHit {
+                    x: lx,
+                    y: 0.0,
+                    w: pw,
+                    h: logical_h,
+                    action: TaskbarAction::SwitchDesktop(vd.id.clone()),
+                });
+                lx += pw + 3.0;
+            }
+            if logical_w >= 1100.0 && vm.virtual_desktops.len() < 8 {
+                let pw = 20.0;
+                let ph = (btn_h - 6.0).max(20.0);
+                let py = (logical_h - ph) * 0.5 - 1.0;
+                if point_in(vm.hover_pos, lx, py, pw, ph) {
+                    c.fill_rrect(lx, py, pw, ph, 6.0, hover_bg);
+                }
+                c.draw_icon(IconKind::Plus, lx + pw * 0.5, cy - 1.0, 9.5, pal.text_muted);
+                hits.push(TaskbarHit {
+                    x: lx,
+                    y: 0.0,
+                    w: pw,
+                    h: logical_h,
+                    action: TaskbarAction::AddDesktop,
+                });
+                lx += pw + 4.0;
+            }
+            vm.desktop_zone_x = (dz0, lx);
+            lx += 6.0;
+        }
+        let left_end = lx + 6.0;
+
+        // ---- Right Zone: Show Desktop, Clock/Date (Calendar), Notifications, Quick Settings (Battery, Volume, BT, Wi-Fi), SNI Tray, CPU/RAM ----
         let mut rx = logical_w;
 
         // Show Desktop 6px strip
@@ -283,29 +369,39 @@ impl TaskbarRenderer {
             action: TaskbarAction::ShowDesktop,
         });
 
-        // Clock & Date (tabular Geist)
-        rx -= 8.0;
-        let clock_w = 74.0;
+        // Clock & Date (clickable -> Calendar popup)
+        rx -= 6.0;
+        let clock_w = 86.0;
         rx -= clock_w;
+        if point_in(vm.hover_pos, rx, btn_y, clock_w, btn_h) {
+            c.fill_rrect(rx, btn_y + 1.0, clock_w, btn_h - 2.0, 8.0, hover_bg);
+        }
         c.draw_text_centered(
             &mut self.fonts,
             &vm.clock_hhmm,
             rx + clock_w * 0.5,
-            cy - 1.5,
-            FontFace::GeistSemi,
-            12.0,
+            cy_i - 1.0,
+            FontFace::InterSemi,
+            13.0,
             pal.text_primary,
         );
         c.draw_text_centered(
             &mut self.fonts,
             &vm.date_short,
             rx + clock_w * 0.5,
-            cy + 12.0,
-            FontFace::GeistReg,
-            9.5,
-            pal.text_muted,
+            cy_i + 12.0,
+            FontFace::InterMed,
+            10.5,
+            pal.text_secondary,
         );
-        rx -= 6.0;
+        hits.push(TaskbarHit {
+            x: rx,
+            y: 0.0,
+            w: clock_w,
+            h: logical_h,
+            action: TaskbarAction::ToggleCalendar,
+        });
+        rx -= 4.0;
 
         // Notifications bell + unread badge
         let notif_w = 34.0;
@@ -337,12 +433,69 @@ impl TaskbarRenderer {
         });
         rx -= 4.0;
 
-        // Battery pill (only when present)
+        // Combined Quick Settings capsule (Network, BT, Volume, Battery)
+        let qs_right = rx;
+        let has_bat = vm.battery_pct.is_some();
+        let bat_w = if has_bat { 56.0 } else { 0.0 };
+        let vol_w = 58.0;
+        let bt_w = if vm.bt_powered { 22.0 } else { 0.0 };
+        #[cfg(any(target_os = "linux", test))]
+        let net_w = 24.0;
+        #[cfg(not(any(target_os = "linux", test)))]
+        let net_w = 0.0;
+        let qs_w = net_w + bt_w + vol_w + bat_w + 10.0;
+        rx -= qs_w;
+        let qs_x = rx;
+        let qs_hov = point_in(vm.hover_pos, qs_x, btn_y + 1.0, qs_w, btn_h - 2.0);
+        c.fill_rrect(qs_x, btn_y + 2.0, qs_w, btn_h - 4.0, 9.0, if qs_hov { hover_bg } else { pal.surface });
+        c.stroke_rrect(qs_x, btn_y + 2.0, qs_w, btn_h - 4.0, 9.0, 0.8, pal.border);
+
+        let mut qx = qs_x + 6.0;
+        #[cfg(any(target_os = "linux", test))]
+        {
+            let net_icon = match vm.network.kind {
+                NetworkKind::Wifi => IconKind::Wifi,
+                NetworkKind::Ethernet => IconKind::Drive,
+                NetworkKind::Offline => IconKind::WifiOff,
+            };
+            let net_col = match vm.network.kind {
+                NetworkKind::Offline => pal.text_muted,
+                _ => pal.text_secondary,
+            };
+            c.draw_icon(net_icon, qx + 10.0, cy, 13.0, net_col);
+            qx += net_w;
+        }
+        if vm.bt_powered {
+            c.draw_icon(
+                IconKind::Bluetooth,
+                qx + 9.0,
+                cy,
+                12.5,
+                if vm.bt_connected_name.is_some() { pal.accent } else { pal.text_secondary },
+            );
+            qx += bt_w;
+        }
+        // Volume section (track volume_zone_x for mouse wheel volume control!)
+        vm.volume_zone_x = (qx, qx + vol_w);
+        let vol_icon = if vm.muted || vm.volume_pct == Some(0) {
+            IconKind::VolumeMute
+        } else {
+            IconKind::Volume
+        };
+        c.draw_icon(
+            vol_icon,
+            qx + 10.0,
+            cy,
+            13.5,
+            if vm.muted { pal.text_muted } else { pal.text_secondary },
+        );
+        let vol_lbl = vm
+            .volume_pct
+            .map(|v| format!("{v}%"))
+            .unwrap_or_else(|| "--".into());
+        c.draw_text(&mut self.fonts, &vol_lbl, qx + 21.0, cy_i + 4.0, FontFace::InterSemi, 11.5, pal.text_primary);
+        qx += vol_w;
         if let Some(pct) = vm.battery_pct {
-            let bat_w = 52.0;
-            rx -= bat_w;
-            c.fill_rrect(rx, btn_y + 3.0, bat_w, btn_h - 6.0, 8.0, pal.surface);
-            c.stroke_rrect(rx, btn_y + 3.0, bat_w, btn_h - 6.0, 8.0, 0.8, pal.border);
             let bat_col = if vm.ac_plugged {
                 pal.accent
             } else if pct <= 20 {
@@ -352,82 +505,96 @@ impl TaskbarRenderer {
             };
             c.draw_icon(
                 if vm.ac_plugged { IconKind::Bolt } else { IconKind::Battery },
-                rx + 12.0,
+                qx + 8.0,
                 cy,
-                12.5,
+                12.0,
                 bat_col,
             );
             c.draw_text(
                 &mut self.fonts,
                 &format!("{pct}%"),
-                rx + 22.0,
-                cy + 3.8,
-                FontFace::GeistSemi,
-                10.0,
+                qx + 17.0,
+                cy_i + 4.0,
+                FontFace::InterSemi,
+                11.2,
                 pal.text_primary,
             );
-            rx -= 6.0;
         }
-
-        // Volume pill (scroll wheel adjusts system volume, click toggles mute)
-        let vol_w = 56.0;
-        rx -= vol_w;
-        vm.volume_zone_x = (rx, rx + vol_w);
-        let v_hov = point_in(vm.hover_pos, rx, btn_y, vol_w, btn_h);
-        if v_hov {
-            c.fill_rrect(rx, btn_y + 2.0, vol_w, btn_h - 4.0, 8.0, hover_bg);
-        }
-        let vol_icon = if vm.muted || vm.volume_pct == Some(0) {
-            IconKind::VolumeMute
-        } else {
-            IconKind::Volume
-        };
-        c.draw_icon(
-            vol_icon,
-            rx + 14.0,
-            cy,
-            14.0,
-            if vm.muted { pal.text_muted } else { pal.text_secondary },
-        );
-        let vol_lbl = vm
-            .volume_pct
-            .map(|v| format!("{v}%"))
-            .unwrap_or_else(|| "--".into());
-        c.draw_text(&mut self.fonts, &vol_lbl, rx + 25.0, cy + 3.8, FontFace::GeistSemi, 10.2, pal.text_primary);
         hits.push(TaskbarHit {
-            x: rx,
+            x: qs_x,
             y: 0.0,
-            w: vol_w,
+            w: qs_right - qs_x,
             h: logical_h,
-            action: TaskbarAction::ToggleMute,
+            action: TaskbarAction::ToggleQuickSettings,
         });
         rx -= 6.0;
 
+        // SNI System Tray Icons (Linux StatusNotifierItem)
+        #[cfg(any(target_os = "linux", test))]
+        if !vm.sni_items.is_empty() && logical_w >= 960.0 {
+            let show_sni = vm.sni_items.len().min(6);
+            for idx in (0..show_sni).rev() {
+                let item = &vm.sni_items[idx];
+                let sw = 26.0;
+                rx -= sw;
+                if point_in(vm.hover_pos, rx, btn_y + 2.0, sw, btn_h - 4.0) {
+                    c.fill_rrect(rx, btn_y + 2.0, sw, btn_h - 4.0, 6.0, hover_bg);
+                }
+                if let Some(ref pm) = item.icon_pixmap {
+                    c.draw_pixmap_scaled(pm, rx + 4.0, cy - 9.0, 18.0, 18.0);
+                } else {
+                    c.fill_rrect(rx + 4.0, cy - 9.0, 18.0, 18.0, 4.0, pal.surface_elevated);
+                    let init = item
+                        .title
+                        .chars()
+                        .next()
+                        .unwrap_or('•')
+                        .to_uppercase()
+                        .to_string();
+                    c.draw_text_centered(&mut self.fonts, &init, rx + 13.0, cy + 3.0, FontFace::GeistSemi, 9.0, pal.text_primary);
+                }
+                hits.push(TaskbarHit {
+                    x: rx,
+                    y: 0.0,
+                    w: sw,
+                    h: logical_h,
+                    action: TaskbarAction::SniClick(idx),
+                });
+                rx -= 2.0;
+            }
+            rx -= 6.0;
+        }
+
         // Optional CPU/RAM pill
-        if vm.show_sys_stats && logical_w >= 860.0 {
-            let st_w = 116.0;
+        if vm.show_sys_stats && logical_w >= 980.0 {
+            let st_w = 136.0;
             rx -= st_w;
             c.fill_rrect(rx, btn_y + 3.0, st_w, btn_h - 6.0, 8.0, pal.surface);
             c.stroke_rrect(rx, btn_y + 3.0, st_w, btn_h - 6.0, 8.0, 0.8, pal.border);
             c.draw_text_centered(
                 &mut self.fonts,
-                &format!("CPU {}%  ·  RAM {}%", vm.sys_stats.cpu_pct, vm.sys_stats.ram_pct),
+                &format!("CPU {}% · RAM {}%", vm.sys_stats.cpu_pct, vm.sys_stats.ram_pct),
                 rx + st_w * 0.5,
-                cy + 3.4,
-                FontFace::GeistReg,
-                9.5,
-                pal.text_secondary,
+                cy_i + 4.0,
+                FontFace::InterMed,
+                11.0,
+                pal.text_primary.mul_alpha(0.88),
             );
             rx -= 10.0;
         }
         let right_start = rx;
 
-        // ---- Center Zone: Pinned + Running Apps ----
+        // ---- Center Zone: Currently Running Apps Only ----
+        let running_items: Vec<&crate::taskbar_sys::TaskbarItem> = vm
+            .items
+            .iter()
+            .filter(|it| !it.windows.is_empty())
+            .collect();
         let slot_w = 40.0;
         let slot_gap = 4.0;
         let avail = (right_start - left_end).max(0.0);
         let max_slots = ((avail + slot_gap) / (slot_w + slot_gap)).floor().max(0.0) as usize;
-        let show_count = vm.items.len().min(max_slots);
+        let show_count = running_items.len().min(max_slots);
         let total_w = if show_count > 0 {
             show_count as f32 * slot_w + (show_count - 1) as f32 * slot_gap
         } else {
@@ -436,7 +603,7 @@ impl TaskbarRenderer {
         let center_x = ((logical_w - total_w) * 0.5).clamp(left_end, (right_start - total_w).max(left_end));
 
         let mut hovered_label: Option<(f32, String)> = None;
-        for (i, item) in vm.items.iter().take(show_count).enumerate() {
+        for (i, item) in running_items.iter().take(show_count).enumerate() {
             let sx = center_x + i as f32 * (slot_w + slot_gap);
             let h_anim = vm.hover_anim.get(&item.app_key).copied().unwrap_or(0.0);
             let is_hov = point_in(vm.hover_pos, sx, 0.0, slot_w, logical_h);
@@ -470,15 +637,18 @@ impl TaskbarRenderer {
                         .unwrap_or('A')
                         .to_uppercase()
                         .to_string();
-                    c.draw_text_centered(&mut self.fonts, &initial, icx, cy + 3.2, FontFace::GeistSemi, 10.5, pal.text_primary);
+                    c.draw_text_centered(&mut self.fonts, &initial, icx, cy_i + 4.0, FontFace::InterSemi, 11.5, pal.text_primary);
                 }
             }
 
             // Bottom indicator: active pill vs zinc dot for running background window
+            let all_min = !item.windows.is_empty() && item.windows.iter().all(|w| w.is_minimized);
             if item.active {
                 c.fill_rrect(icx - 8.0, logical_h - 4.5, 16.0, 2.5, 1.25, pal.primary);
+            } else if all_min {
+                c.fill_rrect(icx - 3.0, logical_h - 4.5, 6.0, 2.0, 1.0, pal.text_muted.mul_alpha(0.55));
             } else if !item.windows.is_empty() {
-                c.fill_rrect(icx - 3.0, logical_h - 4.5, 6.0, 2.5, 1.25, pal.text_muted);
+                c.fill_rrect(icx - 4.0, logical_h - 4.5, 8.0, 2.5, 1.25, pal.text_secondary);
             }
 
             // Multi-window count badge
@@ -515,9 +685,9 @@ impl TaskbarRenderer {
                     &mut self.fonts,
                     &title,
                     lx_lbl + 8.0,
-                    cy + 3.5,
+                    cy_i + 4.0,
                     FontFace::InterMed,
-                    10.2,
+                    11.0,
                     (right_start - lx_lbl - 24.0).min(134.0),
                     pal.text_secondary,
                 );

@@ -385,6 +385,14 @@ pub enum IconKind {
     ArrowUp,
     Pin,
     TaskbarLayout,
+    Trash,
+    Terminal,
+    Copy,
+    Eject,
+    SplitView,
+    FilePlus,
+    WifiOff,
+    Maximize,
 }
 
 pub fn point_in(pt: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) -> bool {
@@ -807,6 +815,36 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    fn glyph_coverage_lut(fg_luma: u32, real_px: f32) -> &'static [u8; 256] {
+        use std::sync::OnceLock;
+        static LIGHT_ON_DARK_SMALL: OnceLock<[u8; 256]> = OnceLock::new();
+        static LIGHT_ON_DARK_LARGE: OnceLock<[u8; 256]> = OnceLock::new();
+        static DARK_ON_LIGHT: OnceLock<[u8; 256]> = OnceLock::new();
+
+        fn build_lut(gamma_inv: f32, smooth_mix: f32) -> [u8; 256] {
+            let mut lut = [0u8; 256];
+            for (i, out) in lut.iter_mut().enumerate() {
+                let t = i as f32 / 255.0;
+                let g = t.powf(gamma_inv);
+                let s = g * g * (3.0 - 2.0 * g);
+                *out = ((g * (1.0 - smooth_mix) + s * smooth_mix) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+            lut
+        }
+
+        if fg_luma >= 128 {
+            if real_px <= 16.5 {
+                LIGHT_ON_DARK_SMALL.get_or_init(|| build_lut(1.0 / 1.65, 0.28))
+            } else {
+                LIGHT_ON_DARK_LARGE.get_or_init(|| build_lut(1.0 / 1.35, 0.20))
+            }
+        } else {
+            DARK_ON_LIGHT.get_or_init(|| build_lut(1.0 / 1.08, 0.22))
+        }
+    }
+
     pub fn draw_text(&mut self, fonts: &mut FontBook, text: &str, x: f32, y_baseline: f32, face: FontFace, px: f32, color: Rgba) {
         let color = self.apply_alpha(color);
         if text.is_empty() || color.a == 0 {
@@ -814,8 +852,8 @@ impl<'a> Canvas<'a> {
         }
         let s = self.scale;
         let real_px = px * s;
-        let mut cursor_x = x * s;
-        let base_y = y_baseline * s;
+        let mut cursor_x = (x * s).round();
+        let base_y = (y_baseline * s).round();
         let fb_w = self.pm.width() as i32;
         let fb_h = self.pm.height() as i32;
         let pixels = self.pm.data_mut();
@@ -824,6 +862,8 @@ impl<'a> Canvas<'a> {
         let cr = color.r as u32;
         let cg = color.g as u32;
         let cb = color.b as u32;
+        let fg_luma = (cr * 77 + cg * 150 + cb * 29) >> 8;
+        let cov_lut = Self::glyph_coverage_lut(fg_luma, real_px);
 
         for ch in text.chars() {
             let g = fonts.glyph(face, real_px, ch);
@@ -842,7 +882,7 @@ impl<'a> Canvas<'a> {
                         if dx < 0 || dx >= fb_w {
                             continue;
                         }
-                        let cov = g.bitmap[row_off + col] as u32;
+                        let cov = cov_lut[g.bitmap[row_off + col] as usize] as u32;
                         if cov == 0 {
                             continue;
                         }
@@ -911,8 +951,8 @@ impl<'a> Canvas<'a> {
         let total_w = fonts.measure(&fitted, face, px) * s;
         let cut_x = x * s + total_w * progress.clamp(0.0, 1.0);
         let feather = (real_px * 0.65).max(4.0);
-        let mut cursor_x = x * s;
-        let base_y = y_baseline * s;
+        let mut cursor_x = (x * s).round();
+        let base_y = (y_baseline * s).round();
         let fb_w = self.pm.width() as i32;
         let fb_h = self.pm.height() as i32;
         let pixels = self.pm.data_mut();
@@ -931,6 +971,8 @@ impl<'a> Canvas<'a> {
             let cr = color.r as u32;
             let cg = color.g as u32;
             let cb = color.b as u32;
+            let fg_luma = (cr * 77 + cg * 150 + cb * 29) >> 8;
+            let cov_lut = Self::glyph_coverage_lut(fg_luma, real_px);
             let gx = cursor_x.round() as i32 + g.xmin;
             let gy = base_y.round() as i32 - g.height as i32 - g.ymin;
             if g.width > 0 && g.height > 0 && g.bitmap.len() >= g.width.saturating_mul(g.height) {
@@ -946,7 +988,7 @@ impl<'a> Canvas<'a> {
                         if dx < 0 || dx >= fb_w {
                             continue;
                         }
-                        let cov = g.bitmap[row_off + col] as u32;
+                        let cov = cov_lut[g.bitmap[row_off + col] as usize] as u32;
                         if cov == 0 {
                             continue;
                         }
@@ -983,7 +1025,7 @@ impl<'a> Canvas<'a> {
         px: f32,
         color: Rgba,
     ) {
-        let w = fonts.measure(text, face, px);
+        let w = fonts.measure(text, face, px * self.scale) / self.scale;
         self.draw_text(fonts, text, cx - w * 0.5, y_baseline, face, px, color);
     }
 
@@ -1552,6 +1594,47 @@ impl<'a> Canvas<'a> {
                 self.stroke_rrect(cx - r * 0.88, cy - r * 0.68, r * 1.76, r * 1.36, r * 0.22, sw * 0.92, color);
                 self.draw_line(cx - r * 0.84, cy + r * 0.28, cx + r * 0.84, cy + r * 0.28, sw * 0.9, color);
                 self.fill_rrect(cx - r * 0.38, cy + r * 0.40, r * 0.76, r * 0.16, r * 0.08, color);
+            }
+            IconKind::Trash => {
+                self.draw_line(cx - r * 0.68, cy - r * 0.50, cx + r * 0.68, cy - r * 0.50, sw * 0.95, color);
+                self.draw_line(cx - r * 0.26, cy - r * 0.78, cx + r * 0.26, cy - r * 0.78, sw * 0.92, color);
+                self.draw_line(cx - r * 0.28, cy - r * 0.78, cx - r * 0.32, cy - r * 0.50, sw * 0.85, color);
+                self.draw_line(cx + r * 0.28, cy - r * 0.78, cx + r * 0.32, cy - r * 0.50, sw * 0.85, color);
+                self.stroke_rrect(cx - r * 0.52, cy - r * 0.48, r * 1.04, r * 1.24, r * 0.18, sw * 0.9, color);
+                self.draw_line(cx - r * 0.18, cy - r * 0.16, cx - r * 0.18, cy + r * 0.46, sw * 0.78, color);
+                self.draw_line(cx + r * 0.18, cy - r * 0.16, cx + r * 0.18, cy + r * 0.46, sw * 0.78, color);
+            }
+            IconKind::Terminal => {
+                self.stroke_rrect(cx - r * 0.84, cy - r * 0.66, r * 1.68, r * 1.32, r * 0.22, sw * 0.92, color);
+                self.draw_line(cx - r * 0.46, cy - r * 0.24, cx - r * 0.12, cy + r * 0.04, sw * 0.95, color);
+                self.draw_line(cx - r * 0.46, cy + r * 0.32, cx - r * 0.12, cy + r * 0.04, sw * 0.95, color);
+                self.draw_line(cx + r * 0.08, cy + r * 0.32, cx + r * 0.48, cy + r * 0.32, sw * 0.95, color);
+            }
+            IconKind::Copy => {
+                self.stroke_rrect(cx - r * 0.62, cy - r * 0.72, r * 0.92, r * 1.08, r * 0.16, sw * 0.85, color);
+                self.stroke_rrect(cx - r * 0.28, cy - r * 0.34, r * 0.92, r * 1.08, r * 0.16, sw * 0.95, color);
+            }
+            IconKind::Eject => {
+                self.draw_line(cx - r * 0.56, cy + r * 0.14, cx, cy - r * 0.58, sw * 1.0, color);
+                self.draw_line(cx, cy - r * 0.58, cx + r * 0.56, cy + r * 0.14, sw * 1.0, color);
+                self.draw_line(cx - r * 0.56, cy + r * 0.14, cx + r * 0.56, cy + r * 0.14, sw * 1.0, color);
+                self.fill_rrect(cx - r * 0.58, cy + r * 0.40, r * 1.16, r * 0.22, r * 0.08, color);
+            }
+            IconKind::SplitView => {
+                self.stroke_rrect(cx - r * 0.84, cy - r * 0.64, r * 1.68, r * 1.28, r * 0.20, sw * 0.92, color);
+                self.draw_line(cx, cy - r * 0.62, cx, cy + r * 0.62, sw * 0.92, color);
+            }
+            IconKind::FilePlus => {
+                self.stroke_rrect(cx - r * 0.66, cy - r * 0.76, r * 1.32, r * 1.52, r * 0.20, sw * 0.9, color);
+                self.draw_line(cx - r * 0.30, cy + r * 0.08, cx + r * 0.30, cy + r * 0.08, sw * 0.92, color);
+                self.draw_line(cx, cy - r * 0.22, cx, cy + r * 0.38, sw * 0.92, color);
+            }
+            IconKind::WifiOff => {
+                self.draw_icon(IconKind::Wifi, cx, cy, size, color.mul_alpha(0.55));
+                self.draw_line(cx - r * 0.72, cy - r * 0.72, cx + r * 0.72, cy + r * 0.72, sw * 1.05, color);
+            }
+            IconKind::Maximize => {
+                self.stroke_rrect(cx - r * 0.62, cy - r * 0.62, r * 1.24, r * 1.24, r * 0.16, sw * 0.95, color);
             }
         }
     }

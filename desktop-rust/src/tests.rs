@@ -1984,6 +1984,14 @@ mod tests {
             assert!(matches!(hit_test(&hits, 24.0, 23.0), Some(TaskbarAction::StartConsole)));
             assert!(matches!(hit_test(&hits, 64.0, 23.0), Some(TaskbarAction::OpenExplorer)));
             assert!(matches!(hit_test(&hits, lw - 3.0, 23.0), Some(TaskbarAction::ShowDesktop)));
+            assert!(
+                !hits.iter().any(|h| h.action == TaskbarAction::AppClick("awaken:console".into())),
+                "unlaunched pinned apps must not appear in center zone"
+            );
+            assert!(
+                hits.iter().any(|h| h.action == TaskbarAction::AppClick("awaken:explorer".into())),
+                "running app must appear in center zone"
+            );
         }
     }
 
@@ -2420,8 +2428,24 @@ mod tests {
         let install = std::fs::read_to_string(pack.join("install-fedora-kde.sh")).unwrap();
         assert!(install.contains("desktop-rust/icons/icon.png"));
         assert!(!install.contains("assets/icon/app_icon.png"));
-        assert!(install.contains("kdotool"));
+        assert!(install.contains("xdg-mime default awaken-explorer.desktop"));
+        assert!(install.contains("id.awaken.Desktop"));
+        assert!(install.contains("qdbus-qt6"));
         assert!(install.contains("/KWin reconfigure"));
+
+        let explorer_desk = std::fs::read_to_string(pack.join("awaken-explorer.desktop")).unwrap();
+        assert!(explorer_desk.contains("X-KDE-Shortcuts=Meta+E"));
+
+        for rel in [
+            "android/README.md",
+            "linux/README.md",
+            "windows/README.md",
+            "windows/install-windows.ps1",
+            "windows/uninstall-windows.ps1",
+            "scripts/bump_version.sh",
+        ] {
+            assert!(root.join(rel).is_file(), "missing 3-platform asset: {rel}");
+        }
 
         let uninstall = std::fs::read_to_string(pack.join("uninstall-fedora-kde.sh")).unwrap();
         assert!(uninstall.contains("kglobalshortcutsrc"));
@@ -2450,6 +2474,372 @@ mod tests {
         ] {
             let bytes = std::fs::read(pack.join(rel)).unwrap();
             assert!(!bytes.contains(&b'\r'), "{rel} must use LF line endings");
+        }
+    }
+
+    #[test]
+    fn v360_linux_kwin_and_device_parsers() {
+        use crate::linux_icons::{
+            argb32_be_to_premul_pixmap, parse_desktop_icon_name, rgba_bytes_to_premul_pixmap,
+        };
+        use crate::linux_kwin::{
+            escape_js_string, parse_bluetoothctl_devices, parse_bluetoothctl_show,
+            parse_kwin_desktop_file_app_key, parse_nmcli_dev_status, parse_nmcli_wifi_list,
+            NetworkKind,
+        };
+        use crate::explorer_ops::parse_lsblk_json;
+
+        assert_eq!(
+            parse_kwin_desktop_file_app_key("id.awaken.desktop", "", ""),
+            "awaken:console"
+        );
+        assert_eq!(
+            parse_kwin_desktop_file_app_key("id.awaken.explorer", "", ""),
+            "awaken:explorer"
+        );
+        assert_eq!(
+            parse_kwin_desktop_file_app_key("google-chrome", "Google-chrome", ""),
+            "google-chrome"
+        );
+        assert_eq!(
+            parse_desktop_icon_name("[Desktop Entry]\nName=Foo\nIcon=org.foo.Bar\n"),
+            Some("org.foo.Bar".to_string())
+        );
+
+        // Icon conversion helpers
+        let rgba = vec![255, 100, 50, 128, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 0];
+        let pm = rgba_bytes_to_premul_pixmap(2, 2, 8, &rgba, 4).expect("rgba icon");
+        assert_eq!(pm.width(), 4);
+        assert_eq!(pm.data()[3], 128);
+        let argb = vec![128, 200, 100, 50, 255, 0, 128, 255, 255, 1, 2, 3, 0, 0, 0, 0];
+        let pm2 = argb32_be_to_premul_pixmap(2, 2, &argb, 4).expect("argb icon");
+        assert_eq!(pm2.height(), 4);
+
+        // Network & Bluetooth parsers
+        let net = parse_nmcli_dev_status(
+            "wifi:connected:Nenek\nloopback:connected (externally):lo\nethernet:unavailable:\n",
+            true,
+        );
+        assert_eq!(net.kind, NetworkKind::Wifi);
+        assert_eq!(net.ssid, "Nenek");
+        assert!(net.wifi_enabled);
+
+        let wifis = parse_nmcli_wifi_list("*:82:WPA2:Nenek\n :55:WPA2:Office\\:5G\n :20:--:Open\n");
+        assert_eq!(wifis.len(), 3);
+        assert!(wifis[0].active);
+        assert_eq!(wifis[1].ssid, "Office:5G");
+        assert!(!wifis[2].secured);
+
+        assert!(parse_bluetoothctl_show("Controller AA:BB\n\tPowered: yes\n"));
+        assert!(!parse_bluetoothctl_show("Controller AA:BB\n\tPowered: no\n"));
+        let bt_devs = parse_bluetoothctl_devices(
+            "Device 11:22:33:44:55:66 Buds\nDevice AA:BB:CC:DD:EE:FF Mouse\n",
+            "Device 11:22:33:44:55:66 Buds\n",
+        );
+        assert_eq!(bt_devs[0].name, "Buds");
+        assert!(bt_devs[0].connected);
+        assert!(!bt_devs[1].connected);
+
+        assert_eq!(escape_js_string("a'b\\c\n"), "a\\'b\\\\c\\n");
+
+        // lsblk JSON parser
+        let lsblk = r#"{
+            "blockdevices": [
+                {"name":"zram0","fstype":"swap","size":8000000000,"mountpoint":"[SWAP]","rm":false,"hotplug":false,"path":"/dev/zram0"},
+                {"name":"nvme0n1","fstype":null,"size":512000000000,"mountpoint":null,"rm":false,"hotplug":false,"children":[
+                    {"name":"nvme0n1p1","fstype":"vfat","size":200000000,"mountpoint":"/boot/efi","rm":false,"hotplug":false,"path":"/dev/nvme0n1p1"},
+                    {"name":"nvme0n1p5","label":"New Volume","fstype":"ntfs","size":222000000000,"mountpoint":null,"rm":false,"hotplug":false,"path":"/dev/nvme0n1p5"},
+                    {"name":"nvme0n1p7","label":"fedora","fstype":"btrfs","size":45000000000,"mountpoint":"/home","rm":false,"hotplug":false,"path":"/dev/nvme0n1p7"}
+                ]}
+            ]
+        }"#;
+        let devs = parse_lsblk_json(lsblk);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0].label, "New Volume");
+        assert!(devs[0].mountpoint.is_none());
+        assert!(devs[1].is_system);
+    }
+
+    #[test]
+    fn v360_explorer_ops_copy_move_duplicate_undo_and_uri() {
+        use crate::explorer_ops::{
+            duplicate_paths, find_first_conflict, paste_paths, perform_undo, resolve_explorer_arg,
+            ClipboardMode, ConflictPolicy, ExplorerUndoOp,
+        };
+        let tmp = std::env::temp_dir().join(format!("awaken_ops_test_{}", uuid::Uuid::new_v4()));
+        let src_dir = tmp.join("src");
+        let dst_dir = tmp.join("dst");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let f1 = src_dir.join("hello world.txt");
+        std::fs::write(&f1, b"hello").unwrap();
+
+        // URI decoding & file select
+        let uri = format!("file://{}", f1.to_string_lossy().replace(' ', "%20"));
+        let (dir, sel) = resolve_explorer_arg(&uri);
+        assert_eq!(dir, src_dir);
+        assert_eq!(sel, Some(f1.clone()));
+
+        // Copy + conflict detection + auto-rename
+        let (n, _undo) = paste_paths(
+            std::slice::from_ref(&f1),
+            &dst_dir,
+            ClipboardMode::Copy,
+            ConflictPolicy::AutoRename,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(
+            find_first_conflict(std::slice::from_ref(&f1), &dst_dir),
+            Some("hello world.txt".to_string())
+        );
+
+        let dups = duplicate_paths(&[dst_dir.join("hello world.txt")]).unwrap();
+        assert_eq!(dups.len(), 1);
+        assert!(dups[0].exists());
+
+        // Move + Undo
+        let (m, undo_opt) = paste_paths(
+            &[dups[0].clone()],
+            &src_dir,
+            ClipboardMode::Cut,
+            ConflictPolicy::AutoRename,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(m, 1);
+        assert!(!dups[0].exists());
+        let msg = perform_undo(undo_opt.unwrap()).unwrap();
+        assert!(msg.contains("dibatalkan"));
+        assert!(dups[0].exists());
+
+        // Rename undo
+        let renamed = dst_dir.join("renamed.txt");
+        std::fs::rename(&dups[0], &renamed).unwrap();
+        let _ = perform_undo(ExplorerUndoOp::Renamed {
+            from: dups[0].clone(),
+            to: renamed.clone(),
+        })
+        .unwrap();
+        assert!(dups[0].exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v360_explorer_archive_zip_compress_extract_and_trashinfo() {
+        use crate::explorer_ops::{compress_to_zip, extract_archive_any, parse_trashinfo};
+        let tmp = std::env::temp_dir().join(format!("awaken_arc_test_{}", uuid::Uuid::new_v4()));
+        let folder = tmp.join("pkg");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(folder.join("sub/b.txt"), b"beta").unwrap();
+
+        let zip_path = tmp.join("out.zip");
+        let n = compress_to_zip(std::slice::from_ref(&folder), &zip_path).unwrap();
+        assert_eq!(n, 2);
+
+        let ext_dir = tmp.join("extracted");
+        let msg = extract_archive_any(&zip_path, &ext_dir).unwrap();
+        assert!(msg.contains("2"));
+        assert_eq!(std::fs::read(ext_dir.join("pkg/a.txt")).unwrap(), b"alpha");
+        assert_eq!(std::fs::read(ext_dir.join("pkg/sub/b.txt")).unwrap(), b"beta");
+
+        let info = "[Trash Info]\nPath=/home/u/My%20File.txt\nDeletionDate=2026-12-30T15:00:00\n";
+        let (orig, dt) = parse_trashinfo(info).unwrap();
+        assert_eq!(orig, std::path::PathBuf::from("/home/u/My File.txt"));
+        assert_eq!(dt, "2026-12-30T15:00:00");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v360_taskbar_popups_and_enhanced_bar_render_dark_light() {
+        use crate::linux_kwin::{
+            BluetoothStatus, BtDevice, NetworkKind, NetworkStatus, SniTrayItem, VirtualDesktopInfo,
+            WifiNetwork,
+        };
+        use crate::taskbar_popups::{
+            CalendarRenderer, CalendarVm, QuickSettingsRenderer, QuickSettingsVm, TaskbarMenuKind,
+            TaskbarPopupRenderer, CALENDAR_H, CALENDAR_W,
+        };
+        use crate::taskbar_sys::{RunningWindow, TaskbarItem};
+        use crate::taskbar_ui::{TaskbarRenderer, TaskbarViewModel};
+
+        let mut tb_r = TaskbarRenderer::new();
+        let mut pop_r = TaskbarPopupRenderer::new();
+        let mut qs_r = QuickSettingsRenderer::new();
+        let mut cal_r = CalendarRenderer::new();
+
+        for is_dark in [true, false] {
+            let mut vm = TaskbarViewModel {
+                is_dark,
+                virtual_desktops: vec![
+                    VirtualDesktopInfo { index: 1, id: "d1".into(), name: "Desktop 1".into(), is_current: true },
+                    VirtualDesktopInfo { index: 2, id: "d2".into(), name: "Desktop 2".into(), is_current: false },
+                ],
+                sni_items: vec![SniTrayItem {
+                    service: ":1.50".into(),
+                    object_path: "/StatusNotifierItem".into(),
+                    id: "App".into(),
+                    title: "App".into(),
+                    icon_name: "".into(),
+                    status: "Active".into(),
+                    icon_pixmap: None,
+                }],
+                network: NetworkStatus {
+                    kind: NetworkKind::Wifi,
+                    ssid: "Nenek".into(),
+                    wifi_enabled: true,
+                    signal_pct: 80,
+                },
+                bt_powered: true,
+                bt_connected_name: Some("Buds".into()),
+                battery_pct: Some(77),
+                items: vec![TaskbarItem {
+                    app_key: "chrome".into(),
+                    display_name: "Chrome".into(),
+                    exe_path: String::new(),
+                    pinned: false,
+                    windows: vec![RunningWindow {
+                        hwnd: 10,
+                        pid: 10,
+                        title: "Tab".into(),
+                        exe_path: String::new(),
+                        app_key: "chrome".into(),
+                        is_minimized: false,
+                        is_active: true,
+                    }],
+                    active: true,
+                }],
+                ..Default::default()
+            };
+            let mut bgra = vec![0u8; 1920 * 46 * 4];
+            let mut hits = Vec::new();
+            tb_r.render_to_bgra(&mut vm, 1920.0, 46.0, 1.0, &mut bgra, 1920, 46, &mut hits);
+            assert!(!hits.is_empty());
+
+            let kind = TaskbarMenuKind::AppContext {
+                app_key: "chrome".into(),
+                display_name: "Chrome".into(),
+                exe_path: String::new(),
+                pinned: false,
+                windows: vm.items[0].windows.clone(),
+            };
+            let (pw, ph) = TaskbarPopupRenderer::compute_size(&kind);
+            let mut pbuf = vec![0u8; (pw as usize) * (ph as usize) * 4];
+            let mut phits = Vec::new();
+            pop_r.render_to_bgra(&kind, is_dark, None, pw, ph, 1.0, &mut pbuf, pw as u32, ph as u32, &mut phits);
+            assert!(!phits.is_empty());
+
+            let qvm = QuickSettingsVm {
+                is_dark,
+                network: vm.network.clone(),
+                wifi_list: vec![WifiNetwork { ssid: "Nenek".into(), signal: 80, secured: true, active: true }],
+                wifi_expanded: true,
+                bt: BluetoothStatus {
+                    powered: true,
+                    connected_name: Some("Buds".into()),
+                    devices: vec![BtDevice { mac: "11:22".into(), name: "Buds".into(), connected: true }],
+                },
+                bt_expanded: true,
+                volume_pct: Some(60),
+                brightness_pct: Some(80),
+                battery_pct: Some(77),
+                ..Default::default()
+            };
+            let (qw, qh) = QuickSettingsRenderer::compute_size(&qvm);
+            let mut qbuf = vec![0u8; (qw as usize) * (qh as usize) * 4];
+            let mut qhits = Vec::new();
+            qs_r.render_to_bgra(&qvm, qw, qh, 1.0, &mut qbuf, qw as u32, qh as u32, &mut qhits);
+            assert!(!qhits.is_empty());
+
+            let cvm = CalendarVm {
+                is_dark,
+                agenda_lines: vec![("08:00".into(), "Kuliah".into())],
+                ..Default::default()
+            };
+            let mut cbuf = vec![0u8; (CALENDAR_W as usize) * (CALENDAR_H as usize) * 4];
+            let mut chits = Vec::new();
+            cal_r.render_to_bgra(&cvm, CALENDAR_W, CALENDAR_H, 1.0, &mut cbuf, CALENDAR_W as u32, CALENDAR_H as u32, &mut chits);
+            assert!(!chits.is_empty());
+        }
+    }
+
+    #[test]
+    fn v360_explorer_grid_split_preview_context_and_properties_render() {
+        use crate::explorer_fs::{FileKind, FsEntry};
+        use crate::explorer_ops::{FilePropertiesInfo, TRASH_VIRTUAL_PATH};
+        use crate::explorer_ui::{
+            ContextMenuCommand, ContextMenuItem, ExplorerContextMenu, ExplorerModal,
+            ExplorerRenderer, ExplorerTab, ExplorerViewMode, ExplorerViewModel, PreviewData,
+            DEFAULT_EXPLORER_H, DEFAULT_EXPLORER_W,
+        };
+        let mut r = ExplorerRenderer::new();
+        let mut bgra = vec![0u8; (DEFAULT_EXPLORER_W as usize) * (DEFAULT_EXPLORER_H as usize) * 4];
+        let mut hits = Vec::new();
+        let entry = FsEntry {
+            name: "main.rs".into(),
+            path: std::path::PathBuf::from("/tmp/main.rs"),
+            is_dir: false,
+            is_hidden: false,
+            size: 1024,
+            modified_epoch: 100,
+            modified_label: "30/12/2026 15:00".into(),
+            kind: FileKind::Code,
+        };
+
+        for is_dark in [true, false] {
+            let mut vm = ExplorerViewModel::new(std::path::PathBuf::from("/tmp"), is_dark);
+            vm.view_mode = ExplorerViewMode::Grid;
+            vm.show_preview_panel = true;
+            vm.trash_count = 2;
+            vm.preview_data = Some(PreviewData {
+                path: entry.path.clone(),
+                image: None,
+                text_lines: vec!["fn main() {}".into()],
+                mime_type: "text/x-rust".into(),
+                unix_mode: Some(0o644),
+                modified_label: "30/12/2026".into(),
+                size_bytes: 1024,
+                is_dir: false,
+            });
+            let mut right = ExplorerTab::new(std::path::PathBuf::from(TRASH_VIRTUAL_PATH));
+            right.visible_entries = vec![entry.clone()];
+            vm.current_mut().visible_entries = vec![entry.clone()];
+            vm.current_mut().split_pane = Some(Box::new(right));
+            vm.context_menu = Some(ExplorerContextMenu {
+                x: 320.0,
+                y: 220.0,
+                target_path: Some(entry.path.clone()),
+                items: vec![ContextMenuItem {
+                    label: "Salin".into(),
+                    cmd: Some(ContextMenuCommand::Copy),
+                    shortcut: "Ctrl+C",
+                    danger: false,
+                }],
+                show_open_with: false,
+            });
+            r.render_to_bgra(&vm, DEFAULT_EXPLORER_W, DEFAULT_EXPLORER_H, 1.0, &mut bgra, DEFAULT_EXPLORER_W as u32, DEFAULT_EXPLORER_H as u32, &mut hits);
+            assert!(!hits.is_empty());
+
+            vm.modal = ExplorerModal::Properties(FilePropertiesInfo {
+                path: entry.path.clone(),
+                name: "main.rs".into(),
+                is_dir: false,
+                is_symlink: false,
+                symlink_target: None,
+                mime_type: "text/x-rust".into(),
+                size_bytes: 1024,
+                dir_items: None,
+                calculating_size: false,
+                unix_mode: Some(0o644),
+                owner: "uid:1000 gid:1000".into(),
+                modified_label: "30/12/2026 15:00".into(),
+            });
+            r.render_to_bgra(&vm, DEFAULT_EXPLORER_W, DEFAULT_EXPLORER_H, 1.0, &mut bgra, DEFAULT_EXPLORER_W as u32, DEFAULT_EXPLORER_H as u32, &mut hits);
+            assert!(!hits.is_empty());
         }
     }
 }

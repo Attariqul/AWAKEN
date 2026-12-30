@@ -1,6 +1,6 @@
 [package]
 name = "awaken-desktop"
-version = "3.5.0"
+version = "3.6.0"
 description = "AWAKEN Offline-First Personal Operations Console & Native Dynamic Island (Pure Rust + Win32)"
 authors = ["AWAKEN"]
 edition = "2021"
@@ -94,6 +94,7 @@ windows-sys = { version = "=0.61.2", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+dbus = "0.9"
 smithay-client-toolkit = "0.19"
 wayland-client = "0.31"
 notify = "7"

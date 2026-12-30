@@ -7,4 +7,5 @@ Icon=awaken-desktop
 Terminal=false
 Categories=Utility;System;
 StartupWMClass=id.awaken.desktop
+X-KDE-Shortcuts=Meta+Ctrl+A
 Keywords=awaken;island;taskbar;dashboard;finance;habits;

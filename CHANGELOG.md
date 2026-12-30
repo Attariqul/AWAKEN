@@ -6,6 +6,23 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-30
+
+### Added
+- **AWAKEN Taskbar Pengganti Plasma Panel (`desktop-rust/src/linux_kwin.rs`, `linux_icons.rs`, `taskbar_popups.rs`):** backend native **KWin 6 D-Bus** (`dbus = "0.9"`, tanpa `kdotool`), pelacak jendela aktif real-time (`awaken-active-tracker`), resolusi ikon `.desktop` / `icon-data` RGBA / SNI ARGB32, Virtual Desktop pills (`+`), SNI system tray, **Quick Settings** (Wi-Fi, Bluetooth, Volume, Audio Output, Brightness, Tema, KDE Settings), **Calendar & Agenda** popover, serta endpoint D-Bus **`id.awaken.Desktop` (`/AwakenControl`)** untuk tombol `Meta` tunggal.
+- **AWAKEN File Explorer Pengganti Dolphin (`desktop-rust/src/explorer_ops.rs`, `explorer_ui.rs`):** Copy/Cut/Paste/Duplicate, prompt konflik, `wl-copy --type text/uri-list`, Undo stack, menu klik kanan + *Buka dengan…* (`gio mime`), Split View 50/50 (`F3`), Details & Grid thumbnail, Preview/Info panel (`F11`), FreeDesktop Trash (`trash:///` Restore & Empty), perangkat `lsblk`/`udisksctl` Mount/Eject, kompres/ekstrak `.zip`/`.tar.*`/`.7z`, dialog Properties dengan ukuran folder & `chmod` interaktif, live watcher `notify`, resolusi `file://` URI & `--select`, serta registrasi default `xdg-mime` (`inode/directory`).
+- **Organisasi Repositori 3 Platform & Version Bumper Lintas OS:** menambahkan `android/README.md`, `linux/README.md`, `windows/{README.md,install-windows.ps1,uninstall-windows.ps1}`, `scripts/bump_version.sh`, serta memperbarui `README.md`, `linux/fedora-kde/README.md`, `AGENTS.md`, `CLAUDE.md`, dan `analysis_options.yaml`.
+
+### Changed
+- **Zona Tengah Taskbar & Tipografi Tajam (`desktop-rust/src/gfx.rs`, `taskbar_ui.rs`):** zona tengah taskbar kini hanya menampilkan ikon aplikasi yang sedang berjalan; rendering teks global ditingkatkan dengan LUT gamma sRGB & stem-darkening (`OnceLock`) serta pembulatan piksel bulat + ukuran/bobot teks taskbar lebih tegas.
+- **Penyembunyian Panel Bawah Plasma 6 & Popup Wayland:** menggunakan `floating=false`, `hiding='windowsgobelow'`, `height=36` dengan backup/restore geometri asli di `~/.config/awaken-plasma-panel.state`, memperbaiki cabang `LayerShellHandler::configure` yang sebelumnya menutup popup taskbar, serta membatasi `mod taskbar_popups` dengan `#[cfg(any(target_os = "linux", test))]` agar build Windows tetap bersih.
+- **Penyelarasan Versi `v3.6.0+24`:** memperbarui seluruh manifest (`pubspec.yaml`, `app_constants.dart`, `Cargo.toml`, `Cargo.lock`, `AppxManifest.xml`, `awaken.manifest`, dan `README.md`).
+
+## [3.5.1] - 2026-12-30
+
+### Fixed
+- **Hardening Wayland/KDE & Kontras WCAG AA (PR #4 & #5):** menyempurnakan wiring Wayland/KDE, menegakkan kontras Obsidian Carbon WCAG AA, serta menjaga tes khusus Windows di Linux CI.
+
 ## [3.5.0] - 2026-12-30
 
 ### Added

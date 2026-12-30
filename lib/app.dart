@@ -647,8 +647,7 @@ class _ResponsiveNavigationShell extends ConsumerWidget {
                           width: double.infinity,
                           child: OutlinedButton.icon(
                             onPressed: () {
-                              ref.read(themeModeProvider.notifier).state =
-                                  isDark ? ThemeMode.light : ThemeMode.dark;
+                              ref.read(themeModeProvider.notifier).toggle();
                             },
                             icon: Icon(
                               isDark

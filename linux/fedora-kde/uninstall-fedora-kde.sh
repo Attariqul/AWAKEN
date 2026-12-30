@@ -32,8 +32,15 @@ if command -v kwriteconfig6 >/dev/null 2>&1 && command -v kreadconfig6 >/dev/nul
   RULES_CSV="$(IFS=','; echo "${KEPT_RULES[*]}")"
   kwriteconfig6 --file kwinrulesrc --group General --key count "${#KEPT_RULES[@]}"
   kwriteconfig6 --file kwinrulesrc --group General --key rules "$RULES_CSV"
-  kwriteconfig6 --file kwinrulesrc --group "awaken-console" --delete --key wmclass >/dev/null 2>&1 || true
-  kwriteconfig6 --file kwinrulesrc --group "awaken-explorer" --delete --key wmclass >/dev/null 2>&1 || true
+  for grp in "awaken-console" "awaken-explorer"; do
+    for key in Description wmclass wmclassmatch placement placementrule; do
+      kwriteconfig6 --file kwinrulesrc --group "$grp" --delete --key "$key" >/dev/null 2>&1 || true
+    done
+  done
+  for desk in "awaken-launcher.desktop" "awaken-start-menu.desktop" "awaken-desktop.desktop" "awaken-explorer.desktop"; do
+    kwriteconfig6 --file kglobalshortcutsrc --group "$desk" --delete --key "_launch" >/dev/null 2>&1 || true
+  done
+  qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 fi
 rm -f \
   "${SYSTEMD_DIR}/awaken-desktop.service" \

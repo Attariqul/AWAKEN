@@ -58,25 +58,41 @@ class _ScreenTimeChartCardState extends State<ScreenTimeChartCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: <Widget>[
-              Text(
-                'Durasi Penggunaan Layar',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: t.textSecondary,
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      'Durasi Penggunaan Layar',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: t.textSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message:
+                        'Statistik durasi layar disimpan lokal per hari (WIB) selama 14 hari terakhir.',
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 13.5,
+                      color: t.textMuted,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 6),
-              Icon(Icons.info_outline_rounded, size: 13.5, color: t.textMuted),
-              const Spacer(),
-              Flexible(
-                child: AwakenStatusBadge(
-                  compact: true,
-                  label: deltaLabel,
-                  color: deltaColor,
-                ),
+              AwakenStatusBadge(
+                compact: true,
+                label: deltaLabel,
+                color: deltaColor,
               ),
             ],
           ),
@@ -168,30 +184,35 @@ class _ScreenTimeChartCardState extends State<ScreenTimeChartCard> {
                 const chartHeight = 196.0;
                 final plotWidth =
                     math.max(40.0, constraints.maxWidth - plotLeft - plotRight);
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapDown: (d) =>
-                      _selectFromDx(d.localPosition.dx, plotLeft, plotWidth),
-                  onHorizontalDragUpdate: (d) =>
-                      _selectFromDx(d.localPosition.dx, plotLeft, plotWidth),
-                  child: SizedBox(
-                    height: chartHeight,
-                    width: constraints.maxWidth,
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween<double>(end: _activeIndex.toDouble()),
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      builder: (context, animatedIndex, _) {
-                        return CustomPaint(
-                          painter: _ScreenTimeAreaPainter(
-                            points: points,
-                            animatedIndex: animatedIndex,
-                            tokens: t,
-                            plotLeft: plotLeft,
-                            plotRight: plotRight,
-                          ),
-                        );
-                      },
+                return Semantics(
+                  container: true,
+                  label:
+                      'Grafik durasi layar 14 hari, total ${formatDurationId(s.total14dSeconds)}',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown: (d) =>
+                        _selectFromDx(d.localPosition.dx, plotLeft, plotWidth),
+                    onHorizontalDragUpdate: (d) =>
+                        _selectFromDx(d.localPosition.dx, plotLeft, plotWidth),
+                    child: SizedBox(
+                      height: chartHeight,
+                      width: constraints.maxWidth,
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween<double>(end: _activeIndex.toDouble()),
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        builder: (context, animatedIndex, _) {
+                          return CustomPaint(
+                            painter: _ScreenTimeAreaPainter(
+                              points: points,
+                              animatedIndex: animatedIndex,
+                              tokens: t,
+                              plotLeft: plotLeft,
+                              plotRight: plotRight,
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
                 );

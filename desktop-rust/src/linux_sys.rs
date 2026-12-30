@@ -202,6 +202,58 @@ fn percent_encode_trash_path(path: &str) -> String {
     out
 }
 
+#[derive(Default, Debug)]
+pub struct KdotoolIdMap {
+    map: std::collections::HashMap<isize, String>,
+}
+
+impl KdotoolIdMap {
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    pub fn register(&mut self, wid: &str, fallback_idx: usize) -> isize {
+        use std::hash::{Hash, Hasher};
+
+        if let Some(candidate) = wid
+            .parse::<isize>()
+            .ok()
+            .and_then(isize::checked_abs)
+            .filter(|&v| v > 0)
+        {
+            match self.map.get(&candidate) {
+                None => {
+                    self.map.insert(candidate, wid.to_string());
+                    return candidate;
+                }
+                Some(existing) if existing == wid => {
+                    return candidate;
+                }
+                _ => {}
+            }
+        }
+
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        wid.hash(&mut h);
+        let mut candidate = (h.finish() & (isize::MAX as u64)) as isize;
+        if candidate <= 0 {
+            candidate = (fallback_idx as isize).saturating_add(1).max(1);
+        }
+        while let Some(existing) = self.map.get(&candidate) {
+            if existing == wid {
+                return candidate;
+            }
+            candidate = if candidate == isize::MAX { 1 } else { candidate + 1 };
+        }
+        self.map.insert(candidate, wid.to_string());
+        candidate
+    }
+
+    pub fn resolve(&self, hwnd: isize) -> Option<String> {
+        self.map.get(&hwnd).cloned()
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use super::*;
@@ -808,6 +860,13 @@ mod imp {
         }
     }
 
+    static KDOTOOL_IDS: std::sync::OnceLock<std::sync::Mutex<super::KdotoolIdMap>> =
+        std::sync::OnceLock::new();
+
+    fn kdotool_map() -> &'static std::sync::Mutex<super::KdotoolIdMap> {
+        KDOTOOL_IDS.get_or_init(|| std::sync::Mutex::new(super::KdotoolIdMap::default()))
+    }
+
     pub fn enumerate_kdotool_windows() -> Vec<RunningWindow> {
         let Some(ids) = run_output("kdotool", &["search", "--onlyvisible", "."]) else {
             return Vec::new();
@@ -816,6 +875,7 @@ mod imp {
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         let mut out = Vec::new();
+        let mut new_map = super::KdotoolIdMap::default();
         for (idx, line) in ids.lines().enumerate() {
             let wid = line.trim();
             if wid.is_empty() {
@@ -842,13 +902,7 @@ mod imp {
             } else {
                 normalize_app_key(&exe_path)
             };
-            // Store numeric hash of wid in hwnd slot (fallback index if non-numeric).
-            let hwnd = wid.parse::<isize>().unwrap_or_else(|_| {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                wid.hash(&mut h);
-                (h.finish() as isize).abs().max(idx as isize + 1)
-            });
+            let hwnd = new_map.register(wid, idx);
             out.push(RunningWindow {
                 hwnd,
                 pid,
@@ -858,6 +912,9 @@ mod imp {
                 is_minimized: false,
                 is_active: wid == active_id,
             });
+        }
+        if let Ok(mut g) = kdotool_map().lock() {
+            *g = new_map;
         }
         out
     }
@@ -876,15 +933,30 @@ mod imp {
     }
 
     pub fn focus_window_by_hwnd(hwnd: isize) {
-        let _ = spawn_detached("kdotool", &["windowactivate", &hwnd.to_string()]);
+        let wid = kdotool_map()
+            .lock()
+            .ok()
+            .and_then(|m| m.resolve(hwnd))
+            .unwrap_or_else(|| hwnd.to_string());
+        let _ = spawn_detached("kdotool", &["windowactivate", &wid]);
     }
 
     pub fn minimize_window_by_hwnd(hwnd: isize) {
-        let _ = spawn_detached("kdotool", &["windowminimize", &hwnd.to_string()]);
+        let wid = kdotool_map()
+            .lock()
+            .ok()
+            .and_then(|m| m.resolve(hwnd))
+            .unwrap_or_else(|| hwnd.to_string());
+        let _ = spawn_detached("kdotool", &["windowminimize", &wid]);
     }
 
     pub fn close_window_by_hwnd(hwnd: isize) {
-        let _ = spawn_detached("kdotool", &["windowclose", &hwnd.to_string()]);
+        let wid = kdotool_map()
+            .lock()
+            .ok()
+            .and_then(|m| m.resolve(hwnd))
+            .unwrap_or_else(|| hwnd.to_string());
+        let _ = spawn_detached("kdotool", &["windowclose", &wid]);
     }
 
     pub fn launch_app(target: &str) {
@@ -996,7 +1068,7 @@ mod imp {
                 }
                 match ev.kind {
                     EventKind::Remove(_) => {
-                        g.retain(|e| e.path != path);
+                        g.retain(|e| !e.path.starts_with(&path));
                     }
                     EventKind::Create(_) | EventKind::Modify(_) => {
                         if g.len() < MAX_INDEXED_ENTRIES && !g.iter().any(|e| e.path == path) {

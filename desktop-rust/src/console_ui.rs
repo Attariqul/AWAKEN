@@ -483,7 +483,24 @@ impl ConsoleRenderer {
 
         // Discard hits covered by header so clicks on Refresh/Sync never hit scrolled cards underneath.
         hits.retain(|h| h.y + h.h > 54.0 && h.x + h.w > SIDEBAR_W);
+        let content_bottom = hits
+            .iter()
+            .filter(|h| h.x + h.w > SIDEBAR_W)
+            .map(|h| h.y + h.h)
+            .fold(logical_h, f32::max);
+        let content_h = (content_bottom - (66.0 - vm.scroll_y)).max(logical_h - 54.0);
         self.draw_header(&mut c, vm, &pal, content_x, content_w, hits);
+        if vm.scroll_y > 0.5 && logical_h > 80.0 {
+            let track_x = logical_w - 6.0;
+            let track_y = 58.0;
+            let track_h = (logical_h - track_y - 6.0).max(20.0);
+            let max_scroll = (content_h - (logical_h - 66.0)).max(vm.scroll_y);
+            let thumb_h = (track_h * (track_h / content_h.max(track_h + 1.0))).clamp(24.0, track_h);
+            let frac = (vm.scroll_y / max_scroll.max(1.0)).clamp(0.0, 1.0);
+            let thumb_y = track_y + (track_h - thumb_h) * frac;
+            c.fill_rrect(track_x, track_y, 3.0, track_h, 1.5, pal.border.with_alpha(110));
+            c.fill_rrect(track_x, thumb_y, 3.0, thumb_h, 1.5, pal.border_strong.with_alpha(210));
+        }
         self.draw_sidebar(&mut c, vm, &pal, logical_h, hits);
 
         if vm.form != FormKind::None {
@@ -604,33 +621,41 @@ impl ConsoleRenderer {
         });
         sy_nav += 35.0;
 
-        // Bottom "Status Sistem" card (mirrors reference "What's new?" card)
-        let card_y = (h - 166.0).max(sy_nav + 20.0);
+        // Bottom "Status Sistem" card — guard height so it never overlaps the theme toggle button.
+        let by = h - 46.0;
         let card_w = SIDEBAR_W - 28.0;
-        c.fill_rrect(14.0, card_y, card_w, 108.0, 12.0, pal.surface);
-        c.stroke_rrect(14.0, card_y, card_w, 108.0, 12.0, 1.0, pal.border);
-        c.draw_icon(IconKind::AwakenMark, 28.0, card_y + 20.0, 11.5, pal.text_secondary);
-        c.draw_text(&mut self.fonts, "Status Sistem", 39.0, card_y + 23.5, FontFace::InterSemi, 11.0, pal.text_primary);
-        let island_lbl = if vm.settings.notch_mode { "Flush Notch" } else { "Dynamic Pill" };
-        let host_lbl = if vm.snapshot.as_ref().is_some_and(|s| s.host_active) {
-            "Aktif"
-        } else {
-            "Siaga"
-        };
-        for (i, txt) in [
-            format!("Island: {island_lbl}"),
-            format!("Sync LAN: {host_lbl}"),
-            format!("RAM: {:.1} MB · v{}", vm.memory.private_mb, env!("CARGO_PKG_VERSION")),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let ly = card_y + 44.0 + i as f32 * 20.0;
-            c.fill_circle(27.0, ly - 3.0, 1.9, pal.text_muted);
-            c.draw_text_ellipsized(&mut self.fonts, txt, 36.0, ly, FontFace::InterReg, 10.2, card_w - 30.0, pal.text_secondary);
+        if sy_nav + 14.0 + 108.0 + 12.0 <= by {
+            let card_y = (by - 12.0 - 108.0).max(sy_nav + 14.0);
+            c.fill_rrect(14.0, card_y, card_w, 108.0, 12.0, pal.surface);
+            c.stroke_rrect(14.0, card_y, card_w, 108.0, 12.0, 1.0, pal.border);
+            c.draw_icon(IconKind::AwakenMark, 28.0, card_y + 20.0, 11.5, pal.text_secondary);
+            c.draw_text(&mut self.fonts, "Status Sistem", 39.0, card_y + 23.5, FontFace::InterSemi, 11.0, pal.text_primary);
+            let island_lbl = if vm.settings.notch_mode { "Flush Notch" } else { "Dynamic Pill" };
+            let host_lbl = if vm.snapshot.as_ref().is_some_and(|s| s.host_active) {
+                "Aktif"
+            } else {
+                "Siaga"
+            };
+            for (i, txt) in [
+                format!("Island: {island_lbl}"),
+                format!("Sync LAN: {host_lbl}"),
+                format!("RAM: {:.1} MB · v{}", vm.memory.private_mb, env!("CARGO_PKG_VERSION")),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let ly = card_y + 44.0 + i as f32 * 20.0;
+                c.fill_circle(27.0, ly - 3.0, 1.9, pal.text_muted);
+                c.draw_text_ellipsized(&mut self.fonts, txt, 36.0, ly, FontFace::InterReg, 10.2, card_w - 30.0, pal.text_secondary);
+            }
+        } else if sy_nav + 14.0 + 28.0 <= by {
+            let pill_y = by - 8.0 - 24.0;
+            c.fill_rrect(14.0, pill_y, card_w, 24.0, 8.0, pal.surface);
+            c.stroke_rrect(14.0, pill_y, card_w, 24.0, 8.0, 1.0, pal.border);
+            let compact_txt = format!("v{} · RAM {:.1} MB", env!("CARGO_PKG_VERSION"), vm.memory.private_mb);
+            c.draw_text_centered(&mut self.fonts, &compact_txt, 14.0 + card_w * 0.5, pill_y + 15.5, FontFace::InterMed, 10.0, pal.text_secondary);
         }
 
-        let by = h - 46.0;
         self.btn(c, vm, pal, 14.0, by, card_w, 32.0, if pal.is_dark { "Mode Terang" } else { "Mode Gelap" }, false, ConsoleAction::ToggleTheme, hits);
     }
 
@@ -1925,7 +1950,7 @@ impl ConsoleRenderer {
             FormKind::AddHabit => ("Tambah Habit", vec!["Judul Habit", "Kategori", "Jadwal (daily/alternate_day)"], None),
             FormKind::AddAlarm => ("Buat Alarm", vec!["Judul Alarm", "Waktu (HH:MM)", "Ulang (daily/weekdays/once)", "Snooze (menit)"], Some(if vm.form_flag { "Sync Dismiss: YA" } else { "Sync Dismiss: TIDAK" })),
             FormKind::AddSchedule => ("Tambah Jadwal", vec!["Judul", "Hari (1-7)", "Mulai (HH:MM)", "Selesai (HH:MM)", "Lokasi"], None),
-            FormKind::AddAiAccount => ("Tambah / Ubah Akun AI", vec!["Provider (openrouter/deepseek/gemini/groq)", "Label Akun", "API Key", "Budget USD (opsional)"], None),
+            FormKind::AddAiAccount => ("Tambah / Ubah Akun AI", vec!["Provider (openrouter/deepseek/openai_admin/anthropic_admin/gemini/groq)", "Label Akun", "API Key", "Budget USD (opsional)"], None),
             FormKind::PairManual => ("Pair Manual LAN", vec!["IP Host", "Port (54321)", "PIN 6 Digit"], None),
             FormKind::BackupExport => ("Ekspor Backup Terenkripsi", vec!["Passphrase Backup"], None),
             FormKind::BackupImport => ("Impor Backup Terenkripsi", vec!["Passphrase Backup", "Path file .json"], None),
@@ -1952,12 +1977,17 @@ impl ConsoleRenderer {
             let focused = vm.focused_field == Some(fid);
             c.draw_text(&mut self.fonts, lbl, fx + 20.0, cy + 12.0, FontFace::InterSemi, 10.5, pal.text_muted);
             c.fill_rrect(fx + 20.0, cy + 18.0, fw - 40.0, 32.0, 8.0, pal.surface_subtle);
-            c.stroke_rrect(fx + 20.0, cy + 18.0, fw - 40.0, 32.0, 8.0, 1.2, if focused { pal.primary } else { pal.border });
+            c.stroke_rrect(fx + 20.0, cy + 18.0, fw - 40.0, 32.0, 8.0, if focused { 1.8 } else { 1.0 }, if focused { pal.primary } else { pal.border });
             let val = &vm.fields[i];
-            let display = if matches!(vm.form, FormKind::BackupExport | FormKind::BackupImport) && i == 0 || (vm.form == FormKind::AddAiAccount && i == 2) {
+            let base_display = if matches!(vm.form, FormKind::BackupExport | FormKind::BackupImport) && i == 0 || (vm.form == FormKind::AddAiAccount && i == 2) {
                 "*".repeat(val.chars().count())
             } else {
                 val.clone()
+            };
+            let display = if focused {
+                format!("{base_display}|")
+            } else {
+                base_display
             };
             c.draw_text_ellipsized(&mut self.fonts, &display, fx + 30.0, cy + 38.0, FontFace::InterMed, 12.0, fw - 60.0, pal.text_primary);
             hits.push(ConsoleHit { x: fx + 20.0, y: cy + 18.0, w: fw - 40.0, h: 32.0, action: ConsoleAction::FocusField(fid) });

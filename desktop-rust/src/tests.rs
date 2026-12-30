@@ -2258,4 +2258,192 @@ mod tests {
             assert!(!bytes.contains(&b'\r'), "{name} must use LF line endings");
         }
     }
+
+    #[test]
+    fn v351_wcag_aa_palette_contrast_dark_and_light() {
+        use crate::gfx::{contrast_ratio, ThemePalette};
+
+        for (mode, pal) in [("dark", ThemePalette::dark()), ("light", ThemePalette::light())] {
+            let surfaces = [
+                ("canvas", pal.canvas),
+                ("surface", pal.surface),
+                ("surface_subtle", pal.surface_subtle),
+                ("surface_elevated", pal.surface_elevated),
+            ];
+            let fgs = [
+                ("text_primary", pal.text_primary),
+                ("text_secondary", pal.text_secondary),
+                ("text_muted", pal.text_muted),
+                ("accent", pal.accent),
+                ("warning", pal.warning),
+                ("danger", pal.danger),
+            ];
+            for (sname, bg) in surfaces {
+                for (fname, fg) in fgs {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{mode} {fname} on {sname} contrast {ratio:.2} < 4.5"
+                    );
+                }
+            }
+            let accent_soft_ratio = contrast_ratio(pal.accent, pal.accent_soft);
+            assert!(
+                accent_soft_ratio >= 4.5,
+                "{mode} accent on accent_soft contrast {accent_soft_ratio:.2} < 4.5"
+            );
+        }
+    }
+
+    #[test]
+    fn v351_kdotool_uuid_id_map_roundtrip() {
+        use crate::linux_sys::KdotoolIdMap;
+
+        let mut map = KdotoolIdMap::default();
+        let u1 = "{a1b2c3d4-e5f6-7890-abcd-ef1234567890}";
+        let u2 = "{b2c3d4e5-f6a7-8901-bcde-f12345678901}";
+        let h1 = map.register(u1, 0);
+        let h2 = map.register(u2, 1);
+        let h3 = map.register("424242", 2);
+        assert!(h1 > 0 && h2 > 0);
+        assert_ne!(h1, h2);
+        assert_eq!(h3, 424242);
+        assert_eq!(map.resolve(h1).as_deref(), Some(u1));
+        assert_eq!(map.resolve(h2).as_deref(), Some(u2));
+        assert_eq!(map.resolve(h3).as_deref(), Some("424242"));
+        assert_eq!(map.register(u1, 99), h1);
+        assert_eq!(map.resolve(9999999), None);
+        map.clear();
+        assert_eq!(map.resolve(h1), None);
+    }
+
+    #[test]
+    fn v351_explorer_zip_bomb_streaming_cap() {
+        use crate::explorer_fs::extract_zip_entries;
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let tmp = std::env::temp_dir().join(format!("awaken_zipcap_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let archive = tmp.join("big.zip");
+        {
+            let f = std::fs::File::create(&archive).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = SimpleFileOptions::default();
+            zw.start_file("payload.bin", opt).unwrap();
+            zw.write_all(&vec![b'A'; 4096]).unwrap();
+            zw.finish().unwrap();
+        }
+        let out_dir = tmp.join("out");
+        let res = extract_zip_entries(&archive, &out_dir, 1024);
+        assert!(res.is_err(), "extraction exceeding cap must fail");
+        assert!(!out_dir.join("payload.bin").exists(), "partial output must be removed");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v351_taskbar_hovered_system_button_keys() {
+        use crate::taskbar_ui::{TaskbarAction, TaskbarHit, TaskbarViewModel};
+
+        let cases = [
+            (TaskbarAction::StartConsole, "__start"),
+            (TaskbarAction::OpenExplorer, "__exp"),
+            (TaskbarAction::Search, "__search"),
+            (TaskbarAction::Notifications, "__notif"),
+            (TaskbarAction::ToggleMute, "__vol"),
+            (TaskbarAction::AppClick("firefox".into()), "firefox"),
+        ];
+        for (act, expected_key) in cases {
+            let mut vm = TaskbarViewModel::default();
+            vm.items.push(crate::taskbar_sys::TaskbarItem {
+                app_key: "firefox".into(),
+                display_name: "Firefox".into(),
+                exe_path: String::new(),
+                pinned: false,
+                windows: Vec::new(),
+                active: false,
+            });
+            let hits = vec![TaskbarHit {
+                x: 0.0,
+                y: 0.0,
+                w: 40.0,
+                h: 40.0,
+                action: act,
+            }];
+            vm.hover_pos = Some((10.0, 10.0));
+            let key = vm.hovered_app_key(&hits);
+            assert_eq!(key.as_deref(), Some(expected_key));
+            assert!(vm.step_animations(0.016, key.as_deref()));
+            assert!(vm.hover_anim.get(expected_key).copied().unwrap_or(0.0) > 0.0);
+        }
+    }
+
+    #[test]
+    fn v351_console_sidebar_no_overlap_at_min_height() {
+        use crate::app_core::IslandSettings;
+        use crate::console_ui::{ConsoleAction, ConsoleRenderer, ConsoleVm};
+        use crate::island_win::mock_snapshot;
+
+        let mut vm = ConsoleVm::new(IslandSettings::default());
+        vm.snapshot = Some(mock_snapshot());
+        let mut renderer = ConsoleRenderer::new();
+        let (w, h) = (900u32, 520u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut hits = Vec::new();
+        renderer.render_to_bgra(&vm, w as f32, h as f32, 1.0, &mut buf, w, h, &mut hits);
+
+        let theme_hit = hits
+            .iter()
+            .find(|hit| hit.action == ConsoleAction::ToggleTheme)
+            .expect("theme toggle hit");
+        for hit in &hits {
+            if matches!(hit.action, ConsoleAction::Nav(_) | ConsoleAction::OpenExplorer) {
+                let overlap_x = hit.x < theme_hit.x + theme_hit.w && hit.x + hit.w > theme_hit.x;
+                let overlap_y = hit.y < theme_hit.y + theme_hit.h && hit.y + hit.h > theme_hit.y;
+                assert!(!(overlap_x && overlap_y), "sidebar hit {:?} overlaps theme button", hit.action);
+            }
+        }
+    }
+
+    #[test]
+    fn v351_fedora_kde_assets_and_shortcuts_consistent() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let pack = root.join("linux").join("fedora-kde");
+        assert!(root.join("desktop-rust/icons/icon.png").is_file());
+
+        let install = std::fs::read_to_string(pack.join("install-fedora-kde.sh")).unwrap();
+        assert!(install.contains("desktop-rust/icons/icon.png"));
+        assert!(!install.contains("assets/icon/app_icon.png"));
+        assert!(install.contains("kdotool"));
+        assert!(install.contains("/KWin reconfigure"));
+
+        let uninstall = std::fs::read_to_string(pack.join("uninstall-fedora-kde.sh")).unwrap();
+        assert!(uninstall.contains("kglobalshortcutsrc"));
+        assert!(uninstall.contains("/KWin reconfigure"));
+
+        let kksrc = std::fs::read_to_string(pack.join("kwin/awaken-kde-shortcuts.kksrc")).unwrap();
+        assert!(kksrc.contains("[awaken-desktop.desktop][Global Shortcuts]"));
+        assert!(!kksrc.contains("[awaken-console.desktop]"));
+
+        let colors = std::fs::read_to_string(pack.join("themes/AwakenObsidianCarbon.colors")).unwrap();
+        assert!(colors.contains("BackgroundNormal=14,14,17"));
+        assert!(colors.contains("BackgroundNormal=34,197,94"));
+        assert!(colors.contains("ForegroundInactive=145,145,155"));
+        assert!(!colors.contains("113,113,122"));
+
+        for rel in [
+            "install-fedora-kde.sh",
+            "uninstall-fedora-kde.sh",
+            "awaken-desktop.desktop",
+            "awaken-explorer.desktop",
+            "kwin/awaken-kde-shortcuts.kksrc",
+            "kwin/awaken-window-rules.kwinrule",
+            "systemd/awaken-desktop.service",
+            "themes/AwakenObsidianCarbon.colors",
+            "README.md",
+        ] {
+            let bytes = std::fs::read(pack.join(rel)).unwrap();
+            assert!(!bytes.contains(&b'\r'), "{rel} must use LF line endings");
+        }
+    }
 }

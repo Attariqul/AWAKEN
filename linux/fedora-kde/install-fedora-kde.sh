@@ -27,6 +27,10 @@ for rt in playerctl wl-clipboard kdialog; do
     sudo dnf install -y "$rt" || true
   fi
 done
+if ! command -v kdotool >/dev/null 2>&1; then
+  echo "    Catatan: kdotool belum terinstal (opsional untuk integrasi daftar jendela KDE)."
+  echo "    Instal dengan: cargo install kdotool  (atau melalui COPR kdotool)"
+fi
 
 echo "==> [2/6] Membangun binary Rust release..."
 if ! command -v cargo >/dev/null 2>&1; then
@@ -44,11 +48,15 @@ done
 echo "==> [4/6] Memasang binary, ikon, dan .desktop entry..."
 mkdir -p "$BIN_DIR" "$APPS_DIR" "$COLORS_DIR" "$ICONS_DIR" "$SYSTEMD_DIR"
 install -m 0755 "${REPO_ROOT}/desktop-rust/target/release/awaken-desktop" "${BIN_DIR}/awaken-desktop"
-if [ -f "${REPO_ROOT}/assets/icon/app_icon.png" ]; then
-  install -m 0644 "${REPO_ROOT}/assets/icon/app_icon.png" "${ICONS_DIR}/awaken-desktop.png"
+if [ -f "${REPO_ROOT}/desktop-rust/icons/icon.png" ]; then
+  install -m 0644 "${REPO_ROOT}/desktop-rust/icons/icon.png" "${ICONS_DIR}/awaken-desktop.png"
 fi
-install -m 0644 "${SCRIPT_DIR}/awaken-desktop.desktop" "${APPS_DIR}/awaken-desktop.desktop"
-install -m 0644 "${SCRIPT_DIR}/awaken-explorer.desktop" "${APPS_DIR}/awaken-explorer.desktop"
+sed "s|^Exec=awaken-desktop|Exec=${BIN_DIR}/awaken-desktop|" \
+  "${SCRIPT_DIR}/awaken-desktop.desktop" > "${APPS_DIR}/awaken-desktop.desktop"
+chmod 0644 "${APPS_DIR}/awaken-desktop.desktop"
+sed "s|^Exec=awaken-desktop|Exec=${BIN_DIR}/awaken-desktop|" \
+  "${SCRIPT_DIR}/awaken-explorer.desktop" > "${APPS_DIR}/awaken-explorer.desktop"
+chmod 0644 "${APPS_DIR}/awaken-explorer.desktop"
 update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 
 echo "==> [5/6] Menerapkan tema Obsidian Carbon, KWin rules, dan global shortcuts..."
@@ -88,24 +96,26 @@ if command -v kwriteconfig6 >/dev/null 2>&1; then
   kwriteconfig6 --file kwinrulesrc --group "awaken-explorer" --key placementrule 3
 
   # Global shortcuts (via wrapper .desktop entries in ~/.local/share/applications)
-  cat > "${APPS_DIR}/awaken-launcher.desktop" <<'EOF'
+  cat > "${APPS_DIR}/awaken-launcher.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=AWAKEN Quick Launcher
-Exec=awaken-desktop --toggle-launcher
+Exec=${BIN_DIR}/awaken-desktop --toggle-launcher
 NoDisplay=true
 EOF
-  cat > "${APPS_DIR}/awaken-start-menu.desktop" <<'EOF'
+  cat > "${APPS_DIR}/awaken-start-menu.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=AWAKEN Start Menu
-Exec=awaken-desktop --toggle-start-menu
+Exec=${BIN_DIR}/awaken-desktop --toggle-start-menu
 NoDisplay=true
 EOF
   kwriteconfig6 --file kglobalshortcutsrc --group "awaken-launcher.desktop" --key "_launch" "Alt+Space,Alt+Space,Toggle AWAKEN Quick Launcher"
   kwriteconfig6 --file kglobalshortcutsrc --group "awaken-start-menu.desktop" --key "_launch" "Meta+Shift+A,Meta+Shift+A,Toggle AWAKEN Start Menu"
   kwriteconfig6 --file kglobalshortcutsrc --group "awaken-desktop.desktop" --key "_launch" "Meta+Ctrl+A,Meta+Ctrl+A,Toggle AWAKEN Console"
   kwriteconfig6 --file kglobalshortcutsrc --group "awaken-explorer.desktop" --key "_launch" "Meta+E,Meta+E,Open AWAKEN File Explorer"
+  qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+  kbuildsycoca6 >/dev/null 2>&1 || true
 fi
 
 echo "==> [6/6] Mengaktifkan layanan systemd --user..."

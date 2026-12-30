@@ -310,6 +310,7 @@ pub fn extract_zip_entries(
             std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
             continue;
         }
+        let remaining = max_total_bytes.saturating_sub(total_bytes);
         if total_bytes.saturating_add(entry.size()) > max_total_bytes {
             return Err("Ukuran ekstraksi melebihi batas keamanan.".into());
         }
@@ -317,7 +318,16 @@ pub fn extract_zip_entries(
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
-        let copied = std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+        let mut limited = std::io::Read::take(&mut entry, remaining.saturating_add(1));
+        let copied = std::io::copy(&mut limited, &mut out_file).map_err(|e| e.to_string())?;
+        if copied > remaining {
+            drop(out_file);
+            let _ = std::fs::remove_file(&out_path);
+            return Err(format!(
+                "Ukuran hasil ekstrak melebihi batas {} byte",
+                max_total_bytes
+            ));
+        }
         total_bytes = total_bytes.saturating_add(copied);
         extracted += 1;
     }

@@ -87,6 +87,11 @@ impl TaskbarViewModel {
     pub fn hovered_app_key(&self, hits: &[TaskbarHit]) -> Option<String> {
         let (px, py) = self.hover_pos?;
         match hit_test(hits, px, py) {
+            Some(TaskbarAction::StartConsole) => Some("__start".into()),
+            Some(TaskbarAction::OpenExplorer) => Some("__exp".into()),
+            Some(TaskbarAction::Search) => Some("__search".into()),
+            Some(TaskbarAction::Notifications) => Some("__notif".into()),
+            Some(TaskbarAction::ToggleMute) => Some("__vol".into()),
             Some(TaskbarAction::AppClick(k)) => Some(k),
             _ => None,
         }

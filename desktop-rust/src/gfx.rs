@@ -59,6 +59,29 @@ impl Rgba {
     }
 }
 
+/// Relative luminance per WCAG 2.x (sRGB linearization).
+#[cfg(test)]
+pub fn relative_luminance(c: Rgba) -> f32 {
+    fn channel(v: u8) -> f32 {
+        let s = v as f32 / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+}
+
+/// Contrast ratio between two opaque colors per WCAG 2.x (`1.0..=21.0`).
+#[cfg(test)]
+pub fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ThemePalette {
     pub is_dark: bool,
@@ -93,14 +116,14 @@ impl ThemePalette {
             border: Rgba::hex(0x232328, 255),
             border_strong: Rgba::hex(0x32323A, 255),
             primary: Rgba::hex(0xFAFAFA, 255),
-            primary_soft: Rgba::hex(0x1F1F24, 255),
+            primary_soft: Rgba::hex(0x232328, 255),
             accent: Rgba::hex(0x22C55E, 255),
             accent_soft: Rgba::hex(0x0E2419, 255),
             warning: Rgba::hex(0xF59E0B, 255),
-            danger: Rgba::hex(0xEF4444, 255),
+            danger: Rgba::hex(0xF87171, 255),
             text_primary: Rgba::hex(0xFAFAFA, 255),
-            text_secondary: Rgba::hex(0xA1A1AA, 255),
-            text_muted: Rgba::hex(0x71717A, 255),
+            text_secondary: Rgba::hex(0xB4B4BC, 255),
+            text_muted: Rgba::hex(0x91919B, 255),
             sidebar: Rgba::hex(0x09090B, 255),
             notch_bg: Rgba::hex(0x09090B, 250),
             notch_border: Rgba::hex(0x26262C, 220),
@@ -118,13 +141,13 @@ impl ThemePalette {
             border_strong: Rgba::hex(0xD4D4D8, 255),
             primary: Rgba::hex(0x09090B, 255),
             primary_soft: Rgba::hex(0xE4E4E7, 255),
-            accent: Rgba::hex(0x16A34A, 255),
+            accent: Rgba::hex(0x146C34, 255),
             accent_soft: Rgba::hex(0xDCFCE7, 255),
-            warning: Rgba::hex(0xD97706, 255),
-            danger: Rgba::hex(0xDC2626, 255),
+            warning: Rgba::hex(0x9A4507, 255),
+            danger: Rgba::hex(0xB91C1C, 255),
             text_primary: Rgba::hex(0x09090B, 255),
-            text_secondary: Rgba::hex(0x52525B, 255),
-            text_muted: Rgba::hex(0x71717A, 255),
+            text_secondary: Rgba::hex(0x3F3F46, 255),
+            text_muted: Rgba::hex(0x5A5A64, 255),
             sidebar: Rgba::hex(0xF4F4F5, 255),
             notch_bg: Rgba::hex(0x09090B, 248),
             notch_border: Rgba::hex(0x27272A, 210),

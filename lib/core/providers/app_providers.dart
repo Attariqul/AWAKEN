@@ -38,6 +38,7 @@ import '../../sync/lan_sync_server.dart';
 import '../../sync/lww_merger.dart';
 
 const String _kQuietHoursMetaKey = 'quiet_hours_config';
+const String _kThemeModeMetaKey = 'theme_mode';
 
 /// Root providers yang dapat di-override pada `main.dart` maupun pengujian widget.
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
@@ -185,7 +186,40 @@ final lanDiscoveryServiceProvider = Provider<LanDiscoveryService>((ref) {
 // UI & Sync Runtime State Providers
 // ---------------------------------------------------------------------------
 
-final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.dark);
+class ThemeModeNotifier extends StateNotifier<ThemeMode> {
+  ThemeModeNotifier(this._db) : super(ThemeMode.dark) {
+    unawaited(_load());
+  }
+
+  final AppDatabase _db;
+  bool _userChanged = false;
+
+  Future<void> _load() async {
+    final raw = await _db.getMeta(_kThemeModeMetaKey);
+    if (!mounted || _userChanged || raw == null) return;
+    final loaded = raw == 'light' ? ThemeMode.light : ThemeMode.dark;
+    if (state != loaded) {
+      state = loaded;
+    }
+  }
+
+  Future<void> setMode(ThemeMode mode) async {
+    _userChanged = true;
+    state = mode;
+    await _db.setMeta(
+      _kThemeModeMetaKey,
+      mode == ThemeMode.light ? 'light' : 'dark',
+    );
+  }
+
+  Future<void> toggle() =>
+      setMode(state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
+}
+
+final themeModeProvider =
+    StateNotifierProvider<ThemeModeNotifier, ThemeMode>((ref) {
+  return ThemeModeNotifier(ref.watch(appDatabaseProvider));
+});
 
 final syncHostActiveProvider = StateProvider<bool>((ref) => false);
 

@@ -86,7 +86,66 @@ impl StartMenuRenderer {
         let bg = if is_dark { Rgba::hex(0x09090B, 255) } else { Rgba::hex(0xFAFAFA, 255) };
         let mut c = Canvas::new(&mut pm, dpi);
         c.fill_all(bg);
-        c.stroke_rrect(0.75, 0.75, START_W - 1.5, START_H - 1.5, 12.0, 1.2, pal.border_strong);
+
+        // Virtualized scrollable app list rendered FIRST so scrolled rows clip cleanly behind top chrome & power footer.
+        let list_y = 142.0;
+        let list_h = START_H - list_y - FOOTER_H - 4.0;
+        let tokens: Vec<String> = query.split_whitespace().map(|s| s.to_ascii_lowercase()).collect();
+        let filtered: Vec<(usize, &StartAppEntry)> = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| tokens.iter().all(|t| a.name_lower.contains(t)))
+            .collect();
+
+        if filtered.is_empty() {
+            c.draw_text_centered(&mut self.fonts, "Aplikasi tidak ditemukan.", START_W * 0.5, list_y + 90.0, FontFace::InterMed, 11.5, pal.text_muted);
+        } else {
+            let start = (scroll_y / ROW_H).floor().max(0.0) as usize;
+            let count = ((list_h / ROW_H).ceil() as usize) + 1;
+            let end = (start + count).min(filtered.len());
+            for row_i in start..end {
+                let (orig_idx, app) = filtered[row_i];
+                let ry = list_y + row_i as f32 * ROW_H - scroll_y;
+                if ry + ROW_H < list_y || ry > list_y + list_h {
+                    continue;
+                }
+                let hy0 = ry.max(list_y);
+                let hy1 = (ry + ROW_H).min(list_y + list_h);
+                let clamped_h = hy1 - hy0;
+                let hov = clamped_h > 0.0 && point_in(hover_pos, 10.0, hy0, START_W - 20.0, clamped_h);
+                if hov {
+                    c.fill_rrect(10.0, ry + 1.0, START_W - 20.0, ROW_H - 2.0, 7.0, pal.surface_elevated);
+                }
+                let badge = app.name.chars().next().unwrap_or('A').to_uppercase().to_string();
+                c.fill_rrect(18.0, ry + 5.0, 20.0, 20.0, 5.0, pal.surface);
+                c.stroke_rrect(18.0, ry + 5.0, 20.0, 20.0, 5.0, 0.7, pal.border);
+                c.draw_text_centered(&mut self.fonts, &badge, 28.0, ry + 18.5, FontFace::GeistSemi, 9.5, pal.text_primary);
+                c.draw_text_ellipsized(&mut self.fonts, &app.name, 46.0, ry + 19.0, FontFace::InterMed, 11.5, START_W - 70.0, pal.text_primary);
+                if clamped_h > 0.0 {
+                    hits.push(StartMenuHit {
+                        x: 10.0,
+                        y: hy0,
+                        w: START_W - 20.0,
+                        h: clamped_h,
+                        action: StartMenuAction::LaunchApp(orig_idx),
+                    });
+                }
+            }
+            let total_rows_h = filtered.len() as f32 * ROW_H;
+            if total_rows_h > list_h {
+                let track_x = START_W - 6.0;
+                let track_y = list_y + 2.0;
+                let track_h = (list_h - 4.0).max(16.0);
+                let thumb_h = (track_h * (list_h / total_rows_h)).clamp(24.0, track_h);
+                let max_s = (total_rows_h - list_h).max(1.0);
+                let frac = (scroll_y / max_s).clamp(0.0, 1.0);
+                let thumb_y = track_y + (track_h - thumb_h) * frac;
+                c.fill_rrect(track_x, thumb_y, 3.0, thumb_h, 1.5, pal.border_strong.with_alpha(200));
+            }
+        }
+
+        // Opaque top chrome covering any scrolled rows above `list_y`
+        c.fill_rrect(0.0, 0.0, START_W, list_y, 0.0, bg);
 
         // Search box
         c.fill_rrect(14.0, 14.0, START_W - 28.0, 36.0, 9.0, pal.surface);
@@ -159,47 +218,6 @@ impl StartMenuRenderer {
             lx += 15.0;
         }
 
-        // Virtualized scrollable app list
-        let list_y = 142.0;
-        let list_h = START_H - list_y - FOOTER_H - 4.0;
-        let tokens: Vec<String> = query.split_whitespace().map(|s| s.to_ascii_lowercase()).collect();
-        let filtered: Vec<(usize, &StartAppEntry)> = apps
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| tokens.iter().all(|t| a.name_lower.contains(t)))
-            .collect();
-
-        if filtered.is_empty() {
-            c.draw_text_centered(&mut self.fonts, "Aplikasi tidak ditemukan.", START_W * 0.5, list_y + 90.0, FontFace::InterMed, 11.5, pal.text_muted);
-        } else {
-            let start = (scroll_y / ROW_H).floor().max(0.0) as usize;
-            let count = ((list_h / ROW_H).ceil() as usize) + 1;
-            let end = (start + count).min(filtered.len());
-            for row_i in start..end {
-                let (orig_idx, app) = filtered[row_i];
-                let ry = list_y + row_i as f32 * ROW_H - scroll_y;
-                if ry + ROW_H < list_y || ry > list_y + list_h {
-                    continue;
-                }
-                let hov = point_in(hover_pos, 10.0, ry.max(list_y), START_W - 20.0, ROW_H);
-                if hov {
-                    c.fill_rrect(10.0, ry + 1.0, START_W - 20.0, ROW_H - 2.0, 7.0, pal.surface_elevated);
-                }
-                let badge = app.name.chars().next().unwrap_or('A').to_uppercase().to_string();
-                c.fill_rrect(18.0, ry + 5.0, 20.0, 20.0, 5.0, pal.surface);
-                c.stroke_rrect(18.0, ry + 5.0, 20.0, 20.0, 5.0, 0.7, pal.border);
-                c.draw_text_centered(&mut self.fonts, &badge, 28.0, ry + 18.5, FontFace::GeistSemi, 9.5, pal.text_primary);
-                c.draw_text_ellipsized(&mut self.fonts, &app.name, 46.0, ry + 19.0, FontFace::InterMed, 11.5, START_W - 70.0, pal.text_primary);
-                hits.push(StartMenuHit {
-                    x: 10.0,
-                    y: ry.max(list_y),
-                    w: START_W - 20.0,
-                    h: ROW_H,
-                    action: StartMenuAction::LaunchApp(orig_idx),
-                });
-            }
-        }
-
         // Power Footer
         let fy = START_H - FOOTER_H;
         c.fill_rrect(1.0, fy, START_W - 2.0, FOOTER_H - 1.0, 0.0, pal.sidebar);
@@ -237,6 +255,9 @@ impl StartMenuRenderer {
             hits.push(StartMenuHit { x: bx, y: fy + 8.0, w: 30.0, h: 32.0, action: act });
             bx += 34.0;
         }
+
+        // Stroke outer border last so top chrome & footer never paint over it.
+        c.stroke_rrect(0.75, 0.75, START_W - 1.5, START_H - 1.5, 12.0, 1.2, pal.border_strong);
 
         copy_premul_rgba_to_bgra(pm.data(), dst_bgra);
         self.pixmap = Some(pm);
@@ -285,6 +306,9 @@ mod host {
         BeginPaint, BitBlt, EndPaint, GetDC, PAINTSTRUCT, ReleaseDC, SRCCOPY, ValidateRect,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
         GetMessageW, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
@@ -294,6 +318,7 @@ mod host {
         WS_EX_TOPMOST, WS_POPUP,
     };
 
+    const WM_MOUSELEAVE: u32 = 0x02A3;
     static START_HWND: AtomicIsize = AtomicIsize::new(0);
 
     struct State {
@@ -303,6 +328,7 @@ mod host {
         scroll_y: f32,
         confirm_power: Option<&'static str>,
         hover_pos: Option<(f32, f32)>,
+        tracking_mouse: bool,
         renderer: StartMenuRenderer,
         dib: Option<win_sys::DibSurface>,
         hits: Vec<StartMenuHit>,
@@ -381,9 +407,27 @@ mod host {
             }
             WM_MOUSEMOVE => {
                 if let Ok(mut st) = c.try_borrow_mut() {
+                    if !st.tracking_mouse {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        TrackMouseEvent(&mut tme);
+                        st.tracking_mouse = true;
+                    }
                     let lx = (lparam & 0xFFFF) as i16 as f32 / st.dpi.max(1.0);
                     let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32 / st.dpi.max(1.0);
                     st.hover_pos = Some((lx, ly));
+                    st.render();
+                }
+                0
+            }
+            WM_MOUSELEAVE => {
+                if let Ok(mut st) = c.try_borrow_mut() {
+                    st.tracking_mouse = false;
+                    st.hover_pos = None;
                     st.render();
                 }
                 0
@@ -452,6 +496,15 @@ mod host {
                     match wparam as u32 {
                         0x1B => close_now = true,
                         0x08 => { st.query.pop(); st.scroll_y = 0.0; st.render(); }
+                        0x0D => {
+                            if !st.query.trim().is_empty() {
+                                let tokens: Vec<String> = st.query.split_whitespace().map(|s| s.to_ascii_lowercase()).collect();
+                                if let Some(app) = st.apps.iter().find(|a| tokens.iter().all(|t| a.name_lower.contains(t))) {
+                                    let _ = win_sys::shell_open(&app.target_path.to_string_lossy());
+                                    close_now = true;
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -529,7 +582,7 @@ mod host {
             let apps = crate::file_index::scan_start_menu_apps();
             let st = State {
                 core, apps, query: String::new(), scroll_y: 0.0, confirm_power: None,
-                hover_pos: None, renderer: StartMenuRenderer::new(), dib: None,
+                hover_pos: None, tracking_mouse: false, renderer: StartMenuRenderer::new(), dib: None,
                 hits: Vec::with_capacity(48), dpi, is_dark, hwnd,
             };
             let raw = Box::into_raw(Box::new(RefCell::new(st)));

@@ -23,20 +23,36 @@ IconData aiProviderIconData(AiProviderId provider) {
   }
 }
 
-Color aiProviderAccentColor(AiProviderId provider) {
+Color aiProviderAccentColor(AiProviderId provider, {bool isDark = true}) {
+  if (isDark) {
+    switch (provider) {
+      case AiProviderId.openrouter:
+        return const Color(0xFF818CF8);
+      case AiProviderId.deepseek:
+        return const Color(0xFF38BDF8);
+      case AiProviderId.openaiAdmin:
+        return const Color(0xFF34D399);
+      case AiProviderId.anthropicAdmin:
+        return const Color(0xFFFBBF24);
+      case AiProviderId.groq:
+        return const Color(0xFFFB923C);
+      case AiProviderId.gemini:
+        return const Color(0xFF60A5FA);
+    }
+  }
   switch (provider) {
     case AiProviderId.openrouter:
-      return const Color(0xFF818CF8);
+      return const Color(0xFF4F46E5);
     case AiProviderId.deepseek:
-      return const Color(0xFF38BDF8);
+      return const Color(0xFF0369A1);
     case AiProviderId.openaiAdmin:
-      return const Color(0xFF34D399);
+      return const Color(0xFF146C34);
     case AiProviderId.anthropicAdmin:
-      return const Color(0xFFFBBF24);
+      return const Color(0xFF9A4507);
     case AiProviderId.groq:
-      return const Color(0xFFFB923C);
+      return const Color(0xFFC2410C);
     case AiProviderId.gemini:
-      return const Color(0xFF60A5FA);
+      return const Color(0xFF1D4ED8);
   }
 }
 
@@ -171,6 +187,7 @@ class _AiTokensScreenState extends ConsumerState<AiTokensScreen> {
             onPressed: () => Navigator.of(ctx).pop(true),
             style: FilledButton.styleFrom(
               backgroundColor: context.tokens.danger,
+              foregroundColor: Colors.white,
             ),
             child: const Text('Hapus'),
           ),
@@ -584,7 +601,7 @@ class _AiAccountCard extends StatelessWidget {
     final t = context.tokens;
     final a = item.account;
     final latest = item.latest;
-    final providerColor = aiProviderAccentColor(a.provider);
+    final providerColor = aiProviderAccentColor(a.provider, isDark: t.isDark);
     final isError = latest?.status == 'error';
     final pct = latest?.remainingPct;
     final isLow = pct != null && pct <= a.alertThresholdPct;

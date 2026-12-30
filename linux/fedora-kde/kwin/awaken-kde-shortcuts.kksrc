@@ -4,7 +4,7 @@ _launch=Alt+Space,Alt+Space,Toggle AWAKEN Quick Launcher
 [awaken-start-menu.desktop][Global Shortcuts]
 _launch=Meta+Shift+A,Meta+Shift+A,Toggle AWAKEN Start Menu
 
-[awaken-console.desktop][Global Shortcuts]
+[awaken-desktop.desktop][Global Shortcuts]
 _launch=Meta+Ctrl+A,Meta+Ctrl+A,Toggle AWAKEN Console
 
 [awaken-explorer.desktop][Global Shortcuts]

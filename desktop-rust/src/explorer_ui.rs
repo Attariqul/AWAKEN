@@ -214,14 +214,26 @@ impl ExplorerViewModel {
 }
 
 fn kind_icon(kind: FileKind, pal: &ThemePalette) -> (IconKind, Rgba) {
-    match kind {
-        FileKind::Folder => (IconKind::Folder, pal.text_primary),
-        FileKind::Code => (IconKind::FileCode, Rgba::hex(0x60A5FA, 255)),
-        FileKind::Image => (IconKind::FileImage, Rgba::hex(0x34D399, 255)),
-        FileKind::Audio => (IconKind::FileAudio, Rgba::hex(0xF59E0B, 255)),
-        FileKind::Archive => (IconKind::FileArchive, Rgba::hex(0xA78BFA, 255)),
-        FileKind::Document => (IconKind::FileGeneric, pal.text_secondary),
-        FileKind::Other => (IconKind::FileGeneric, pal.text_muted),
+    if pal.is_dark {
+        match kind {
+            FileKind::Folder => (IconKind::Folder, pal.text_primary),
+            FileKind::Code => (IconKind::FileCode, Rgba::hex(0x60A5FA, 255)),
+            FileKind::Image => (IconKind::FileImage, Rgba::hex(0x34D399, 255)),
+            FileKind::Audio => (IconKind::FileAudio, Rgba::hex(0xF59E0B, 255)),
+            FileKind::Archive => (IconKind::FileArchive, Rgba::hex(0xA78BFA, 255)),
+            FileKind::Document => (IconKind::FileGeneric, pal.text_secondary),
+            FileKind::Other => (IconKind::FileGeneric, pal.text_muted),
+        }
+    } else {
+        match kind {
+            FileKind::Folder => (IconKind::Folder, pal.text_primary),
+            FileKind::Code => (IconKind::FileCode, Rgba::hex(0x1D4ED8, 255)),
+            FileKind::Image => (IconKind::FileImage, Rgba::hex(0x047857, 255)),
+            FileKind::Audio => (IconKind::FileAudio, Rgba::hex(0xB45309, 255)),
+            FileKind::Archive => (IconKind::FileArchive, Rgba::hex(0x6D28D9, 255)),
+            FileKind::Document => (IconKind::FileGeneric, pal.text_secondary),
+            FileKind::Other => (IconKind::FileGeneric, pal.text_muted),
+        }
     }
 }
 
@@ -412,39 +424,99 @@ impl ExplorerRenderer {
             c.draw_text_ellipsized(&mut self.fonts, &txt, addr_x + 10.0, by + 18.0, FontFace::InterReg, 11.2, addr_w - 20.0, pal.text_primary);
         } else {
             let segs = split_breadcrumbs(&cur.path);
+            let avail_w = (addr_w - 16.0).max(40.0);
+            let seg_widths: Vec<f32> = segs
+                .iter()
+                .map(|s| (self.fonts.measure(&s.label, FontFace::InterMed, 11.0) + 12.0).min(150.0))
+                .collect();
+            let chev_w = 12.0;
+            let total_w: f32 = seg_widths.iter().sum::<f32>()
+                + segs.len().saturating_sub(1) as f32 * chev_w;
+
+            // Render entries: Some(seg_idx) or None for "…" ellipsis
+            let display_items: Vec<Option<usize>> = if total_w <= avail_w || segs.len() <= 1 {
+                (0..segs.len()).map(Some).collect()
+            } else {
+                let ell_w = 22.0;
+                let last_idx = segs.len() - 1;
+                let mut trailing = vec![last_idx];
+                let mut used = seg_widths[last_idx];
+                let first_w = seg_widths[0];
+                let keep_first = first_w + chev_w + ell_w + chev_w + used <= avail_w;
+                let base_overhead = if keep_first {
+                    first_w + chev_w + ell_w + chev_w
+                } else {
+                    ell_w + chev_w
+                };
+                for idx in (1..last_idx).rev() {
+                    let add = seg_widths[idx] + chev_w;
+                    if base_overhead + used + add <= avail_w {
+                        used += add;
+                        trailing.push(idx);
+                    } else {
+                        break;
+                    }
+                }
+                trailing.reverse();
+                let mut items = Vec::with_capacity(trailing.len() + 2);
+                if keep_first {
+                    items.push(Some(0));
+                }
+                items.push(None);
+                for idx in trailing {
+                    items.push(Some(idx));
+                }
+                items
+            };
+
             let mut sx = addr_x + 8.0;
-            for (idx, seg) in segs.iter().enumerate() {
-                if idx > 0 {
+            let max_x = addr_x + addr_w - 8.0;
+            for (pos, item) in display_items.iter().enumerate() {
+                if pos > 0 {
                     c.draw_icon(IconKind::ChevronRight, sx + 4.0, by + 14.0, 9.0, pal.text_muted);
                     sx += 11.0;
                 }
-                let tw = (self.fonts.measure(&seg.label, FontFace::InterMed, 11.0) + 12.0).min(150.0);
-                if sx + tw > addr_x + addr_w - 8.0 {
-                    break;
+                match *item {
+                    None => {
+                        c.draw_text(&mut self.fonts, "…", sx + 4.0, by + 17.5, FontFace::InterMed, 11.0, pal.text_muted);
+                        sx += 22.0;
+                    }
+                    Some(idx) => {
+                        let seg = &segs[idx];
+                        let is_last = idx + 1 == segs.len();
+                        let raw_w = seg_widths[idx];
+                        let tw = if is_last {
+                            raw_w.min((max_x - sx).max(36.0))
+                        } else {
+                            raw_w
+                        };
+                        if sx + tw > max_x + 0.5 && !is_last {
+                            continue;
+                        }
+                        let shov = point_in(vm.hover_pos, sx, by + 3.0, tw, 22.0);
+                        if shov {
+                            c.fill_rrect(sx, by + 3.0, tw, 22.0, 5.0, pal.surface_elevated);
+                        }
+                        c.draw_text_ellipsized(
+                            &mut self.fonts,
+                            &seg.label,
+                            sx + 6.0,
+                            by + 17.5,
+                            if is_last { FontFace::InterSemi } else { FontFace::InterMed },
+                            11.0,
+                            (tw - 10.0).max(16.0),
+                            if is_last { pal.text_primary } else { pal.text_secondary },
+                        );
+                        hits.push(ExplorerHit {
+                            x: sx,
+                            y: by + 2.0,
+                            w: tw,
+                            h: 24.0,
+                            action: ExplorerAction::NavigatePath(seg.path.clone()),
+                        });
+                        sx += tw + 1.0;
+                    }
                 }
-                let shov = point_in(vm.hover_pos, sx, by + 3.0, tw, 22.0);
-                if shov {
-                    c.fill_rrect(sx, by + 3.0, tw, 22.0, 5.0, pal.surface_elevated);
-                }
-                let is_last = idx + 1 == segs.len();
-                c.draw_text_ellipsized(
-                    &mut self.fonts,
-                    &seg.label,
-                    sx + 6.0,
-                    by + 17.5,
-                    if is_last { FontFace::InterSemi } else { FontFace::InterMed },
-                    11.0,
-                    tw - 10.0,
-                    if is_last { pal.text_primary } else { pal.text_secondary },
-                );
-                hits.push(ExplorerHit {
-                    x: sx,
-                    y: by + 2.0,
-                    w: tw,
-                    h: 24.0,
-                    action: ExplorerAction::NavigatePath(seg.path.clone()),
-                });
-                sx += tw + 1.0;
             }
         }
 
@@ -619,40 +691,7 @@ impl ExplorerRenderer {
         let col_size_w = 96.0;
         let col_name_w = (list_w - col_date_w - col_kind_w - col_size_w - 28.0).max(120.0);
 
-        // Column header bar
-        c.fill_rrect(list_x, body_y, list_w, HEADER_H, 0.0, pal.surface);
-        c.draw_line(list_x, body_y + HEADER_H - 0.5, logical_w, body_y + HEADER_H - 0.5, 1.0, pal.border);
-        let headers = [
-            ("Nama", SortColumn::Name, list_x + 14.0, col_name_w),
-            ("Diubah", SortColumn::Modified, list_x + 14.0 + col_name_w, col_date_w),
-            ("Tipe", SortColumn::Kind, list_x + 14.0 + col_name_w + col_date_w, col_kind_w),
-            ("Ukuran", SortColumn::Size, list_x + 14.0 + col_name_w + col_date_w + col_kind_w, col_size_w),
-        ];
-        for (lbl, col, hx, hw) in headers {
-            let arrow = if cur.sort_col == col {
-                if cur.sort_order == SortOrder::Asc { " ↑" } else { " ↓" }
-            } else {
-                ""
-            };
-            c.draw_text(
-                &mut self.fonts,
-                &format!("{lbl}{arrow}"),
-                hx + 4.0,
-                body_y + 19.0,
-                FontFace::InterSemi,
-                10.2,
-                if cur.sort_col == col { pal.text_primary } else { pal.text_muted },
-            );
-            hits.push(ExplorerHit {
-                x: hx,
-                y: body_y,
-                w: hw,
-                h: HEADER_H,
-                action: ExplorerAction::SortBy(col),
-            });
-        }
-
-        // Virtualized rows
+        // Virtualized rows rendered BEFORE opaque column header & status bar so scrolled rows never bleed.
         let rows_y = body_y + HEADER_H;
         let rows_h = (body_h - HEADER_H).max(1.0);
         if let Some(ref err) = cur.error_msg {
@@ -676,8 +715,11 @@ impl ExplorerRenderer {
                 if ry + ROW_H < rows_y || ry > rows_y + rows_h {
                     continue;
                 }
+                let hy0 = ry.max(rows_y);
+                let hy1 = (ry + ROW_H).min(rows_y + rows_h);
+                let clamped_h = hy1 - hy0;
                 let selected = cur.selected.contains(&entry.path);
-                let hov = point_in(vm.hover_pos, list_x, ry.max(rows_y), list_w, ROW_H);
+                let hov = clamped_h > 0.0 && point_in(vm.hover_pos, list_x, hy0, list_w, clamped_h);
                 if selected {
                     c.fill_rrect(list_x + 6.0, ry + 1.0, list_w - 12.0, ROW_H - 2.0, 6.0, pal.surface_elevated);
                     c.stroke_rrect(list_x + 6.0, ry + 1.0, list_w - 12.0, ROW_H - 2.0, 6.0, 0.7, pal.border_strong);
@@ -729,14 +771,60 @@ impl ExplorerRenderer {
                     10.2,
                     pal.text_muted,
                 );
-                hits.push(ExplorerHit {
-                    x: list_x,
-                    y: ry.max(rows_y),
-                    w: list_w,
-                    h: ROW_H,
-                    action: ExplorerAction::SelectRow(idx),
-                });
+                if clamped_h > 0.0 {
+                    hits.push(ExplorerHit {
+                        x: list_x,
+                        y: hy0,
+                        w: list_w,
+                        h: clamped_h,
+                        action: ExplorerAction::SelectRow(idx),
+                    });
+                }
             }
+            let total_rows_h = cur.visible_entries.len() as f32 * ROW_H;
+            if total_rows_h > rows_h {
+                let track_x = list_x + list_w - 5.0;
+                let track_y = rows_y + 4.0;
+                let track_h = (rows_h - 8.0).max(16.0);
+                let thumb_h = (track_h * (rows_h / total_rows_h)).clamp(24.0, track_h);
+                let max_s = (total_rows_h - rows_h).max(1.0);
+                let frac = (cur.scroll_y / max_s).clamp(0.0, 1.0);
+                let thumb_y = track_y + (track_h - thumb_h) * frac;
+                c.fill_rrect(track_x, thumb_y, 3.0, thumb_h, 1.5, pal.border_strong.with_alpha(200));
+            }
+        }
+
+        // Opaque column header bar painted after rows so scrolled items clip cleanly beneath it.
+        c.fill_rrect(list_x, body_y, list_w, HEADER_H, 0.0, pal.surface);
+        c.draw_line(list_x, body_y + HEADER_H - 0.5, logical_w, body_y + HEADER_H - 0.5, 1.0, pal.border);
+        let headers = [
+            ("Nama", SortColumn::Name, list_x + 14.0, col_name_w),
+            ("Diubah", SortColumn::Modified, list_x + 14.0 + col_name_w, col_date_w),
+            ("Tipe", SortColumn::Kind, list_x + 14.0 + col_name_w + col_date_w, col_kind_w),
+            ("Ukuran", SortColumn::Size, list_x + 14.0 + col_name_w + col_date_w + col_kind_w, col_size_w),
+        ];
+        for (lbl, col, hx, hw) in headers {
+            let arrow = if cur.sort_col == col {
+                if cur.sort_order == SortOrder::Asc { " ↑" } else { " ↓" }
+            } else {
+                ""
+            };
+            c.draw_text(
+                &mut self.fonts,
+                &format!("{lbl}{arrow}"),
+                hx + 4.0,
+                body_y + 19.0,
+                FontFace::InterSemi,
+                10.2,
+                if cur.sort_col == col { pal.text_primary } else { pal.text_muted },
+            );
+            hits.push(ExplorerHit {
+                x: hx,
+                y: body_y,
+                w: hw,
+                h: HEADER_H,
+                action: ExplorerAction::SortBy(col),
+            });
         }
 
         // ---- 5. Status Bar (28px) ----

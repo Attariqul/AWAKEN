@@ -137,6 +137,7 @@ mod tests {
         let loaded = crypto::read_peer_secret(&fallback, dev_id).expect("secret harus terbaca kembali");
         assert_eq!(loaded, secret);
         // When Windows Credential Manager succeeds, plaintext fallback JSON must NOT be created.
+        #[cfg(windows)]
         assert!(
             !fallback.exists(),
             "plaintext fallback JSON tidak boleh dibuat saat keyring sukses"
@@ -1839,7 +1840,8 @@ mod tests {
         }
         assert!(db.get_sync_logs(500).unwrap().len() <= 300);
 
-        // Registry NUL injection guard
+        // Registry NUL injection guard (Windows-only registry backend)
+        #[cfg(windows)]
         assert!(set_registry_app_banner("App\0Bad", true, true).is_err());
 
         // P0 #10: Console modal backdrop clears background hits
@@ -2001,7 +2003,11 @@ mod tests {
         assert_eq!(classify_file_kind(Path::new("main.rs"), false), FileKind::Code);
         assert_eq!(classify_file_kind(Path::new("dir"), true), FileKind::Folder);
 
-        let segs = split_breadcrumbs(Path::new(r"D:\laporan antigravity\projects\AWAKEN"));
+        #[cfg(windows)]
+        let sample_path = Path::new(r"D:\laporan antigravity\projects\AWAKEN");
+        #[cfg(not(windows))]
+        let sample_path = Path::new("/home/user/projects/AWAKEN");
+        let segs = split_breadcrumbs(sample_path);
         assert!(segs.len() >= 3);
         assert_eq!(segs.last().unwrap().label, "AWAKEN");
 

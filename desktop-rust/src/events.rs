@@ -1,7 +1,4 @@
-use crate::models::{
-    Alarm, IslandNotificationItem, MediaPrivacyStatus, NotchToastPayload, NotificationAccessInfo,
-    NotificationAppRule,
-};
+use crate::models::{Alarm, IslandNotificationItem, MediaPrivacyStatus, NotchToastPayload};
 use std::sync::{
     atomic::{AtomicIsize, Ordering},
     mpsc::{self, Receiver, Sender},
@@ -21,6 +18,9 @@ pub enum ShortcutAction {
     OpenNotifications,
     SnoozeAlarm,
     DismissAlarm,
+    OpenExplorer,
+    ToggleTaskbar,
+    OpenLauncher,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,28 +41,26 @@ pub enum HudKind {
     Brightness { pct: u8 },
     Charger { plugged: bool, battery_pct: Option<u8> },
     AudioDevice { name: String, is_bluetooth: bool, battery_pct: Option<u8> },
-    Download { name: String, bytes: u64, count: usize },
 }
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     DataChanged,
+    ScreenTimeUpdated,
     AiTokensUpdated,
     MediaPrivacyChanged(MediaPrivacyStatus),
     AlarmRing(Alarm),
     AlarmCleared(String),
-    NotificationAdded(IslandNotificationItem),
     NotificationsUpdated(Vec<IslandNotificationItem>),
     NotchToast(NotchToastPayload),
-    NotificationAccessChanged(NotificationAccessInfo),
-    NotificationRulesUpdated(Vec<NotificationAppRule>),
+    NotificationAccessChanged,
+    NotificationRulesUpdated,
     RemoteAlarmDismissed(String),
     RemoteDataUpdated,
     Shortcut(ShortcutAction),
-    OpenConsole(Option<ConsoleTab>),
     SettingsChanged,
-    VolumeKeyPressed(u32),
-    Hud(HudKind),
+    TaskbarSettingsChanged,
+    VolumeKeyPressed,
     DiscordJockie(crate::discord_jockie::DiscordJockieEvent),
     RequestExit,
 }
@@ -102,6 +100,8 @@ impl SubSlot {
 struct EventBusInner {
     island: SubSlot,
     console: SubSlot,
+    taskbar: SubSlot,
+    explorer: SubSlot,
 }
 
 #[derive(Clone)]
@@ -121,6 +121,8 @@ impl EventBus {
             inner: Arc::new(EventBusInner {
                 island: SubSlot::new(),
                 console: SubSlot::new(),
+                taskbar: SubSlot::new(),
+                explorer: SubSlot::new(),
             }),
         }
     }
@@ -156,9 +158,49 @@ impl EventBus {
         }
     }
 
+    pub fn subscribe_taskbar(&self) -> Receiver<AppEvent> {
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut g) = self.inner.taskbar.tx.lock() {
+            *g = Some(tx);
+        }
+        rx
+    }
+
+    pub fn set_taskbar_hwnd(&self, hwnd: isize) {
+        self.inner.taskbar.hwnd.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn unsubscribe_taskbar(&self) {
+        self.inner.taskbar.hwnd.store(0, Ordering::SeqCst);
+        if let Ok(mut g) = self.inner.taskbar.tx.lock() {
+            *g = None;
+        }
+    }
+
+    pub fn subscribe_explorer(&self) -> Receiver<AppEvent> {
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut g) = self.inner.explorer.tx.lock() {
+            *g = Some(tx);
+        }
+        rx
+    }
+
+    pub fn set_explorer_hwnd(&self, hwnd: isize) {
+        self.inner.explorer.hwnd.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn unsubscribe_explorer(&self) {
+        self.inner.explorer.hwnd.store(0, Ordering::SeqCst);
+        if let Ok(mut g) = self.inner.explorer.tx.lock() {
+            *g = None;
+        }
+    }
+
     pub fn emit(&self, event: AppEvent) {
         self.inner.island.send(&event);
         self.inner.console.send(&event);
+        self.inner.taskbar.send(&event);
+        self.inner.explorer.send(&event);
     }
 }
 

@@ -64,11 +64,11 @@ class AwakenTokens extends ThemeExtension<AwakenTokens> {
     accentSoft: Color(0xFF0E2419),
     warning: Color(0xFFF59E0B),
     warningSoft: Color(0xFF2B200B),
-    danger: Color(0xFFEF4444),
+    danger: Color(0xFFF87171),
     dangerSoft: Color(0xFF2A1416),
     textPrimary: Color(0xFFFAFAFA),
-    textSecondary: Color(0xFFA1A1AA),
-    textMuted: Color(0xFF71717A),
+    textSecondary: Color(0xFFB4B4BC),
+    textMuted: Color(0xFF91919B),
     heroStart: Color(0xFF1B1B20),
     heroEnd: Color(0xFF0E0E11),
     isDark: true,
@@ -84,15 +84,15 @@ class AwakenTokens extends ThemeExtension<AwakenTokens> {
     primary: Color(0xFF09090B),
     primarySoft: Color(0xFFE4E4E7),
     onPrimary: Color(0xFFFFFFFF),
-    accent: Color(0xFF16A34A),
+    accent: Color(0xFF146C34),
     accentSoft: Color(0xFFDCFCE7),
-    warning: Color(0xFFD97706),
+    warning: Color(0xFF9A4507),
     warningSoft: Color(0xFFFEF3C7),
-    danger: Color(0xFFDC2626),
+    danger: Color(0xFFB91C1C),
     dangerSoft: Color(0xFFFEE2E2),
     textPrimary: Color(0xFF09090B),
-    textSecondary: Color(0xFF52525B),
-    textMuted: Color(0xFF71717A),
+    textSecondary: Color(0xFF3F3F46),
+    textMuted: Color(0xFF5A5A64),
     heroStart: Color(0xFF18181B),
     heroEnd: Color(0xFF09090B),
     isDark: false,
@@ -204,6 +204,15 @@ extension AwakenThemeContext on BuildContext {
 
 /// Pembangun `ThemeData` Material 3 yang kohesif untuk AWAKEN.
 abstract final class AwakenTheme {
+  /// Menghitung rasio kontras WCAG 2.x (`1.0..=21.0`) antara dua warna.
+  static double contrastRatio(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    final hi = la >= lb ? la : lb;
+    final lo = la >= lb ? lb : la;
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
   static TextStyle tabular(TextStyle? base) {
     return (base ?? const TextStyle()).copyWith(
       fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
@@ -226,7 +235,7 @@ abstract final class AwakenTheme {
           isDark ? const Color(0xFF1F1F24) : const Color(0xFFE4E4E7),
       onSecondaryContainer: t.textPrimary,
       tertiary: t.warning,
-      onTertiary: const Color(0xFF0F172A),
+      onTertiary: const Color(0xFF09090B),
       tertiaryContainer: t.warningSoft,
       onTertiaryContainer: t.textPrimary,
       error: t.danger,
@@ -246,9 +255,9 @@ abstract final class AwakenTheme {
       shadow: const Color(0xFF000000),
       scrim: const Color(0xFF000000),
       inverseSurface:
-          isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A),
+          isDark ? const Color(0xFFFAFAFA) : const Color(0xFF09090B),
       onInverseSurface:
-          isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+          isDark ? const Color(0xFF09090B) : const Color(0xFFFAFAFA),
       inversePrimary: t.primary,
     );
 
@@ -462,7 +471,7 @@ abstract final class AwakenTheme {
           if (states.contains(WidgetState.selected)) {
             return isDark ? const Color(0xFF09090B) : const Color(0xFFFFFFFF);
           }
-          return isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
+          return t.textSecondary;
         }),
         trackColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {

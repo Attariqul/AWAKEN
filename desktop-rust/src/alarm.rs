@@ -4,7 +4,7 @@ use crate::finance;
 use crate::models::{Alarm, IslandNotificationItem, QuietHoursConfig};
 use crate::sync::SyncManager;
 use crate::win32_notch;
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Timelike};
 use rodio::{Decoder, OutputStream, Sink, Source};
 use std::collections::HashSet;
 use std::io::Cursor;
@@ -30,6 +30,7 @@ struct AlarmRuntime {
     snoozes: Vec<(Alarm, NaiveDateTime)>,
     fired_minute_keys: HashSet<String>,
     fired_reminder_keys: HashSet<String>,
+    last_cleanup_date: String,
     notifications: Vec<IslandNotificationItem>,
 }
 
@@ -48,6 +49,7 @@ impl AlarmEngine {
                 snoozes: Vec::new(),
                 fired_minute_keys: HashSet::new(),
                 fired_reminder_keys: HashSet::new(),
+                last_cleanup_date: String::new(),
                 notifications: Vec::new(),
             })),
         }
@@ -68,6 +70,7 @@ impl AlarmEngine {
         });
     }
 
+    #[cfg(test)]
     pub fn get_active_ringing_alarm(&self) -> Option<Alarm> {
         self.state.lock().ok().and_then(|g| g.active_ringing_alarm.clone())
     }
@@ -139,9 +142,65 @@ impl AlarmEngine {
             g.notifications.insert(0, item.clone());
             g.notifications.truncate(40);
         }
-        self.events.emit(AppEvent::NotificationAdded(item.clone()));
         self.emit_notifications();
         item
+    }
+
+    pub fn dismiss_alarm_by_id(&self, alarm_id: &str, from_remote: bool) {
+        let (matched_active, alarm_for_db) = {
+            let mut g = match self.state.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            let matched_active = g
+                .active_ringing_alarm
+                .as_ref()
+                .map(|a| a.id == alarm_id)
+                .unwrap_or(false);
+            let active_alarm = if matched_active {
+                g.active_ringing_alarm.take()
+            } else {
+                None
+            };
+            let snooze_alarm = g
+                .snoozes
+                .iter()
+                .find(|(a, _)| a.id == alarm_id)
+                .map(|(a, _)| a.clone());
+            g.snoozes.retain(|(a, _)| a.id != alarm_id);
+            g.notifications.retain(|n| {
+                n.kind != "alarm_ringing"
+                    || n.alarm.as_ref().map(|x| x.id.as_str()) != Some(alarm_id)
+            });
+            (matched_active, active_alarm.or(snooze_alarm))
+        };
+
+        if matched_active {
+            let _ = self.audio_tx.send(AudioCmd::Stop);
+            win32_notch::set_alarm_ringing_flag(false);
+            self.events.emit(AppEvent::AlarmCleared(alarm_id.to_string()));
+        }
+
+        let now_iso = AppDatabase::now_utc_iso();
+        let _ = self.db.mark_alarm_dismissed(alarm_id, &now_iso);
+        let db_alarm = alarm_for_db.or_else(|| {
+            self.db
+                .get_alarms()
+                .ok()
+                .and_then(|list| list.into_iter().find(|a| a.id == alarm_id))
+        });
+        if let Some(alarm) = db_alarm {
+            if alarm.repeat_rule == "once" {
+                let _ = self.db.set_alarm_enabled(&alarm.id, false);
+            }
+            if !from_remote && alarm.sync_dismiss {
+                self.sync.broadcast_alarm_dismissed(&alarm.id, &now_iso);
+            }
+        }
+        if matched_active {
+            self.events.emit(AppEvent::DataChanged);
+        }
+        self.emit_notifications();
     }
 
     pub fn dismiss_active_alarm(&self, mark_habit_done: bool, from_remote: bool) -> Result<(), String> {
@@ -239,8 +298,17 @@ impl AlarmEngine {
 
     fn tick_alarms(&self) {
         let now = Local::now().naive_local();
+        let today_ymd = now.date().format("%Y-%m-%d").to_string();
         let current_hhmm = format!("{:02}:{:02}", now.hour(), now.minute());
-        let minute_key_prefix = format!("{}_{}", now.date().format("%Y-%m-%d"), current_hhmm);
+        let minute_key_prefix = format!("{today_ymd}_{current_hhmm}");
+
+        if let Ok(mut g) = self.state.lock() {
+            if g.last_cleanup_date != today_ymd {
+                g.fired_minute_keys.retain(|k| k.contains(&today_ymd));
+                g.fired_reminder_keys.retain(|k| k.contains(&today_ymd));
+                g.last_cleanup_date = today_ymd.clone();
+            }
+        }
 
         // 1. Check pending snoozes
         let mut due_snooze: Option<Alarm> = None;
@@ -364,46 +432,12 @@ impl AlarmEngine {
     }
 }
 
-pub fn compute_next_trigger(alarm: &Alarm, now: NaiveDateTime, quiet: &QuietHoursConfig) -> Option<NaiveDateTime> {
-    if !alarm.enabled || alarm.deleted_at.is_some() {
-        return None;
-    }
-    let parts: Vec<&str> = alarm.time_hhmm.split(':').collect();
-    if parts.len() != 2 {
-        return None;
-    }
-    let h: u32 = parts[0].parse().ok()?;
-    let m: u32 = parts[1].parse().ok()?;
-    let time = NaiveTime::from_hms_opt(h, m, 0)?;
-
-    for offset in 0..=400 {
-        let date = now.date() + Duration::days(offset);
-        let cand = NaiveDateTime::new(date, time);
-        if cand <= now {
-            continue;
-        }
-        if !matches_repeat_rule(alarm, date) {
-            continue;
-        }
-        if is_quiet_time(quiet, cand) {
-            if alarm.repeat_rule == "once" && alarm.repeat_config.get("date").and_then(|v| v.as_str()).is_some() {
-                return None;
-            }
-            continue;
-        }
-        return Some(cand);
-    }
-    None
-}
-
 pub fn is_quiet_time(quiet: &QuietHoursConfig, dt: NaiveDateTime) -> bool {
     if !quiet.enabled {
         return false;
     }
     let wd = dt.date().weekday().number_from_monday() as i32;
-    if !quiet.weekdays.contains(&wd) {
-        return false;
-    }
+    let prev_wd = if wd == 1 { 7 } else { wd - 1 };
     let (Some(s), Some(e)) = (
         parse_hhmm_minutes(&quiet.start_hhmm),
         parse_hhmm_minutes(&quiet.end_hhmm),
@@ -412,9 +446,10 @@ pub fn is_quiet_time(quiet: &QuietHoursConfig, dt: NaiveDateTime) -> bool {
     };
     let cur = (dt.hour() * 60 + dt.minute()) as i64;
     if s <= e {
-        cur >= s && cur < e
+        quiet.weekdays.contains(&wd) && cur >= s && cur < e
     } else {
-        cur >= s || cur < e
+        (quiet.weekdays.contains(&wd) && cur >= s)
+            || (quiet.weekdays.contains(&prev_wd) && cur < e)
     }
 }
 
@@ -466,26 +501,26 @@ fn parse_hhmm_minutes(hhmm: &str) -> Option<i64> {
 
 fn run_audio_worker(rx: mpsc::Receiver<AudioCmd>) {
     let wav_bytes = build_alarm_tone_wav();
-    let stream_handle = OutputStream::try_default().ok();
-    let mut active_sink: Option<Sink> = None;
+    let mut active: Option<(OutputStream, Sink)> = None;
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
             AudioCmd::StartLoop => {
-                if let Some(s) = active_sink.take() {
+                if let Some((_stream, s)) = active.take() {
                     s.stop();
                 }
-                if let Some((_, ref handle)) = stream_handle {
-                    if let Ok(sink) = Sink::try_new(handle) {
+                // Open OutputStream lazily so changing Bluetooth/USB audio devices works cleanly.
+                if let Ok((stream, handle)) = OutputStream::try_default() {
+                    if let Ok(sink) = Sink::try_new(&handle) {
                         if let Ok(decoder) = Decoder::new(Cursor::new(wav_bytes.clone())) {
                             sink.append(decoder.repeat_infinite());
-                            active_sink = Some(sink);
+                            active = Some((stream, sink));
                         }
                     }
                 }
             }
             AudioCmd::Stop => {
-                if let Some(s) = active_sink.take() {
+                if let Some((_stream, s)) = active.take() {
                     s.stop();
                 }
             }

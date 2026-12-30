@@ -9,6 +9,10 @@ static HUD_OSD_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_MSG_HWND: AtomicIsize = AtomicIsize::new(0);
 static MAIN_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static CONSOLE_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static TASKBAR_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static EXPLORER_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static LAUNCHER_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static START_MENU_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 
 #[cfg(windows)]
 const WM_ALARM_CTRL_PLUS: u32 = 0x8000 + 201; // WM_APP + 201
@@ -27,6 +31,12 @@ const HOTKEY_SYNC_NOW: i32 = 1003;
 const HOTKEY_NOTIFICATIONS: i32 = 1004;
 #[cfg(windows)]
 const HOTKEY_SNOOZE: i32 = 1005;
+#[cfg(windows)]
+const HOTKEY_OPEN_EXPLORER: i32 = 1006;
+#[cfg(windows)]
+const HOTKEY_TOGGLE_TASKBAR: i32 = 1007;
+#[cfg(windows)]
+const HOTKEY_OPEN_LAUNCHER: i32 = 1008;
 
 pub fn set_alarm_ringing_flag(ringing: bool) {
     ALARM_RINGING_FLAG.store(ringing, Ordering::SeqCst);
@@ -43,6 +53,32 @@ pub fn register_main_hwnd(hwnd_raw: isize) {
 
 pub fn register_console_hwnd(hwnd_raw: isize) {
     CONSOLE_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+pub fn register_taskbar_hwnd(hwnd_raw: isize) {
+    TASKBAR_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+pub fn register_explorer_hwnd(hwnd_raw: isize) {
+    EXPLORER_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+pub fn register_launcher_hwnd(hwnd_raw: isize) {
+    LAUNCHER_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+pub fn register_start_menu_hwnd(hwnd_raw: isize) {
+    START_MENU_APP_HWND.store(hwnd_raw, Ordering::SeqCst);
+}
+
+fn is_own_hwnd(raw: isize) -> bool {
+    raw != 0
+        && (raw == MAIN_APP_HWND.load(Ordering::SeqCst)
+            || raw == CONSOLE_APP_HWND.load(Ordering::SeqCst)
+            || raw == TASKBAR_APP_HWND.load(Ordering::SeqCst)
+            || raw == EXPLORER_APP_HWND.load(Ordering::SeqCst)
+            || raw == LAUNCHER_APP_HWND.load(Ordering::SeqCst)
+            || raw == START_MENU_APP_HWND.load(Ordering::SeqCst))
 }
 
 pub fn start_shortcut_thread(events: EventBus, stop_flag: Arc<AtomicBool>) {
@@ -87,12 +123,7 @@ pub fn is_fullscreen_or_busy_active() -> bool {
         use windows::Win32::Foundation::RECT;
 
         let fg = GetForegroundWindow();
-        let main_hwnd = MAIN_APP_HWND.load(Ordering::SeqCst);
-        let console_hwnd = CONSOLE_APP_HWND.load(Ordering::SeqCst);
-        if !fg.0.is_null()
-            && ((main_hwnd != 0 && fg.0 as isize == main_hwnd)
-                || (console_hwnd != 0 && fg.0 as isize == console_hwnd))
-        {
+        if !fg.0.is_null() && is_own_hwnd(fg.0 as isize) {
             return false;
         }
 
@@ -143,61 +174,36 @@ fn should_suppress_shortcuts() -> bool {
         return true;
     }
     unsafe {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-        };
         use windows::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
         };
 
         let fg = GetForegroundWindow();
-        let main_hwnd = MAIN_APP_HWND.load(Ordering::SeqCst);
-        let console_hwnd = CONSOLE_APP_HWND.load(Ordering::SeqCst);
-        if !fg.0.is_null()
-            && ((main_hwnd != 0 && fg.0 as isize == main_hwnd)
-                || (console_hwnd != 0 && fg.0 as isize == console_hwnd))
-        {
+        if !fg.0.is_null() && is_own_hwnd(fg.0 as isize) {
             return false;
         }
         if !fg.0.is_null() && IsWindowVisible(fg).as_bool() && !IsIconic(fg).as_bool() {
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(fg, Some(&mut pid));
-            if pid != 0 {
-                if let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                    let mut path_buf = [0u16; 512];
-                    let mut len = path_buf.len() as u32;
-                    let ok = QueryFullProcessImageNameW(
-                        proc,
-                        PROCESS_NAME_WIN32,
-                        windows::core::PWSTR(path_buf.as_mut_ptr()),
-                        &mut len,
-                    )
-                    .is_ok();
-                    let _ = CloseHandle(proc);
-                    if ok {
-                        let full = String::from_utf16_lossy(&path_buf[..len as usize]).to_lowercase();
-                        let base = full.rsplit(['\\', '/']).next().unwrap_or("");
-                        const BLOCKED_OFFICE: [&str; 13] = [
-                            "winword.exe",
-                            "excel.exe",
-                            "powerpnt.exe",
-                            "outlook.exe",
-                            "onenote.exe",
-                            "msaccess.exe",
-                            "mspub.exe",
-                            "visio.exe",
-                            "olk.exe",
-                            "soffice.bin",
-                            "wps.exe",
-                            "et.exe",
-                            "wpp.exe",
-                        ];
-                        if BLOCKED_OFFICE.contains(&base) {
-                            return true;
-                        }
-                    }
+            if let Some(base) = crate::win_sys::process_basename_from_pid(pid) {
+                let lower = base.to_ascii_lowercase();
+                const BLOCKED_OFFICE: [&str; 13] = [
+                    "winword.exe",
+                    "excel.exe",
+                    "powerpnt.exe",
+                    "outlook.exe",
+                    "onenote.exe",
+                    "msaccess.exe",
+                    "mspub.exe",
+                    "visio.exe",
+                    "olk.exe",
+                    "soffice.bin",
+                    "wps.exe",
+                    "et.exe",
+                    "wpp.exe",
+                ];
+                if BLOCKED_OFFICE.contains(&lower.as_str()) {
+                    return true;
                 }
             }
         }
@@ -246,10 +252,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         CTRL_PLUS_HELD.store(false, Ordering::SeqCst);
                     } else if wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN {
                         let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-                        if ctrl_down
-                            && !should_suppress_shortcuts()
-                            && !CTRL_PLUS_HELD.swap(true, Ordering::SeqCst)
-                        {
+                        if ctrl_down && !CTRL_PLUS_HELD.swap(true, Ordering::SeqCst) {
                             let msg_hwnd = HOOK_MSG_HWND.load(Ordering::SeqCst);
                             if msg_hwnd != 0 {
                                 let _ = PostMessageW(
@@ -318,6 +321,10 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_SYNC_NOW, mods, b'S' as u32);
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_NOTIFICATIONS, mods, b'N' as u32);
         let _ = RegisterHotKey(msg_hwnd, HOTKEY_SNOOZE, mods, b'Z' as u32);
+        let _ = RegisterHotKey(msg_hwnd, HOTKEY_OPEN_EXPLORER, mods, b'E' as u32);
+        let _ = RegisterHotKey(msg_hwnd, HOTKEY_TOGGLE_TASKBAR, mods, b'T' as u32);
+        let alt_only = HOT_KEY_MODIFIERS(MOD_ALT.0 | MOD_NOREPEAT.0);
+        let _ = RegisterHotKey(msg_hwnd, HOTKEY_OPEN_LAUNCHER, alt_only, 0x20);
 
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), h_inst, 0).ok();
 
@@ -331,6 +338,9 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
                         HOTKEY_SYNC_NOW => Some(ShortcutAction::SyncNow),
                         HOTKEY_NOTIFICATIONS => Some(ShortcutAction::OpenNotifications),
                         HOTKEY_SNOOZE => Some(ShortcutAction::SnoozeAlarm),
+                        HOTKEY_OPEN_EXPLORER => Some(ShortcutAction::OpenExplorer),
+                        HOTKEY_TOGGLE_TASKBAR => Some(ShortcutAction::ToggleTaskbar),
+                        HOTKEY_OPEN_LAUNCHER => Some(ShortcutAction::OpenLauncher),
                         _ => None,
                     };
                     if let Some(act) = action {
@@ -344,7 +354,7 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
             } else if msg.message == WM_VOL_HUD_EVENT {
                 if HUD_OSD_ENABLED.load(Ordering::Relaxed) {
                     let _ = crate::win_sys::suppress_legacy_osd_window();
-                    events.emit(AppEvent::VolumeKeyPressed(msg.wParam.0 as u32));
+                    events.emit(AppEvent::VolumeKeyPressed);
                 }
             } else {
                 let _ = TranslateMessage(&msg);
@@ -360,6 +370,9 @@ fn run_win32_hotkey_loop(events: EventBus, stop_flag: Arc<AtomicBool>) {
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_SYNC_NOW);
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_NOTIFICATIONS);
         let _ = UnregisterHotKey(msg_hwnd, HOTKEY_SNOOZE);
+        let _ = UnregisterHotKey(msg_hwnd, HOTKEY_OPEN_EXPLORER);
+        let _ = UnregisterHotKey(msg_hwnd, HOTKEY_TOGGLE_TASKBAR);
+        let _ = UnregisterHotKey(msg_hwnd, HOTKEY_OPEN_LAUNCHER);
         let _ = DestroyWindow(msg_hwnd);
         HOOK_MSG_HWND.store(0, Ordering::SeqCst);
     }

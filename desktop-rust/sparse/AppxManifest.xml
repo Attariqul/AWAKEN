@@ -11,7 +11,7 @@
   <Identity
     Name="Nerium.AWAKEN.Desktop"
     Publisher="CN=AWAKEN Local"
-    Version="3.2.1.0"
+    Version="3.5.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

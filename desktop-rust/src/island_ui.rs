@@ -5,8 +5,8 @@ use crate::app_core::IslandSettings;
 use crate::events::{ConsoleTab, HudKind};
 use crate::gfx::{
     copy_premul_rgba_to_bgra, date_label_id, format_compact_rupiah, format_usd, hhmm_now,
-    hhmmss_now, provider_color, provider_short_label, today_weekday_1_7, weekday_short_id, Canvas,
-    FontBook, FontFace, IconKind, Rgba, ThemePalette,
+    hhmmss_now, point_in, provider_color, provider_short_label, today_weekday_1_7,
+    weekday_short_id, Canvas, FontBook, FontFace, IconKind, Rgba, ThemePalette,
 };
 use crate::lyrics::{active_lyric_index, LyricLine};
 use crate::models::{
@@ -1002,18 +1002,6 @@ impl IslandRenderer {
         });
     }
 
-    fn draw_eq_bars(&self, c: &mut Canvas<'_>, x: f32, cy: f32, phase: f32, color: Rgba, playing: bool) {
-        for i in 0..3 {
-            let amp = if playing {
-                0.35 + 0.65 * ((phase * 1.15 + i as f32 * 1.7).sin() * 0.5 + 0.5)
-            } else {
-                0.28
-            };
-            let bh = (4.0 + amp * 9.0).clamp(3.0, 13.0);
-            c.fill_rrect(x + i as f32 * 4.2, cy - bh * 0.5, 2.6, bh, 1.3, color);
-        }
-    }
-
     fn draw_cover_or_music(
         &self,
         c: &mut Canvas<'_>,
@@ -1152,17 +1140,6 @@ impl IslandRenderer {
                     c.fill_rrect(x + w - 54.0, cy - 9.0, 40.0, 18.0, 9.0, Rgba::hex(0x1F1F24, 255));
                     c.draw_text_centered(&mut self.fonts, &format!("{p}%"), x + w - 34.0, cy + 3.5, FontFace::GeistSemi, 10.0, col);
                 }
-            }
-            HudKind::Download { name, bytes, count } => {
-                let col = Rgba::hex(0x38BDF8, 255);
-                c.draw_icon(IconKind::Download, x + 24.0, cy, 15.0, col);
-                let label = if *count > 1 {
-                    format!("{name} (+{})", count - 1)
-                } else {
-                    name.clone()
-                };
-                c.draw_text_ellipsized(&mut self.fonts, &label, x + 44.0, cy + 4.0, FontFace::InterSemi, 11.5, w - 122.0, Rgba::hex(0xF8FAFC, 255));
-                c.draw_text_centered(&mut self.fonts, &format_bytes(*bytes), x + w - 42.0, cy + 4.0, FontFace::GeistSemi, 10.5, col);
             }
         }
     }
@@ -1485,7 +1462,7 @@ impl IslandRenderer {
                 y + 50.0,
                 FontFace::InterReg,
                 10.5,
-                Rgba::hex(0x64748B, 255),
+                Rgba::hex(0x91919B, 255),
             );
         }
 
@@ -1796,7 +1773,7 @@ impl IslandRenderer {
 
         let x1 = x0 + bw + gap;
         c.fill_rrect(x1, by, bw, bh, 12.0, Rgba::hex(0x1F1F24, 255));
-        c.stroke_rrect(x1, by, bw, bh, 12.0, 1.0, Rgba::hex(0x475569, 255));
+        c.stroke_rrect(x1, by, bw, bh, 12.0, 1.0, Rgba::hex(0x52525B, 255));
         c.draw_text_centered(
             &mut self.fonts,
             &format!("Tunda {}m", alarm.snooze_min),
@@ -2136,7 +2113,7 @@ impl IslandRenderer {
             c.draw_icon(IconKind::Cpu, ax + 18.0, row2_y + 18.0, 13.0, Rgba::hex(0x94A3B8, 255));
             c.draw_text(&mut self.fonts, "AI TOKEN", ax + 31.0, row2_y + 22.0, FontFace::InterSemi, 9.5, Rgba::hex(0x94A3B8, 255));
             c.draw_text(&mut self.fonts, "Belum Ada Akun", ax + 12.0, row2_y + 49.0, FontFace::InterSemi, 13.0, Rgba::hex(0xCBD5E1, 255));
-            c.draw_text(&mut self.fonts, "Klik untuk tambah provider", ax + 12.0, row2_y + 68.0, FontFace::InterReg, 10.0, Rgba::hex(0x64748B, 255));
+            c.draw_text(&mut self.fonts, "Klik untuk tambah provider", ax + 12.0, row2_y + 68.0, FontFace::InterReg, 10.0, Rgba::hex(0x91919B, 255));
         }
         hits.push(HitRect {
             x: ax,
@@ -2156,7 +2133,7 @@ impl IslandRenderer {
         if let Some(ref snap) = vm.snapshot {
             let mut hy = row3_y + 34.0;
             if snap.habits.is_empty() {
-                c.draw_text(&mut self.fonts, "Belum ada habit.", x + 12.0, hy + 16.0, FontFace::InterReg, 11.0, Rgba::hex(0x64748B, 255));
+                c.draw_text(&mut self.fonts, "Belum ada habit.", x + 12.0, hy + 16.0, FontFace::InterReg, 11.0, Rgba::hex(0x91919B, 255));
             }
             for h in snap.habits.iter().take(3) {
                 let done = snap
@@ -2195,7 +2172,7 @@ impl IslandRenderer {
                     c.fill_rrect(bx, hy + 5.0, 18.0, 16.0, 5.0, Rgba::hex(0x059669, 255));
                     c.draw_icon(IconKind::Check, bx + 9.0, hy + 13.0, 10.5, Rgba::hex(0xFFFFFF, 255));
                 } else {
-                    c.stroke_rrect(bx, hy + 5.0, 18.0, 16.0, 5.0, 1.2, Rgba::hex(0x64748B, 255));
+                    c.stroke_rrect(bx, hy + 5.0, 18.0, 16.0, 5.0, 1.2, Rgba::hex(0x91919B, 255));
                     hits.push(HitRect {
                         x: bx,
                         y: hy + 3.0,
@@ -2222,7 +2199,7 @@ impl IslandRenderer {
             items.sort_by(|a, b| a.start_time.cmp(&b.start_time));
             let mut sy = row3_y + 34.0;
             if items.is_empty() {
-                c.draw_text(&mut self.fonts, "Tidak ada jadwal hari ini.", ax + 12.0, sy + 16.0, FontFace::InterReg, 11.0, Rgba::hex(0x64748B, 255));
+                c.draw_text(&mut self.fonts, "Tidak ada jadwal hari ini.", ax + 12.0, sy + 16.0, FontFace::InterReg, 11.0, Rgba::hex(0x91919B, 255));
             }
             for s in items.into_iter().take(3) {
                 c.fill_rrect(ax + 10.0, sy, half - 20.0, 26.0, 7.0, Rgba::hex(0x0E0E11, 220));
@@ -2286,7 +2263,7 @@ impl IslandRenderer {
         let max_rows_h = h - 32.0;
         if vm.notifications.is_empty() {
             c.fill_rrect(x, list_y + 12.0, w, 90.0, 12.0, Rgba::hex(0x141417, 180));
-            c.draw_icon(IconKind::Bell, x + w * 0.5, list_y + 42.0, 22.0, Rgba::hex(0x475569, 255));
+            c.draw_icon(IconKind::Bell, x + w * 0.5, list_y + 42.0, 22.0, Rgba::hex(0x91919B, 255));
             c.draw_text_centered(&mut self.fonts, "Tidak ada notifikasi baru", x + w * 0.5, list_y + 72.0, FontFace::InterMed, 12.0, Rgba::hex(0x94A3B8, 255));
             return;
         }
@@ -2367,7 +2344,7 @@ impl IslandRenderer {
             .filter(|a| a.enabled && a.deleted_at.is_none())
             .collect();
         if active_alarms.is_empty() {
-            c.draw_text(&mut self.fonts, "Tidak ada alarm aktif.", x, cy + 14.0, FontFace::InterReg, 11.0, Rgba::hex(0x64748B, 255));
+            c.draw_text(&mut self.fonts, "Tidak ada alarm aktif.", x, cy + 14.0, FontFace::InterReg, 11.0, Rgba::hex(0x91919B, 255));
             cy += 24.0;
         } else {
             for a in active_alarms.into_iter().take(2) {
@@ -2463,7 +2440,7 @@ impl IslandRenderer {
             );
         } else {
             c.draw_text(&mut self.fonts, "Tidak Ada Media Diputar", tx, y + 28.0, FontFace::InterBold, 14.0, Rgba::hex(0xCBD5E1, 255));
-            c.draw_text(&mut self.fonts, "Putar musik di Spotify, browser, atau VLC", tx, y + 47.0, FontFace::InterReg, 11.0, Rgba::hex(0x64748B, 255));
+            c.draw_text(&mut self.fonts, "Putar musik di Spotify, browser, atau VLC", tx, y + 47.0, FontFace::InterReg, 11.0, Rgba::hex(0x91919B, 255));
         }
 
         // Top-right 6-bar mint waveform + compact language badge
@@ -2497,7 +2474,7 @@ impl IslandRenderer {
                 lyr_top + lyr_h * 0.5,
                 FontFace::InterMed,
                 12.0,
-                Rgba::hex(0x64748B, 255),
+                Rgba::hex(0x91919B, 255),
             );
         } else {
             let cur = vm.lyric_active_idx.unwrap_or(0) as isize;
@@ -2871,7 +2848,7 @@ impl IslandRenderer {
                 let mut ry = hy + 30.0;
                 if vm.audio_devices.is_empty() {
                     c.fill_rrect(x, ry, w, 64.0, 11.0, Rgba::hex(0x141417, 220));
-                    c.draw_text_centered(&mut self.fonts, "Tidak ada perangkat output ditemukan. Klik Segarkan.", x + w * 0.5, ry + 36.0, FontFace::InterMed, 11.0, Rgba::hex(0x64748B, 255));
+                    c.draw_text_centered(&mut self.fonts, "Tidak ada perangkat output ditemukan. Klik Segarkan.", x + w * 0.5, ry + 36.0, FontFace::InterMed, 11.0, Rgba::hex(0x91919B, 255));
                 } else {
                     for dev in vm.audio_devices.iter().take(4) {
                         c.fill_rrect(
@@ -2917,9 +2894,9 @@ impl IslandRenderer {
                 let mut ry = cy + 34.0;
                 if vm.active_downloads.is_empty() {
                     c.fill_rrect(x, ry, w, (ch - 44.0).max(80.0), 12.0, Rgba::hex(0x141417, 225));
-                    c.draw_icon(IconKind::Download, x + w * 0.5, ry + 48.0, 22.0, Rgba::hex(0x475569, 255));
+                    c.draw_icon(IconKind::Download, x + w * 0.5, ry + 48.0, 22.0, Rgba::hex(0x91919B, 255));
                     c.draw_text_centered(&mut self.fonts, "Tidak ada unduhan aktif saat ini.", x + w * 0.5, ry + 78.0, FontFace::InterMed, 11.5, Rgba::hex(0x94A3B8, 255));
-                    c.draw_text_centered(&mut self.fonts, "File sementara basi (>45 dtk tanpa progres) diabaikan otomatis.", x + w * 0.5, ry + 96.0, FontFace::InterReg, 9.8, Rgba::hex(0x64748B, 255));
+                    c.draw_text_centered(&mut self.fonts, "File sementara basi (>45 dtk tanpa progres) diabaikan otomatis.", x + w * 0.5, ry + 96.0, FontFace::InterReg, 9.8, Rgba::hex(0x91919B, 255));
                 } else {
                     for dl in vm.active_downloads.iter().take(4) {
                         c.fill_rrect(x, ry, w, 44.0, 10.0, Rgba::hex(0x141417, 240));
@@ -3060,7 +3037,7 @@ impl IslandRenderer {
                 tx + half - 16.0,
                 ty + 19.5,
                 4.5,
-                if on { Rgba::hex(0x10B981, 255) } else { Rgba::hex(0x475569, 255) },
+                if on { Rgba::hex(0x10B981, 255) } else { Rgba::hex(0x52525B, 255) },
             );
             hits.push(HitRect { x: tx, y: ty, w: half, h: 39.0, action: act });
         }
@@ -3091,19 +3068,19 @@ impl IslandRenderer {
         c.draw_text_centered(&mut self.fonts, "Console", con_x + 36.0, by + 20.5, FontFace::InterSemi, 9.8, Rgba::hex(0xFFFFFF, 255));
         hits.push(HitRect { x: con_x, y: by + 6.0, w: 72.0, h: 22.0, action: IslandAction::OpenConsole(None) });
 
-        let qy = by + 43.0;
+        let qy = by + 38.0;
         c.draw_text(
             &mut self.fonts,
             "Double-click pill Ultra-Mini · Esc tutup · Ctrl+Alt+W Console",
             x + 2.0,
-            qy + 11.0,
+            qy + 16.5,
             FontFace::InterReg,
             9.2,
             Rgba::hex(0x94A3B8, 255),
         );
-        let qx = x + w - 52.0;
-        c.draw_text(&mut self.fonts, "Keluar", qx + 8.0, qy + 11.0, FontFace::InterSemi, 9.8, Rgba::hex(0xF87171, 255));
-        hits.push(HitRect { x: qx, y: qy, w: 52.0, h: 16.0, action: IslandAction::Quit });
+        let qx = x + w - 64.0;
+        c.draw_text_centered(&mut self.fonts, "Keluar", qx + 32.0, qy + 16.5, FontFace::InterSemi, 9.8, Rgba::hex(0xF87171, 255));
+        hits.push(HitRect { x: qx, y: qy, w: 64.0, h: 26.0, action: IslandAction::Quit });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3129,20 +3106,4 @@ impl IslandRenderer {
         );
         c.draw_icon(icon, x + sz * 0.5, y + sz * 0.5, sz * 0.52, fg);
     }
-}
-
-fn point_in(pt: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) -> bool {
-    match pt {
-        Some((px, py)) => px >= x && px <= x + w && py >= y && py <= y + h,
-        None => false,
-    }
-}
-
-pub fn hit_test(hits: &[HitRect], x: f32, y: f32) -> Option<IslandAction> {
-    for h in hits {
-        if x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h {
-            return Some(h.action.clone());
-        }
-    }
-    None
 }

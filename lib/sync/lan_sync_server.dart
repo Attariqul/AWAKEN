@@ -102,6 +102,11 @@ class LanSyncServer {
   final Map<String, WebSocketChannel> _wsClients = <String, WebSocketChannel>{};
   final StreamController<RemoteSyncEvent> _remoteEventsController =
       StreamController<RemoteSyncEvent>.broadcast();
+  Future<void> _pairLock = Future<void>.value();
+
+  static const int _maxPairBodyBytes = 16 * 1024;
+  static const int _maxSyncBodyBytes = 10 * 1024 * 1024;
+  static const int _maxWsMessageChars = 64 * 1024;
 
   HttpServer? _server;
   _ActivePairingSession? _pairingSession;
@@ -158,7 +163,39 @@ class LanSyncServer {
       bindAddress ?? InternetAddress.anyIPv4,
       port,
     );
+    _server!.idleTimeout = const Duration(seconds: 20);
     return _server!.port;
+  }
+
+  /// Memutus koneksi WebSocket server aktif untuk peer tertentu (mis. saat unpair).
+  Future<void> disconnectPeer(String deviceId) async {
+    final ch = _wsClients.remove(deviceId);
+    if (ch != null) {
+      try {
+        await ch.sink.close();
+      } catch (_) {}
+    }
+  }
+
+  Future<String> _readBoundedBody(
+    Request request, {
+    required int maxBytes,
+    required Duration timeout,
+  }) async {
+    final contentLen = request.contentLength;
+    if (contentLen != null && contentLen > maxBytes) {
+      throw const _BodyLimitException();
+    }
+    final bytes = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk in request.read().timeout(timeout)) {
+      total += chunk.length;
+      if (total > maxBytes) {
+        throw const _BodyLimitException();
+      }
+      bytes.add(chunk);
+    }
+    return utf8.decode(bytes.takeBytes());
   }
 
   /// Menghentikan server dan menutup seluruh koneksi WebSocket aktif.
@@ -313,6 +350,19 @@ class LanSyncServer {
   }
 
   Future<Response> _handlePair(Request request) async {
+    // Serialisasi seluruh permintaan pairing agar race condition tidak membypass lockout 3x PIN.
+    final prev = _pairLock;
+    final completer = Completer<void>();
+    _pairLock = completer.future;
+    await prev;
+    try {
+      return await _handlePairLocked(request);
+    } finally {
+      completer.complete();
+    }
+  }
+
+  Future<Response> _handlePairLocked(Request request) async {
     final session = _pairingSession;
     if (session == null) {
       return _jsonResponse(403, <String, dynamic>{
@@ -335,13 +385,26 @@ class LanSyncServer {
 
     final Map<String, dynamic> body;
     try {
-      final decoded = jsonDecode(await request.readAsString());
+      final raw = await _readBoundedBody(
+        request,
+        maxBytes: _maxPairBodyBytes,
+        timeout: const Duration(seconds: 5),
+      );
+      final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) {
         return _jsonResponse(400, <String, dynamic>{
           'error': 'Payload pairing harus berupa objek JSON.',
         });
       }
       body = decoded;
+    } on _BodyLimitException {
+      return _jsonResponse(413, <String, dynamic>{
+        'error': 'Payload pairing melebihi batas ukuran.',
+      });
+    } on TimeoutException {
+      return _jsonResponse(408, <String, dynamic>{
+        'error': 'Waktu baca payload pairing habis.',
+      });
     } catch (_) {
       return _jsonResponse(400, <String, dynamic>{
         'error': 'Format JSON pairing tidak valid.',
@@ -475,11 +538,24 @@ class LanSyncServer {
 
     final EncryptedEnvelope envelope;
     try {
-      final decoded = jsonDecode(await request.readAsString());
+      final raw = await _readBoundedBody(
+        request,
+        maxBytes: _maxSyncBodyBytes,
+        timeout: const Duration(seconds: 15),
+      );
+      final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) {
         throw const FormatException('Envelope bukan objek JSON');
       }
       envelope = EncryptedEnvelope.fromJson(decoded);
+    } on _BodyLimitException {
+      return _jsonResponse(413, <String, dynamic>{
+        'error': 'Payload sync melebihi batas 10 MB.',
+      });
+    } on TimeoutException {
+      return _jsonResponse(408, <String, dynamic>{
+        'error': 'Waktu baca payload sync habis.',
+      });
     } catch (_) {
       return _jsonResponse(400, <String, dynamic>{
         'error': 'Format amplop terenkripsi tidak valid.',
@@ -601,18 +677,19 @@ class LanSyncServer {
     _usedNonces[nonceKey] =
         nowUtc.add(const Duration(seconds: AppConstants.nonceTtlSeconds));
 
-    // 4. Ekstrak delta dari klien, hitung delta server sebelum merge, lalu lakukan merge LWW atomik.
-    final sinceUtc = payload['since_utc'] as String?;
+    // 4. Stempel watermark SEBELUM getLocalDelta agar perubahan lokal selama merge tidak terlewat.
+    final sinceUtc =
+        SyncRepository.subtractWatermarkOverlap(payload['since_utc'] as String?);
     final incomingTables = _normalizeTablesMap(payload['tables']);
     final incomingCount = _countTableRows(incomingTables);
 
+    final watermark = DateTimeUtils.formatUtcIso(_nowUtc());
     final serverDelta = await syncRepository.getLocalDelta(sinceUtc);
     final serverDeltaCount = _countTableRows(serverDelta);
 
     final merger = LwwMerger(database);
     final mergeSummary = await merger.mergeTables(incomingTables);
 
-    final watermark = DateTimeUtils.formatUtcIso(_nowUtc());
     await syncRepository.updateLastSyncAt(peerDeviceId, watermark);
     await syncRepository.addSyncLog(
       peerDeviceId: peerDeviceId,
@@ -736,6 +813,12 @@ class LanSyncServer {
     Uint8List sharedSecret,
     String rawMessage,
   ) async {
+    if (rawMessage.length > _maxWsMessageChars) return;
+    // Pastikan peer masih terpasang (belum di-unpair) sebelum memproses pesan WS.
+    if (await secretStore.readSecret(peerDeviceId) == null) {
+      await disconnectPeer(peerDeviceId);
+      return;
+    }
     try {
       final decodedEnv = jsonDecode(rawMessage);
       if (decodedEnv is! Map<String, dynamic>) return;
@@ -844,4 +927,8 @@ class LanSyncServer {
       },
     );
   }
+}
+
+class _BodyLimitException implements Exception {
+  const _BodyLimitException();
 }

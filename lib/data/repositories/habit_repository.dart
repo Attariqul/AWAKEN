@@ -249,11 +249,20 @@ class HabitRepository {
         'Format tanggal Streak Freeze tidak valid (harus YYYY-MM-DD).',
       );
     }
+    final todayYmd = DateTimeUtils.todayLocalYmd();
+    if (logDate.compareTo(todayYmd) > 0) {
+      throw ArgumentError.value(
+        logDate,
+        'logDate',
+        'Streak Freeze tidak dapat diterapkan pada tanggal masa depan.',
+      );
+    }
     if (habit.freezeQuota <= 0) {
       throw StateError('Habit "${habit.title}" tidak memiliki kuota Streak Freeze.');
     }
 
     final windowStart = DateTimeUtils.addDaysYmd(logDate, -6);
+    final windowEnd = DateTimeUtils.addDaysYmd(logDate, 6);
     final rows = await _database.db.query(
       'habit_logs',
       where:
@@ -262,15 +271,26 @@ class HabitRepository {
         habit.id,
         HabitLogStatus.frozen.dbValue,
         windowStart,
-        logDate,
+        windowEnd,
       ],
     );
 
     final alreadyFrozenSameDay = rows.any((r) => r['log_date'] == logDate);
-    if (!alreadyFrozenSameDay && rows.length >= habit.freezeQuota) {
-      throw StateError(
-        'Kuota Streak Freeze 7 hari (${habit.freezeQuota}x) telah habis digunakan.',
-      );
+    if (!alreadyFrozenSameDay) {
+      // Pastikan tidak ada jendela 7 hari berurutan yang melampaui kuota.
+      final existingDates = rows.map((r) => r['log_date'] as String).toList();
+      for (var off = -6; off <= 0; off++) {
+        final wStart = DateTimeUtils.addDaysYmd(logDate, off);
+        final wEnd = DateTimeUtils.addDaysYmd(wStart, 6);
+        final count = existingDates
+            .where((d) => d.compareTo(wStart) >= 0 && d.compareTo(wEnd) <= 0)
+            .length;
+        if (count >= habit.freezeQuota) {
+          throw StateError(
+            'Kuota Streak Freeze 7 hari (${habit.freezeQuota}x) telah habis digunakan.',
+          );
+        }
+      }
     }
 
     return upsertHabitLog(

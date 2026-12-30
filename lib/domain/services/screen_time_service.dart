@@ -89,11 +89,36 @@ class ScreenTimeService {
 
   Future<void> recordLocalSessionSeconds(int secs) async {
     if (secs <= 0) return;
+    // UsageStatsManager sudah mencakup AWAKEN; hindari penghitungan ganda saat Usage Access aktif.
+    if (isAndroidNative && await hasUsageAccess()) return;
     final ymd = ScreenTimeRepository.formatYmd(DateTime.now());
     await _repository.addScreenTime(
       ymd,
       secs,
       <String, int>{'AWAKEN': secs},
     );
+  }
+
+  /// Membagi interval penggunaan [start]..[end] berdasarkan batas tengah malam waktu lokal.
+  static Map<String, int> splitIntervalByLocalMidnight(
+    DateTime start,
+    DateTime end,
+  ) {
+    final result = <String, int>{};
+    var cur = start.toLocal();
+    final finish = end.toLocal();
+    if (!finish.isAfter(cur)) return result;
+
+    while (cur.isBefore(finish)) {
+      final nextMidnight = DateTime(cur.year, cur.month, cur.day + 1);
+      final segEnd = finish.isBefore(nextMidnight) ? finish : nextMidnight;
+      final secs = segEnd.difference(cur).inSeconds;
+      if (secs > 0) {
+        final key = ScreenTimeRepository.formatYmd(cur);
+        result[key] = (result[key] ?? 0) + secs;
+      }
+      cur = segEnd;
+    }
+    return result;
   }
 }

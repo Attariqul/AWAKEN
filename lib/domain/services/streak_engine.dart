@@ -100,7 +100,9 @@ class StreakEngine {
     List<HabitLogModel> logs, {
     String? todayYmd,
   }) {
-    final today = todayYmd ?? DateTimeUtils.todayLocalYmd();
+    final today = (todayYmd != null && DateTimeUtils.isValidDateYmd(todayYmd))
+        ? todayYmd
+        : DateTimeUtils.todayLocalYmd();
     final logByDate = <String, HabitLogModel>{};
 
     for (final log in logs) {
@@ -108,18 +110,29 @@ class StreakEngine {
       if (log.habitId != habit.id) continue;
       if (!DateTimeUtils.isValidDateYmd(log.logDate)) continue;
       final existing = logByDate[log.logDate];
-      if (existing == null ||
-          log.updatedAt.compareTo(existing.updatedAt) >= 0) {
+      if (existing == null) {
         logByDate[log.logDate] = log;
+      } else {
+        final tsCmp = log.updatedAt.compareTo(existing.updatedAt);
+        final devCmp = log.updatedByDevice.compareTo(existing.updatedByDevice);
+        if (tsCmp > 0 || (tsCmp == 0 && devCmp >= 0)) {
+          logByDate[log.logDate] = log;
+        }
       }
     }
 
-    // Tentukan tanggal awal iterasi evaluasi streak (minimum startDate dan log paling awal).
-    var evalStart = habit.startDate;
+    // Tentukan tanggal awal iterasi evaluasi streak (minimum startDate dan log paling awal, maks 3650 hari).
+    var evalStart = DateTimeUtils.isValidDateYmd(habit.startDate)
+        ? habit.startDate
+        : today;
     for (final date in logByDate.keys) {
       if (date.compareTo(evalStart) < 0) {
         evalStart = date;
       }
+    }
+    final minAllowedStart = DateTimeUtils.addDaysYmd(today, -3650);
+    if (evalStart.compareTo(minAllowedStart) < 0) {
+      evalStart = minAllowedStart;
     }
 
     var runningStreak = 0;

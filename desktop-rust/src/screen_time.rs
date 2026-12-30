@@ -92,12 +92,6 @@ pub fn friendly_process_name(exe_name: &str) -> String {
 
 #[cfg(windows)]
 pub fn sample_active_foreground_app(idle_threshold_ms: u32) -> Option<String> {
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -122,31 +116,17 @@ pub fn sample_active_foreground_app(idle_threshold_ms: u32) -> Option<String> {
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(fg, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
-        let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return None;
-        };
-        let mut buf = [0u16; 512];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(
-            proc_h,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-        .is_ok();
-        let _ = CloseHandle(proc_h);
-        if !ok || len == 0 {
-            return None;
-        }
-        let full = String::from_utf16_lossy(&buf[..len as usize]);
-        Some(friendly_process_name(&full))
+        let base = crate::win_sys::process_basename_from_pid(pid)?;
+        Some(friendly_process_name(&base))
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn sample_active_foreground_app(_idle_threshold_ms: u32) -> Option<String> {
+    crate::linux_sys::active_window_app_name()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn sample_active_foreground_app(_idle_threshold_ms: u32) -> Option<String> {
     None
 }
@@ -185,7 +165,7 @@ impl ScreenTimeTracker {
                         let _ = db.add_screen_time(&pending_date, pending_secs, &pending_apps);
                         pending_secs = 0;
                         pending_apps.clear();
-                        events.emit(AppEvent::DataChanged);
+                        events.emit(AppEvent::ScreenTimeUpdated);
                         last_flush = Instant::now();
                     }
                     pending_date = today;
@@ -199,7 +179,7 @@ impl ScreenTimeTracker {
                         let _ = db.add_screen_time(&pending_date, pending_secs, &pending_apps);
                         pending_secs = 0;
                         pending_apps.clear();
-                        events.emit(AppEvent::DataChanged);
+                        events.emit(AppEvent::ScreenTimeUpdated);
                         last_flush = Instant::now();
                     }
                 }

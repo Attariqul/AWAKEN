@@ -17,8 +17,22 @@ import '../models/sync_log_model.dart';
 /// Repositori perangkat terpasang, delta sinkronisasi, audit log, serta backup terenkripsi.
 class SyncRepository {
   static const String _backupFormat = 'awaken-encrypted-backup-v1';
-  static const int _backupPbkdf2Iterations = 50000;
+  static const String _legacyDesktopBackupFormat = 'awaken_encrypted_backup_v1';
+  static const int _backupPbkdf2Iterations = 100000;
   static const int _maxBackupPbkdf2Iterations = 500000;
+
+  static String? subtractWatermarkOverlap(
+    String? sinceUtc, {
+    int seconds = 35,
+  }) {
+    if (sinceUtc == null || sinceUtc.trim().isEmpty) return null;
+    try {
+      final dt = DateTimeUtils.parseUtcIso(sinceUtc.trim());
+      return DateTimeUtils.formatUtcIso(dt.subtract(Duration(seconds: seconds)));
+    } catch (_) {
+      return null;
+    }
+  }
 
   final AppDatabase _database;
   final Uuid _uuid;
@@ -102,6 +116,12 @@ class SyncRepository {
       detail: detail,
     );
     await _database.db.insert('sync_logs', log.toMap());
+    await _database.db.rawDelete('''
+      DELETE FROM sync_logs
+      WHERE id NOT IN (
+        SELECT id FROM sync_logs ORDER BY synced_at DESC LIMIT 300
+      )
+    ''');
     return log;
   }
 
@@ -191,8 +211,11 @@ class SyncRepository {
     } catch (_) {
       throw const CryptoVerificationException('Format JSON backup rusak.');
     }
-    if (decodedRoot is! Map<String, dynamic> ||
-        decodedRoot['format'] != _backupFormat) {
+    final format = decodedRoot['format'];
+    final isUnified = format == _backupFormat;
+    final isLegacyFlat =
+        format == _legacyDesktopBackupFormat || (format == null && decodedRoot['iv'] is String);
+    if (decodedRoot is! Map<String, dynamic> || (!isUnified && !isLegacyFlat)) {
       throw const CryptoVerificationException(
         'Format berkas backup AWAKEN tidak dikenali.',
       );
@@ -200,24 +223,18 @@ class SyncRepository {
 
     final saltB64 = decodedRoot['salt'];
     final iterations = decodedRoot['iterations'];
-    final envelopeJson = decodedRoot['envelope'];
     if (saltB64 is! String ||
         iterations is! int ||
         iterations < 1000 ||
-        iterations > _maxBackupPbkdf2Iterations ||
-        envelopeJson is! Map<String, dynamic>) {
+        iterations > _maxBackupPbkdf2Iterations) {
       throw const CryptoVerificationException(
         'Metadata enkripsi backup tidak lengkap atau tidak valid.',
       );
     }
 
     final Uint8List salt;
-    final EncryptedEnvelope envelope;
     try {
       salt = Uint8List.fromList(base64Decode(saltB64));
-      envelope = EncryptedEnvelope.fromJson(envelopeJson);
-    } on CryptoVerificationException {
-      rethrow;
     } catch (_) {
       throw const CryptoVerificationException(
         'Metadata enkripsi backup tidak valid.',
@@ -229,12 +246,55 @@ class SyncRepository {
       iterations: iterations,
     );
 
-    final plaintext = await crypto.verifyAndDecrypt(
-      sharedSecret: derivedKey,
-      method: 'BACKUP',
-      path: '/awaken/backup/v1',
-      envelope: envelope,
-    );
+    final String plaintext;
+    if (isUnified) {
+      final envelopeJson = decodedRoot['envelope'];
+      if (envelopeJson is! Map<String, dynamic>) {
+        throw const CryptoVerificationException(
+          'Metadata enkripsi backup tidak lengkap atau tidak valid.',
+        );
+      }
+      final EncryptedEnvelope envelope;
+      try {
+        envelope = EncryptedEnvelope.fromJson(envelopeJson);
+      } on CryptoVerificationException {
+        rethrow;
+      } catch (_) {
+        throw const CryptoVerificationException(
+          'Metadata enkripsi backup tidak valid.',
+        );
+      }
+      plaintext = await crypto.verifyAndDecrypt(
+        sharedSecret: derivedKey,
+        method: 'BACKUP',
+        path: '/awaken/backup/v1',
+        envelope: envelope,
+      );
+    } else {
+      // Backward-compatible legacy Desktop flat format (direct AES-256-GCM without HKDF/HMAC)
+      try {
+        final iv = base64Decode(decodedRoot['iv'] as String);
+        final ct = base64Decode(decodedRoot['ciphertext'] as String);
+        final tag = base64Decode(decodedRoot['tag'] as String);
+        if (iv.length != 12 || tag.length != 16) {
+          throw const CryptoVerificationException(
+            'Metadata IV/tag backup legacy tidak valid.',
+          );
+        }
+        final aes = AesGcm.with256bits();
+        final clearBytes = await aes.decrypt(
+          SecretBox(ct, nonce: iv, mac: Mac(tag)),
+          secretKey: SecretKey(derivedKey),
+        );
+        plaintext = utf8.decode(clearBytes);
+      } on CryptoVerificationException {
+        rethrow;
+      } catch (_) {
+        throw const CryptoVerificationException(
+          'Passphrase salah atau file backup rusak.',
+        );
+      }
+    }
 
     final decodedPayload = jsonDecode(plaintext);
     if (decodedPayload is! Map<String, dynamic> ||

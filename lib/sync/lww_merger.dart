@@ -166,6 +166,11 @@ class LwwMerger {
             }
           }
 
+          // Normalisasi empty-string deleted_at menjadi SQL NULL (aktif).
+          if (sanitized['deleted_at'] == '') {
+            sanitized['deleted_at'] = null;
+          }
+
           final id = sanitized['id'];
           final incomingUpdatedAt = sanitized['updated_at'];
           final incomingDevice = sanitized['updated_by_device'];
@@ -301,7 +306,13 @@ class LwwMerger {
     if (isIncomingActive) {
       final habitId = sanitized['habit_id'];
       final logDate = sanitized['log_date'];
-      if (habitId is String && logDate is String) {
+      if (habitId is! String ||
+          habitId.isEmpty ||
+          logDate is! String ||
+          logDate.isEmpty) {
+        return _RowMergeOutcome.skipped;
+      }
+      {
         final conflictingActive = await txn.query(
           'habit_logs',
           columns: const <String>['id', 'updated_at', 'updated_by_device'],

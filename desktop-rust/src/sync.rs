@@ -157,9 +157,17 @@ impl SyncManager {
         let router = Router::new()
             .route("/api/v1/health", get(handle_health))
             .route("/api/v1/pair/challenge", get(handle_pair_challenge))
-            .route("/api/v1/pair", post(handle_pair))
-            .route("/api/v1/sync", post(handle_sync))
+            .route(
+                "/api/v1/pair",
+                post(handle_pair).route_layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+            )
+            .route(
+                "/api/v1/sync",
+                post(handle_sync)
+                    .route_layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),
+            )
             .route("/api/v1/ws", get(handle_ws))
+            .layer(axum::middleware::from_fn(http_timeout_mw))
             .with_state(self.clone());
 
         let events_clone = self.events.clone();
@@ -418,7 +426,8 @@ impl SyncManager {
         let secret = crypto::read_peer_secret(&self.db.secrets_fallback_path(), &peer.device_id)
             .ok_or_else(|| "Kunci rahasia perangkat tidak ditemukan; lakukan pairing ulang.".to_string())?;
 
-        let local_delta = self.db.get_local_delta(peer.last_sync_at.as_deref())?;
+        let sync_since = apply_watermark_overlap(peer.last_sync_at.as_deref(), 35);
+        let local_delta = self.db.get_local_delta(sync_since.as_deref())?;
         let pushed_count = count_rows(&local_delta);
 
         let payload = serde_json::json!({
@@ -431,10 +440,7 @@ impl SyncManager {
         let now_sec = Utc::now().timestamp();
         let envelope = crypto::encrypt_and_sign(&secret, "POST", "/api/v1/sync", &payload, now_sec)?;
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(12))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let client = crate::ai_tokens::shared_http_client()?;
 
         let res = client
             .post(format!("http://{host}:{}/api/v1/sync", peer.last_port))
@@ -517,17 +523,25 @@ impl SyncManager {
         tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    Some(out_msg) = rx.recv() => {
+                    msg = rx.recv() => {
+                        let Some(out_msg) = msg else {
+                            let _ = write.send(WsMsg::Close(None)).await;
+                            break;
+                        };
                         if write.send(WsMsg::Text(out_msg.into())).await.is_err() {
                             break;
                         }
                     }
-                    Some(Ok(in_msg)) = read.next() => {
-                        if let WsMsg::Text(txt) = in_msg {
-                            mgr.handle_incoming_ws_payload(&pid, secret, &txt);
+                    in_res = read.next() => {
+                        match in_res {
+                            Some(Ok(WsMsg::Text(txt))) => {
+                                mgr.handle_incoming_ws_payload(&pid, secret, &txt);
+                            }
+                            Some(Ok(WsMsg::Close(_))) | None => break,
+                            Some(Err(_)) => break,
+                            _ => {}
                         }
                     }
-                    else => break,
                 }
             }
             if let Ok(mut g) = mgr.inner.lock() {
@@ -546,6 +560,15 @@ impl SyncManager {
         }
     }
 
+    pub fn disconnect_peer_ws(&self, peer_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.ws_server_clients.remove(peer_id);
+            if g.ws_client_tx.as_ref().map(|(id, _)| id == peer_id).unwrap_or(false) {
+                g.ws_client_tx = None;
+            }
+        }
+    }
+
     pub fn broadcast_alarm_dismissed(&self, alarm_id: &str, dismissed_at_utc: &str) {
         let payload = serde_json::json!({
             "type": "alarm_dismissed",
@@ -553,25 +576,28 @@ impl SyncManager {
             "dismissed_at_utc": dismissed_at_utc,
         })
         .to_string();
-        self.send_ws_event_to_all(&payload);
+        self.send_ws_event_to_all(&payload, None);
     }
 
-    pub fn broadcast_data_updated(&self) {
+    pub fn broadcast_data_updated(&self, exclude_peer_id: Option<&str>) {
         let payload = serde_json::json!({ "type": "data_updated" }).to_string();
-        self.send_ws_event_to_all(&payload);
+        self.send_ws_event_to_all(&payload, exclude_peer_id);
     }
 
-    fn send_ws_event_to_all(&self, plaintext: &str) {
+    fn send_ws_event_to_all(&self, plaintext: &str, exclude_peer_id: Option<&str>) {
         let now_sec = Utc::now().timestamp();
         let targets: Vec<(String, mpsc::UnboundedSender<String>)> = {
             let Ok(g) = self.inner.lock() else { return; };
             let mut list: Vec<_> = g
                 .ws_server_clients
                 .iter()
+                .filter(|(k, _)| exclude_peer_id != Some(k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             if let Some((cid, ctx)) = &g.ws_client_tx {
-                list.push((cid.clone(), ctx.clone()));
+                if exclude_peer_id != Some(cid.as_str()) {
+                    list.push((cid.clone(), ctx.clone()));
+                }
             }
             list
         };
@@ -620,14 +646,63 @@ impl SyncManager {
         if g.used_nonces.contains_key(key) {
             return false;
         }
+        if g.used_nonces.len() >= 4096 {
+            if let Some(oldest_key) = g
+                .used_nonces
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| k.clone())
+            {
+                g.used_nonces.remove(&oldest_key);
+            }
+        }
         g.used_nonces.insert(key.to_string(), now + Duration::seconds(120));
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_insert_ws_client(&self, peer_id: &str, tx: mpsc::UnboundedSender<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.ws_server_clients.insert(peer_id.to_string(), tx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ws_client_count(&self) -> usize {
+        self.inner.lock().map(|g| g.ws_server_clients.len()).unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_mark_nonce_if_fresh(&self, key: &str) -> bool {
+        self.mark_nonce_if_fresh(key)
     }
 }
 
 // -------------------------------------------------------------------------
 // Axum HTTP & WebSocket Handlers (compatible with Flutter Android LanSyncClient)
 // -------------------------------------------------------------------------
+
+pub(crate) fn apply_watermark_overlap(since_utc: Option<&str>, overlap_secs: i64) -> Option<String> {
+    let raw = since_utc.map(str::trim).filter(|s| !s.is_empty())?;
+    let dt = chrono::DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&Utc);
+    Some(
+        (dt - Duration::seconds(overlap_secs))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    )
+}
+
+async fn http_timeout_mw(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if req.uri().path() == "/api/v1/ws" {
+        return next.run(req).await;
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(15), next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
 
 async fn handle_health(State(mgr): State<SyncManager>) -> impl IntoResponse {
     let pairing_open = mgr
@@ -846,13 +921,6 @@ async fn handle_sync(
         }
     };
 
-    if !mgr.mark_nonce_if_fresh(&format!("{peer_id}:{}", envelope.nonce)) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "replay_detected"})),
-        );
-    }
-
     let now_sec = Utc::now().timestamp();
     let skew = (now_sec - envelope.ts).abs();
     if skew > 60 {
@@ -868,13 +936,22 @@ async fn handle_sync(
         );
     }
 
+    if !mgr.mark_nonce_if_fresh(&format!("{peer_id}:{}", envelope.nonce)) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "replay_detected"})),
+        );
+    }
+
     let payload: Value = serde_json::from_str(&plaintext).unwrap_or(Value::Null);
-    let since_utc = payload["since_utc"].as_str();
+    let since_utc = apply_watermark_overlap(payload["since_utc"].as_str(), 35);
     let incoming_obj = payload["tables"].as_object().cloned().unwrap_or_default();
     let incoming = normalize_tables(&incoming_obj);
     let incoming_count = count_rows(&incoming);
 
-    let server_delta = match mgr.db.get_local_delta(since_utc) {
+    // Stamp watermark BEFORE get_local_delta so concurrent host writes aren't missed on next pull.
+    let watermark = AppDatabase::now_utc_iso();
+    let server_delta = match mgr.db.get_local_delta(since_utc.as_deref()) {
         Ok(d) => d,
         Err(e) => {
             return (
@@ -895,7 +972,6 @@ async fn handle_sync(
         }
     };
 
-    let watermark = AppDatabase::now_utc_iso();
     let _ = mgr.db.update_peer_last_sync(&peer_id, &watermark, None, None);
     let _ = mgr.db.add_sync_log(
         &peer_id,
@@ -906,7 +982,7 @@ async fn handle_sync(
     );
     if inserted + updated > 0 {
         mgr.events.emit(AppEvent::DataChanged);
-        mgr.broadcast_data_updated();
+        mgr.broadcast_data_updated(Some(&peer_id));
     }
 
     let resp_payload = serde_json::json!({
@@ -948,10 +1024,10 @@ async fn handle_ws(
     if (Utc::now().timestamp() - q.ts).abs() > 60 {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if !mgr.mark_nonce_if_fresh(&format!("ws:{}:{}", q.device_id, q.nonce)) {
+    if !crypto::verify_ws_token(&secret, &q.device_id, q.ts, &q.nonce, &q.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if !crypto::verify_ws_token(&secret, &q.device_id, q.ts, &q.nonce, &q.token) {
+    if !mgr.mark_nonce_if_fresh(&format!("ws:{}:{}", q.device_id, q.nonce)) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let peer_id = q.device_id;
@@ -962,28 +1038,42 @@ async fn handle_ws(
 async fn run_server_ws(mgr: SyncManager, peer_id: String, secret: [u8; 32], socket: WebSocket) {
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let tx_id = tx.clone();
     if let Ok(mut g) = mgr.inner.lock() {
         g.ws_server_clients.insert(peer_id.clone(), tx);
     }
 
     loop {
         tokio::select! {
-            Some(msg) = rx.recv() => {
+            msg = rx.recv() => {
+                let Some(msg) = msg else {
+                    let _ = sender.send(Message::Close(None)).await;
+                    break;
+                };
                 if sender.send(Message::Text(msg)).await.is_err() {
                     break;
                 }
             }
-            Some(Ok(msg)) = receiver.next() => {
-                if let Message::Text(txt) = msg {
-                    mgr.handle_incoming_ws_payload(&peer_id, secret, &txt);
+            in_res = receiver.next() => {
+                match in_res {
+                    Some(Ok(Message::Text(txt))) => {
+                        mgr.handle_incoming_ws_payload(&peer_id, secret, &txt);
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(_)) => break,
+                    _ => {}
                 }
             }
-            else => break,
         }
     }
 
     if let Ok(mut g) = mgr.inner.lock() {
-        g.ws_server_clients.remove(&peer_id);
+        if g.ws_server_clients
+            .get(&peer_id)
+            .is_some_and(|existing| existing.same_channel(&tx_id))
+        {
+            g.ws_server_clients.remove(&peer_id);
+        }
     }
 }
 

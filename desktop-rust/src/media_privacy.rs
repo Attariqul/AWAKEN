@@ -121,7 +121,7 @@ pub fn read_media_privacy_status() -> MediaPrivacyStatus {
 fn set_system_mic_mute(muted: bool) -> Result<(), String> {
     use windows::Win32::Foundation::BOOL;
     unsafe {
-        let _com = ComScope::init();
+        let _com = crate::win_sys::ComGuard::init_mta();
         let endpoint = open_capture_endpoint_volume()
             .ok_or_else(|| "Perangkat mikrofon default tidak ditemukan.".to_string())?;
         endpoint
@@ -134,33 +134,6 @@ fn set_system_mic_mute(muted: bool) -> Result<(), String> {
 #[cfg(not(windows))]
 fn set_system_mic_mute(_muted: bool) -> Result<(), String> {
     Err("Kontrol mute mikrofon hanya didukung pada Windows.".into())
-}
-
-#[cfg(windows)]
-struct ComScope {
-    should_uninit: bool,
-}
-
-#[cfg(windows)]
-impl ComScope {
-    unsafe fn init() -> Self {
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        Self {
-            should_uninit: hr.is_ok(),
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for ComScope {
-    fn drop(&mut self) {
-        if self.should_uninit {
-            unsafe {
-                windows::Win32::System::Com::CoUninitialize();
-            }
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -198,7 +171,7 @@ unsafe fn open_capture_endpoint_volume(
 #[cfg(windows)]
 fn query_system_mic_mute() -> (bool, bool) {
     unsafe {
-        let _com = ComScope::init();
+        let _com = crate::win_sys::ComGuard::init_mta();
         let Some(endpoint) = open_capture_endpoint_volume() else {
             return (false, false);
         };
@@ -217,14 +190,10 @@ fn query_active_mic_session_apps() -> Vec<String> {
         IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
 
     let mut out = Vec::new();
     unsafe {
-        let _com = ComScope::init();
+        let _com = crate::win_sys::ComGuard::init_mta();
         let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
         else {
@@ -253,7 +222,15 @@ fn query_active_mic_session_apps() -> Vec<String> {
                 }
                 let label = if let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() {
                     if let Ok(pid) = ctrl2.GetProcessId() {
-                        process_stem_from_pid(pid, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_NAME_WIN32)
+                        crate::win_sys::process_basename_from_pid(pid)
+                            .map(|file| {
+                                file.strip_suffix(".exe")
+                                    .or_else(|| file.strip_suffix(".EXE"))
+                                    .unwrap_or(&file)
+                                    .trim()
+                                    .to_string()
+                            })
+                            .filter(|s| !s.is_empty())
                             .unwrap_or_else(|| "Mikrofon Aktif".to_string())
                     } else {
                         "Mikrofon Aktif".to_string()
@@ -268,48 +245,6 @@ fn query_active_mic_session_apps() -> Vec<String> {
         }
     }
     out
-}
-
-#[cfg(windows)]
-unsafe fn process_stem_from_pid(
-    pid: u32,
-    open_proc: unsafe fn(
-        windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS,
-        bool,
-        u32,
-    ) -> windows::core::Result<windows::Win32::Foundation::HANDLE>,
-    query_name: unsafe fn(
-        windows::Win32::Foundation::HANDLE,
-        windows::Win32::System::Threading::PROCESS_NAME_FORMAT,
-        windows::core::PWSTR,
-        *mut u32,
-    ) -> windows::core::Result<()>,
-    access: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS,
-    fmt: windows::Win32::System::Threading::PROCESS_NAME_FORMAT,
-) -> Option<String> {
-    if pid == 0 {
-        return None;
-    }
-    let handle = open_proc(access, false, pid).ok()?;
-    let mut buf = [0u16; 512];
-    let mut len = buf.len() as u32;
-    let ok = query_name(handle, fmt, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
-    let _ = windows::Win32::Foundation::CloseHandle(handle);
-    if !ok {
-        return None;
-    }
-    let full = String::from_utf16_lossy(&buf[..len as usize]);
-    let file = full.rsplit(['\\', '/']).next().unwrap_or(&full);
-    let stem = file
-        .strip_suffix(".exe")
-        .or_else(|| file.strip_suffix(".EXE"))
-        .unwrap_or(file)
-        .trim();
-    if stem.is_empty() {
-        None
-    } else {
-        Some(stem.to_string())
-    }
 }
 
 #[cfg(windows)]

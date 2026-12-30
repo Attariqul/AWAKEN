@@ -86,13 +86,20 @@ class DashboardScreen extends ConsumerWidget {
         actions: <Widget>[
           Padding(
             padding: const EdgeInsets.only(right: 6),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: () => context.go('/sync'),
-              child: AwakenStatusBadge(
-                label: lanStatus.label,
-                icon: lanStatus.icon,
-                color: lanStatus.color,
+            child: Semantics(
+              button: true,
+              label: 'Status sinkronisasi LAN: ${lanStatus.label}',
+              child: Tooltip(
+                message: 'Buka pengaturan Sync LAN',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () => context.go('/sync'),
+                  child: AwakenStatusBadge(
+                    label: lanStatus.label,
+                    icon: lanStatus.icon,
+                    color: lanStatus.color,
+                  ),
+                ),
               ),
             ),
           ),
@@ -107,8 +114,7 @@ class DashboardScreen extends ConsumerWidget {
               isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
             ),
             onPressed: () {
-              ref.read(themeModeProvider.notifier).state =
-                  isDark ? ThemeMode.light : ThemeMode.dark;
+              ref.read(themeModeProvider.notifier).toggle();
             },
           ),
           const SizedBox(width: 8),
@@ -156,8 +162,33 @@ class DashboardScreen extends ConsumerWidget {
                         loading: () => const ScreenTimeChartCard(
                           summary: ScreenTimeSummary.empty,
                         ),
-                        error: (_, _) => const ScreenTimeChartCard(
-                          summary: ScreenTimeSummary.empty,
+                        error: (_, _) => AwakenSurfaceCard(
+                          padding: const EdgeInsets.all(16),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(
+                                Icons.error_outline_rounded,
+                                size: 20,
+                                color: context.tokens.danger,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Gagal memuat statistik durasi layar.',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: context.tokens.textSecondary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () =>
+                                    ref.invalidate(screenTimeSummaryProvider),
+                                child: const Text('Coba Lagi'),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
 
@@ -1541,7 +1572,10 @@ Widget _buildAiTokensCard({
                               Icon(
                                 aiProviderIconData(a.provider),
                                 size: 15,
-                                color: aiProviderAccentColor(a.provider),
+                                color: aiProviderAccentColor(
+                                  a.provider,
+                                  isDark: t.isDark,
+                                ),
                               ),
                               const SizedBox(width: 6),
                               Expanded(

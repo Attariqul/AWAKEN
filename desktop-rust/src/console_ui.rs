@@ -3,8 +3,8 @@ use crate::app_core::IslandSettings;
 use crate::events::ConsoleTab;
 use crate::gfx::{
     copy_premul_rgba_to_bgra, format_compact_rupiah, format_compact_tokens, format_rupiah,
-    format_usd, provider_color, provider_short_label, today_weekday_1_7, weekday_short_id, Canvas,
-    FontBook, FontFace, IconKind, Rgba, ThemePalette,
+    format_usd, point_in, provider_color, provider_short_label, rasterize_qr_pixmap,
+    today_weekday_1_7, weekday_short_id, Canvas, FontBook, FontFace, IconKind, Rgba, ThemePalette,
 };
 use crate::models::{
     AiUsageSnapshot, AppSnapshot, DiscoveredPeer, FinanceChartBucket, FinanceTimelineSeries,
@@ -55,10 +55,10 @@ pub enum FieldId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsoleAction {
     Nav(ConsoleTab),
+    FocusSearch,
     Refresh,
     SyncAll,
     ToggleTheme,
-    ToggleNotchMode,
     SetNotchMode(bool),
     CycleMonitorMode,
     ToggleFullscreenHide,
@@ -68,6 +68,11 @@ pub enum ConsoleAction {
     ToggleDiscordJockieLyrics,
     ToggleHudOsd,
     ToggleDownloadsPill,
+    OpenExplorer,
+    ToggleCustomTaskbar,
+    ToggleTaskbarHideWindows,
+    ToggleTaskbarSysStats,
+    RestoreWindowsTaskbar,
     QuitAll,
     // Finance
     SetTimeline(&'static str),
@@ -164,7 +169,7 @@ pub struct ConsoleVm {
     pub dash_activity_tab: usize,
     pub dash_tab_spring: Spring,
     pub dash_seg_spring: Spring,
-    pub toggle_springs: [Spring; 7],
+    pub toggle_springs: [Spring; 10],
     pub form_anim: Spring,
     last_form: FormKind,
 }
@@ -224,7 +229,7 @@ impl ConsoleVm {
             dash_activity_tab: 0,
             dash_tab_spring: Spring::new(0.0),
             dash_seg_spring: Spring::new(0.25),
-            toggle_springs: [Spring::new(0.0); 7],
+            toggle_springs: [Spring::new(0.0); 10],
             form_anim: Spring::new(0.0),
             last_form: FormKind::None,
         };
@@ -232,7 +237,7 @@ impl ConsoleVm {
         vm
     }
 
-    pub fn toggle_targets(&self) -> [f32; 7] {
+    pub fn toggle_targets(&self) -> [f32; 10] {
         [
             if self.settings.hud_osd { 1.0 } else { 0.0 },
             if self.settings.auto_lyrics { 1.0 } else { 0.0 },
@@ -241,6 +246,9 @@ impl ConsoleVm {
             if self.settings.show_downloads_pill { 1.0 } else { 0.0 },
             if self.settings.fullscreen_auto_hide { 1.0 } else { 0.0 },
             if self.settings.auto_start { 1.0 } else { 0.0 },
+            if self.settings.custom_taskbar_enabled { 1.0 } else { 0.0 },
+            if self.settings.taskbar_hide_windows_bar { 1.0 } else { 0.0 },
+            if self.settings.taskbar_show_sys_stats { 1.0 } else { 0.0 },
         ]
     }
 
@@ -297,7 +305,7 @@ impl ConsoleVm {
         self.dash_tab_spring.snap(self.dash_activity_tab as f32);
         self.dash_seg_spring.snap(self.dash_seg_target());
         let toggles = self.toggle_targets();
-        for i in 0..7 {
+        for i in 0..10 {
             self.toggle_springs[i].snap(toggles[i]);
         }
         self.last_form = self.form;
@@ -318,7 +326,7 @@ impl ConsoleVm {
             || st_anim
             || !self.dash_tab_spring.is_settled(self.dash_activity_tab as f32, 0.005, 0.02)
             || !self.dash_seg_spring.is_settled(self.dash_seg_target(), 0.005, 0.02)
-            || (0..7).any(|i| !self.toggle_springs[i].is_settled(toggles[i], 0.005, 0.02))
+            || (0..10).any(|i| !self.toggle_springs[i].is_settled(toggles[i], 0.005, 0.02))
             || !self.form_anim.is_settled(form_t, 0.005, 0.02)
             || self.form != self.last_form
     }
@@ -369,7 +377,7 @@ impl ConsoleVm {
         self.dash_seg_spring.settle_if_close(ds_t, 0.005, 0.02);
 
         let toggles = self.toggle_targets();
-        for i in 0..7 {
+        for i in 0..10 {
             self.toggle_springs[i].step_spec(toggles[i], UI_SNAPPY, dt);
             self.toggle_springs[i].settle_if_close(toggles[i], 0.005, 0.02);
         }
@@ -394,6 +402,7 @@ impl ConsoleVm {
 pub struct ConsoleRenderer {
     pub fonts: FontBook,
     pixmap: Option<Pixmap>,
+    qr_cache: Option<(String, u32, Pixmap)>,
 }
 
 impl Default for ConsoleRenderer {
@@ -407,11 +416,13 @@ impl ConsoleRenderer {
         Self {
             fonts: FontBook::new(),
             pixmap: None,
+            qr_cache: None,
         }
     }
 
     pub fn release(&mut self) {
         self.pixmap = None;
+        self.qr_cache = None;
         self.fonts.clear_cache();
     }
 
@@ -472,7 +483,24 @@ impl ConsoleRenderer {
 
         // Discard hits covered by header so clicks on Refresh/Sync never hit scrolled cards underneath.
         hits.retain(|h| h.y + h.h > 54.0 && h.x + h.w > SIDEBAR_W);
+        let content_bottom = hits
+            .iter()
+            .filter(|h| h.x + h.w > SIDEBAR_W)
+            .map(|h| h.y + h.h)
+            .fold(logical_h, f32::max);
+        let content_h = (content_bottom - (66.0 - vm.scroll_y)).max(logical_h - 54.0);
         self.draw_header(&mut c, vm, &pal, content_x, content_w, hits);
+        if vm.scroll_y > 0.5 && logical_h > 80.0 {
+            let track_x = logical_w - 6.0;
+            let track_y = 58.0;
+            let track_h = (logical_h - track_y - 6.0).max(20.0);
+            let max_scroll = (content_h - (logical_h - 66.0)).max(vm.scroll_y);
+            let thumb_h = (track_h * (track_h / content_h.max(track_h + 1.0))).clamp(24.0, track_h);
+            let frac = (vm.scroll_y / max_scroll.max(1.0)).clamp(0.0, 1.0);
+            let thumb_y = track_y + (track_h - thumb_h) * frac;
+            c.fill_rrect(track_x, track_y, 3.0, track_h, 1.5, pal.border.with_alpha(110));
+            c.fill_rrect(track_x, thumb_y, 3.0, thumb_h, 1.5, pal.border_strong.with_alpha(210));
+        }
         self.draw_sidebar(&mut c, vm, &pal, logical_h, hits);
 
         if vm.form != FormKind::None {
@@ -525,7 +553,7 @@ impl ConsoleRenderer {
             y: sy,
             w: sw,
             h: 32.0,
-            action: ConsoleAction::Nav(ConsoleTab::Notifications),
+            action: ConsoleAction::FocusSearch,
         });
 
         let draw_section_label = |c: &mut Canvas<'_>, fonts: &mut FontBook, lbl: &str, y: f32| {
@@ -577,34 +605,57 @@ impl ConsoleRenderer {
             draw_nav_item(c, &mut self.fonts, tab, label, icon, sy_nav);
             sy_nav += 35.0;
         }
+        // Quick-launch Standalone File Explorer
+        let exp_hov = point_in(vm.hover_pos, 12.0, sy_nav, SIDEBAR_W - 24.0, 32.0);
+        if exp_hov {
+            c.fill_rrect(12.0, sy_nav, SIDEBAR_W - 24.0, 32.0, 9.0, pal.surface_subtle);
+        }
+        c.draw_icon(IconKind::Folder, 28.0, sy_nav + 16.0, 14.5, pal.text_secondary);
+        c.draw_text(&mut self.fonts, "File Explorer", 45.0, sy_nav + 20.0, FontFace::InterMed, 12.0, pal.text_secondary);
+        hits.push(ConsoleHit {
+            x: 12.0,
+            y: sy_nav,
+            w: SIDEBAR_W - 24.0,
+            h: 32.0,
+            action: ConsoleAction::OpenExplorer,
+        });
+        sy_nav += 35.0;
 
-        // Bottom "Status Sistem" card (mirrors reference "What's new?" card)
-        let card_y = (h - 166.0).max(sy_nav + 20.0);
+        // Bottom "Status Sistem" card — guard height so it never overlaps the theme toggle button.
+        let by = h - 46.0;
         let card_w = SIDEBAR_W - 28.0;
-        c.fill_rrect(14.0, card_y, card_w, 108.0, 12.0, pal.surface);
-        c.stroke_rrect(14.0, card_y, card_w, 108.0, 12.0, 1.0, pal.border);
-        c.draw_icon(IconKind::AwakenMark, 28.0, card_y + 20.0, 11.5, pal.text_secondary);
-        c.draw_text(&mut self.fonts, "Status Sistem", 39.0, card_y + 23.5, FontFace::InterSemi, 11.0, pal.text_primary);
-        let island_lbl = if vm.settings.notch_mode { "Flush Notch" } else { "Dynamic Pill" };
-        let host_lbl = if vm.snapshot.as_ref().is_some_and(|s| s.host_active) {
-            "Aktif"
-        } else {
-            "Siaga"
-        };
-        for (i, txt) in [
-            format!("Island: {island_lbl}"),
-            format!("Sync LAN: {host_lbl}"),
-            format!("RAM: {:.1} MB · v{}", vm.memory.private_mb, env!("CARGO_PKG_VERSION")),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let ly = card_y + 44.0 + i as f32 * 20.0;
-            c.fill_circle(27.0, ly - 3.0, 1.9, pal.text_muted);
-            c.draw_text_ellipsized(&mut self.fonts, txt, 36.0, ly, FontFace::InterReg, 10.2, card_w - 30.0, pal.text_secondary);
+        if sy_nav + 14.0 + 108.0 + 12.0 <= by {
+            let card_y = (by - 12.0 - 108.0).max(sy_nav + 14.0);
+            c.fill_rrect(14.0, card_y, card_w, 108.0, 12.0, pal.surface);
+            c.stroke_rrect(14.0, card_y, card_w, 108.0, 12.0, 1.0, pal.border);
+            c.draw_icon(IconKind::AwakenMark, 28.0, card_y + 20.0, 11.5, pal.text_secondary);
+            c.draw_text(&mut self.fonts, "Status Sistem", 39.0, card_y + 23.5, FontFace::InterSemi, 11.0, pal.text_primary);
+            let island_lbl = if vm.settings.notch_mode { "Flush Notch" } else { "Dynamic Pill" };
+            let host_lbl = if vm.snapshot.as_ref().is_some_and(|s| s.host_active) {
+                "Aktif"
+            } else {
+                "Siaga"
+            };
+            for (i, txt) in [
+                format!("Island: {island_lbl}"),
+                format!("Sync LAN: {host_lbl}"),
+                format!("RAM: {:.1} MB · v{}", vm.memory.private_mb, env!("CARGO_PKG_VERSION")),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let ly = card_y + 44.0 + i as f32 * 20.0;
+                c.fill_circle(27.0, ly - 3.0, 1.9, pal.text_muted);
+                c.draw_text_ellipsized(&mut self.fonts, txt, 36.0, ly, FontFace::InterReg, 10.2, card_w - 30.0, pal.text_secondary);
+            }
+        } else if sy_nav + 14.0 + 28.0 <= by {
+            let pill_y = by - 8.0 - 24.0;
+            c.fill_rrect(14.0, pill_y, card_w, 24.0, 8.0, pal.surface);
+            c.stroke_rrect(14.0, pill_y, card_w, 24.0, 8.0, 1.0, pal.border);
+            let compact_txt = format!("v{} · RAM {:.1} MB", env!("CARGO_PKG_VERSION"), vm.memory.private_mb);
+            c.draw_text_centered(&mut self.fonts, &compact_txt, 14.0 + card_w * 0.5, pill_y + 15.5, FontFace::InterMed, 10.0, pal.text_secondary);
         }
 
-        let by = h - 46.0;
         self.btn(c, vm, pal, 14.0, by, card_w, 32.0, if pal.is_dark { "Mode Terang" } else { "Mode Gelap" }, false, ConsoleAction::ToggleTheme, hits);
     }
 
@@ -1624,7 +1675,29 @@ impl ConsoleRenderer {
         self.btn(c, vm, pal, x + 152.0, y + 44.0, 114.0, 28.0, "Pair Manual", false, ConsoleAction::OpenForm(FormKind::PairManual), hits);
 
         if let Some(ref p) = vm.pairing {
-            c.draw_qr_code(&p.qr_payload, x + 16.0, y + 86.0, 174.0);
+            let qr_px = (174.0 * c.scale).round().max(32.0) as u32;
+            let cache_hit = self
+                .qr_cache
+                .as_ref()
+                .is_some_and(|(payload, sz, _)| payload == &p.qr_payload && *sz == qr_px);
+            if !cache_hit {
+                self.qr_cache = rasterize_qr_pixmap(&p.qr_payload, qr_px)
+                    .map(|pm| (p.qr_payload.clone(), qr_px, pm));
+            }
+            if let Some((_, _, ref qr_pm)) = self.qr_cache {
+                c.draw_rounded_premul_rgba(
+                    qr_pm.data(),
+                    qr_pm.width(),
+                    qr_pm.height(),
+                    x + 16.0,
+                    y + 86.0,
+                    174.0,
+                    174.0,
+                    10.0,
+                );
+            } else {
+                c.draw_qr_code(&p.qr_payload, x + 16.0, y + 86.0, 174.0);
+            }
             c.draw_text(&mut self.fonts, &format!("PIN: {}", p.pin), x + 206.0, y + 114.0, FontFace::GeistSemi, 18.0, pal.primary);
             c.draw_text(&mut self.fonts, &format!("Sisa: {} dtk", p.remaining_seconds), x + 206.0, y + 136.0, FontFace::InterMed, 11.0, pal.text_muted);
             c.draw_text(&mut self.fonts, &format!("Port: {}", p.port), x + 206.0, y + 156.0, FontFace::InterMed, 11.0, pal.text_muted);
@@ -1792,8 +1865,35 @@ impl ConsoleRenderer {
             hits.push(ConsoleHit { x, y: ry, w, h: row_h, action: act });
         }
 
+        // Custom Taskbar (AppBar) & File Explorer card
+        let tb_y = gy + gh + 12.0;
+        let tb_toggles: [(&str, &str, usize, ConsoleAction); 3] = [
+            ("Custom Taskbar (AppBar)", "Gantikan taskbar bawah Windows (4 lapis failsafe pemulihan)", 7, ConsoleAction::ToggleCustomTaskbar),
+            ("Sembunyikan Taskbar Windows", "Otomatis sembunyikan Shell_TrayWnd saat Custom Taskbar aktif", 8, ConsoleAction::ToggleTaskbarHideWindows),
+            ("Statistik CPU/RAM di Taskbar", "Tampilkan pill pemakaian CPU & RAM di sisi kanan taskbar", 9, ConsoleAction::ToggleTaskbarSysStats),
+        ];
+        let tb_count = tb_toggles.len();
+        let tb_h = row_h * tb_count as f32 + 52.0;
+        self.card(c, pal, x, tb_y, w, tb_h);
+        for (idx, (title, desc, sp_idx, act)) in tb_toggles.into_iter().enumerate() {
+            let ry = tb_y + idx as f32 * row_h;
+            if idx > 0 {
+                c.draw_line(x + 16.0, ry, x + w - 16.0, ry, 1.0, pal.border);
+            }
+            c.draw_text(&mut self.fonts, title, x + 16.0, ry + 17.5, FontFace::InterSemi, 12.0, pal.text_primary);
+            c.draw_text(&mut self.fonts, desc, x + 16.0, ry + 32.5, FontFace::InterReg, 10.2, pal.text_muted);
+            c.draw_toggle_switch_animated(x + w - 54.0, ry + 10.0, vm.toggle_springs[sp_idx].value, pal);
+            hits.push(ConsoleHit { x, y: ry, w, h: row_h, action: act });
+        }
+        let tb_act_y = tb_y + row_h * tb_count as f32;
+        c.draw_line(x + 16.0, tb_act_y, x + w - 16.0, tb_act_y, 1.0, pal.border);
+        c.draw_icon(IconKind::TaskbarLayout, x + 28.0, tb_act_y + 26.0, 15.0, pal.text_secondary);
+        c.draw_text(&mut self.fonts, "Aksi Cepat Desktop & Pemulihan", x + 46.0, tb_act_y + 29.5, FontFace::InterMed, 11.4, pal.text_secondary);
+        self.btn(c, vm, pal, x + w - 332.0, tb_act_y + 11.0, 134.0, 30.0, "Buka File Explorer", true, ConsoleAction::OpenExplorer, hits);
+        self.btn(c, vm, pal, x + w - 190.0, tb_act_y + 11.0, 174.0, 30.0, "Pulihkan Taskbar Windows", false, ConsoleAction::RestoreWindowsTaskbar, hits);
+
         // Display, Theme & Version card
-        let fy = gy + gh + 12.0;
+        let fy = tb_y + tb_h + 12.0;
         self.card(c, pal, x, fy, w, 104.0);
         c.draw_text(&mut self.fonts, "Tema Antarmuka", x + 16.0, fy + 21.0, FontFace::InterSemi, 12.2, pal.text_primary);
         c.draw_text(&mut self.fonts, "Selaraskan Island & Console dengan palet Gelap/Terang", x + 16.0, fy + 37.0, FontFace::InterReg, 10.5, pal.text_muted);
@@ -1850,12 +1950,14 @@ impl ConsoleRenderer {
             FormKind::AddHabit => ("Tambah Habit", vec!["Judul Habit", "Kategori", "Jadwal (daily/alternate_day)"], None),
             FormKind::AddAlarm => ("Buat Alarm", vec!["Judul Alarm", "Waktu (HH:MM)", "Ulang (daily/weekdays/once)", "Snooze (menit)"], Some(if vm.form_flag { "Sync Dismiss: YA" } else { "Sync Dismiss: TIDAK" })),
             FormKind::AddSchedule => ("Tambah Jadwal", vec!["Judul", "Hari (1-7)", "Mulai (HH:MM)", "Selesai (HH:MM)", "Lokasi"], None),
-            FormKind::AddAiAccount => ("Tambah / Ubah Akun AI", vec!["Provider (openrouter/deepseek/gemini/groq)", "Label Akun", "API Key", "Budget USD (opsional)"], None),
+            FormKind::AddAiAccount => ("Tambah / Ubah Akun AI", vec!["Provider (openrouter/deepseek/openai_admin/anthropic_admin/gemini/groq)", "Label Akun", "API Key", "Budget USD (opsional)"], None),
             FormKind::PairManual => ("Pair Manual LAN", vec!["IP Host", "Port (54321)", "PIN 6 Digit"], None),
             FormKind::BackupExport => ("Ekspor Backup Terenkripsi", vec!["Passphrase Backup"], None),
             FormKind::BackupImport => ("Impor Backup Terenkripsi", vec!["Passphrase Backup", "Path file .json"], None),
             FormKind::None => return,
         };
+        // Clear underlying page/sidebar/header hits so modal backdrop blocks click-through.
+        hits.clear();
 
         let fw = 440.0;
         let fh = 128.0 + labels.len() as f32 * 56.0 + if opt_label.is_some() { 38.0 } else { 0.0 };
@@ -1875,12 +1977,17 @@ impl ConsoleRenderer {
             let focused = vm.focused_field == Some(fid);
             c.draw_text(&mut self.fonts, lbl, fx + 20.0, cy + 12.0, FontFace::InterSemi, 10.5, pal.text_muted);
             c.fill_rrect(fx + 20.0, cy + 18.0, fw - 40.0, 32.0, 8.0, pal.surface_subtle);
-            c.stroke_rrect(fx + 20.0, cy + 18.0, fw - 40.0, 32.0, 8.0, 1.2, if focused { pal.primary } else { pal.border });
+            c.stroke_rrect(fx + 20.0, cy + 18.0, fw - 40.0, 32.0, 8.0, if focused { 1.8 } else { 1.0 }, if focused { pal.primary } else { pal.border });
             let val = &vm.fields[i];
-            let display = if matches!(vm.form, FormKind::BackupExport | FormKind::BackupImport) && i == 0 || (vm.form == FormKind::AddAiAccount && i == 2) {
+            let base_display = if matches!(vm.form, FormKind::BackupExport | FormKind::BackupImport) && i == 0 || (vm.form == FormKind::AddAiAccount && i == 2) {
                 "*".repeat(val.chars().count())
             } else {
                 val.clone()
+            };
+            let display = if focused {
+                format!("{base_display}|")
+            } else {
+                base_display
             };
             c.draw_text_ellipsized(&mut self.fonts, &display, fx + 30.0, cy + 38.0, FontFace::InterMed, 12.0, fw - 60.0, pal.text_primary);
             hits.push(ConsoleHit { x: fx + 20.0, y: cy + 18.0, w: fw - 40.0, h: 32.0, action: ConsoleAction::FocusField(fid) });
@@ -1942,13 +2049,6 @@ impl ConsoleRenderer {
         }
         c.draw_text_centered(&mut self.fonts, label, x + w * 0.5, y + h * 0.5 + 3.8, FontFace::InterSemi, 11.0, fg);
         hits.push(ConsoleHit { x, y, w, h, action });
-    }
-}
-
-fn point_in(pt: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) -> bool {
-    match pt {
-        Some((px, py)) => px >= x && px <= x + w && py >= y && py <= y + h,
-        None => false,
     }
 }
 

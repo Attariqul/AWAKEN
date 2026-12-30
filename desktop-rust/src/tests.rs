@@ -136,7 +136,12 @@ mod tests {
 
         let loaded = crypto::read_peer_secret(&fallback, dev_id).expect("secret harus terbaca kembali");
         assert_eq!(loaded, secret);
-        assert!(fallback.exists(), "fallback JSON harus tertulis di D:");
+        // When Windows Credential Manager succeeds, plaintext fallback JSON must NOT be created.
+        #[cfg(windows)]
+        assert!(
+            !fallback.exists(),
+            "plaintext fallback JSON tidak boleh dibuat saat keyring sukses"
+        );
 
         crypto::delete_peer_secret(&fallback, dev_id);
         let _ = std::fs::remove_file(&fallback);
@@ -440,7 +445,7 @@ mod tests {
         assert!((oai_snap.remaining_pct.unwrap() - 78.75).abs() < 1e-6);
 
         let ant_costs = json!({
-            "data": [{ "results": [{ "amount": "6.00", "currency": "USD" }] }]
+            "data": [{ "results": [{ "amount": "600", "currency": "USD" }] }]
         });
         let ant_usage = json!({
             "data": [{ "results": [{ "uncached_input_tokens": 5000, "output_tokens": 1500 }] }]
@@ -451,6 +456,13 @@ mod tests {
         assert!((ant_snap.spent_usd.unwrap() - 6.0).abs() < 1e-6);
         assert_eq!(ant_snap.tokens_used, Some(6500));
         assert!((ant_snap.remaining_pct.unwrap() - 80.0).abs() < 1e-6);
+
+        let ant_frac = json!({
+            "data": [{ "results": [{ "amount": "125.50", "currency": "USD" }] }]
+        });
+        let ant_frac_snap =
+            parse_anthropic_admin_usage("acc-4b", &ant_frac, None, Some(10.0), None).unwrap();
+        assert!((ant_frac_snap.spent_usd.unwrap() - 1.255).abs() < 1e-6);
 
         let mut hdrs = HeaderMap::new();
         hdrs.insert("x-ratelimit-remaining-tokens", HeaderValue::from_static("15000"));
@@ -750,7 +762,6 @@ mod tests {
                 artist: "Frank Ocean".into(),
                 album: "Blonde".into(),
                 app: "Spotify.exe".into(),
-                position: raw_pos,
                 duration: 307.0,
                 playing,
                 playback_rate: 1.0,
@@ -939,7 +950,6 @@ mod tests {
             title: "Nights".into(),
             artist: "Frank Ocean".into(),
             app: "Spotify.exe".into(),
-            position: 15.0,
             duration: 240.0,
             playing: true,
             has_timeline: true,
@@ -965,7 +975,6 @@ mod tests {
             HudKind::Brightness { pct: 80 },
             HudKind::Charger { plugged: true, battery_pct: Some(75) },
             HudKind::AudioDevice { name: "AirPods Pro".into(), is_bluetooth: true, battery_pct: Some(90) },
-            HudKind::Download { name: "file.zip".into(), bytes: 1_500_000, count: 2 },
         ] {
             vm.push_hud(hud);
             let (tw, th, tr) = vm.target_geometry();
@@ -1365,7 +1374,8 @@ mod tests {
         let rx = events.subscribe_island();
         let sync = SyncManager::new(db.clone(), events.clone());
         let alarm = AlarmEngine::new(db.clone(), sync, events.clone());
-        let router = WinNotificationRouter::new(db.clone(), alarm);
+        let router = WinNotificationRouter::new(db.clone(), alarm)
+            .with_discord_jockie_flag(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
 
         let aumid = "com.squirrel.Discord.Discord";
         db.upsert_notification_app_rule(&NotificationAppRule {
@@ -1445,5 +1455,1001 @@ mod tests {
         assert_eq!(read_u32(44), 0x007C_0000);
         assert_eq!(read_u32(48), 0x4000_0000);
         assert_eq!(read_u32(52), (bin.len() - 48) as u32);
+    }
+
+    // -----------------------------------------------------------------------
+    // Fase 0 (v3.2.2) Audit Hardening Regression Tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn v322_probe_cooldown_and_jockie_default_off() {
+        use crate::app_core::IslandSettings;
+        use crate::db::AppDatabase;
+        use crate::discord_jockie::ProbeCooldown;
+        use std::time::{Duration, Instant};
+
+        // P0 #1: init without Instant::now() - Duration underflow panic even at <60s uptime
+        let mut cd = ProbeCooldown::new();
+        assert!(cd.is_ready(Duration::from_secs(60)));
+        cd.mark(Instant::now());
+        assert!(!cd.is_ready(Duration::from_secs(60)));
+
+        // P0 #2: discord_jockie_lyrics must default to opt-in (false) across serde, Default, and load
+        assert!(!IslandSettings::default().discord_jockie_lyrics);
+        let parsed: IslandSettings = serde_json::from_str(
+            r#"{"theme_mode":"dark","notch_mode":true,"monitor_mode":"primary","fullscreen_auto_hide":true,"auto_start":false}"#,
+        )
+        .unwrap();
+        assert!(!parsed.discord_jockie_lyrics);
+        let db = AppDatabase::open_in_memory(Some("pc-def"), Some("PC"), Some("windows")).unwrap();
+        assert!(!IslandSettings::load(&db).discord_jockie_lyrics);
+    }
+
+    #[test]
+    fn v322_backup_unified_envelope_and_legacy_flat_compat() {
+        use aes_gcm::{
+            aead::{Aead, KeyInit},
+            Aes256Gcm, Nonce,
+        };
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use pbkdf2::pbkdf2_hmac;
+        use sha2::Sha256;
+
+        let plain = r#"{"tables":{"wallets":[{"id":"w-1","name":"Tunai"}]}}"#;
+        let pass = "awaken-golden-2026";
+        let enc = crypto::encrypt_backup_json(pass, plain).unwrap();
+        let val: Value = serde_json::from_str(&enc).unwrap();
+        assert_eq!(val["format"], "awaken-encrypted-backup-v1");
+        assert_eq!(val["iterations"], 100_000);
+        assert!(val.get("envelope").is_some());
+        assert_eq!(crypto::decrypt_backup_json(pass, &enc).unwrap(), plain);
+
+        // Legacy flat desktop format (awaken_encrypted_backup_v1) stays decryptable
+        let salt = [0x11u8; 16];
+        let iv = [0x22u8; 12];
+        let mut key = [0u8; 32];
+        pbkdf2_hmac::<Sha256>(pass.as_bytes(), &salt, 100_000, &mut key);
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let mut combined = cipher.encrypt(Nonce::from_slice(&iv), plain.as_bytes()).unwrap();
+        let tag = combined.split_off(combined.len() - 16);
+        let legacy = json!({
+            "format": "awaken_encrypted_backup_v1",
+            "kdf": "pbkdf2_sha256",
+            "iterations": 100_000,
+            "salt": STANDARD.encode(salt),
+            "iv": STANDARD.encode(iv),
+            "ciphertext": STANDARD.encode(&combined),
+            "tag": STANDARD.encode(&tag),
+        })
+        .to_string();
+        assert_eq!(crypto::decrypt_backup_json(pass, &legacy).unwrap(), plain);
+
+        // Shared cross-platform golden vector (byte-for-byte identical in test/aes_hmac_crypto_test.dart)
+        let golden = r#"{"format":"awaken-encrypted-backup-v1","salt":"AQEBAQEBAQEBAQEBAQEBAQ==","iterations":100000,"envelope":{"nonce":"golden-nonce-v322","ts":1765000000,"iv":"AgICAgICAgICAgIC","ciphertext":"j7oZKra00uL5/DHJPNQ5L9Qoqu5KPRg1GpJl18FdCHqjo05BQGthMmkRQhV+ietYvV9xi3fLhL02q+YZcUtp11o03HLatGjJlsWjKy0lMhDvxuCqMbv81axbX/3256J9XQ+lPkW12TAO7Oyg76p44oQ/82kw9gEL4fcSnyXYUhck5s9uZRehq2NnrOdBBXCYd4Q2F2Lyxlzjmq/JysBaJQsBuymHebFpuMt1OJpsROLf3oH2GjpjBRnJcZ5J0wreAzUO5F6QPzFKJcILaxnlHMaokl+bU2/8uj7wulx3f3baxXg95wzUppaGPGzsEq+dR29cLK+I5EFm","tag":"JJ1caMdKle5PmqAOPdecXA==","hmac":"w/vaTqMeJh7WAsNNw6D7PeRFs3evlbCTp6vKE8OoiHQ="}}"#;
+        let expected_golden_plain = r#"{"tables":{"wallets":[{"id":"w-gold-1","name":"Dompet Emas","type":"cash","initial_balance":123000,"is_archived":0,"created_at":"2026-12-01T00:00:00.000Z","updated_at":"2026-12-01T00:00:00.000Z","deleted_at":null,"updated_by_device":"golden-dev"}]}}"#;
+        assert_eq!(crypto::decrypt_backup_json(pass, golden).unwrap(), expected_golden_plain);
+    }
+
+    #[test]
+    fn v322_sync_watermark_overlap_and_habit_log_resurrection() {
+        use crate::db::AppDatabase;
+        use crate::sync::apply_watermark_overlap;
+
+        assert_eq!(apply_watermark_overlap(None, 35), None);
+        assert_eq!(apply_watermark_overlap(Some(""), 35), None);
+        let shifted = apply_watermark_overlap(Some("2026-12-29T10:00:15.000Z"), 35).unwrap();
+        assert_eq!(shifted, "2026-12-29T09:59:40.000Z");
+
+        // Clock skew -15s row is still included when overlap is applied
+        let row_ts = "2026-12-29T10:00:00.000Z";
+        assert!(row_ts > shifted.as_str());
+
+        let db = AppDatabase::open_in_memory(Some("pc-m"), Some("PC"), Some("windows")).unwrap();
+        let habit = db
+            .create_habit("Lari", "Sehat", "daily", json!({}), "2026-12-01", 2)
+            .unwrap();
+        db.upsert_habit_log(&habit.id, "2026-12-20", "done", "lokal")
+            .unwrap();
+        let local_id = db.get_habit_logs().unwrap()[0].id.clone();
+
+        // Incoming tombstoned row gets inserted, then resurrected via UPDATE against active local row
+        let mut incoming = HashMap::new();
+        let tomb = json!({
+            "id": "log-resurrect-1",
+            "habit_id": habit.id,
+            "log_date": "2026-12-20",
+            "status": "done",
+            "note": "remote tomb",
+            "created_at": "2026-12-20T01:00:00.000Z",
+            "updated_at": "2026-12-20T01:00:00.000Z",
+            "deleted_at": "2026-12-20T01:05:00.000Z",
+            "updated_by_device": "android-1"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        incoming.insert("habit_logs".to_string(), vec![tomb]);
+        db.merge_tables(&incoming).unwrap();
+
+        let resurrected = json!({
+            "id": "log-resurrect-1",
+            "habit_id": habit.id,
+            "log_date": "2026-12-20",
+            "status": "done",
+            "note": "remote resurrect",
+            "created_at": "2026-12-20T01:00:00.000Z",
+            "updated_at": "2999-01-01T00:00:00.000Z",
+            "deleted_at": "",
+            "updated_by_device": "android-1"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        // Empty-string updated_by_device must be skipped
+        let bad = json!({
+            "id": "bad-row",
+            "habit_id": habit.id,
+            "log_date": "2026-12-21",
+            "status": "done",
+            "updated_at": "2999-01-01T00:00:00.000Z",
+            "updated_by_device": ""
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let mut incoming2 = HashMap::new();
+        incoming2.insert("habit_logs".to_string(), vec![resurrected, bad]);
+        let (_ins, upd, skip) = db.merge_tables(&incoming2).unwrap();
+        assert_eq!(upd, 1);
+        assert_eq!(skip, 1);
+        let active = db.get_habit_logs().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "log-resurrect-1");
+
+        // Losing local row must be tombstoned (NOT hard-deleted!)
+        let delta = db.get_local_delta(None).unwrap();
+        let all_logs = &delta["habit_logs"];
+        let old_row = all_logs.iter().find(|r| r["id"] == local_id).expect("row lama harus jadi tombstone");
+        assert!(!old_row["deleted_at"].is_null());
+    }
+
+    #[test]
+    fn v322_alarm_remote_dismiss_and_overnight_quiet_hours() {
+        use crate::alarm::{is_quiet_time, AlarmEngine};
+        use crate::db::AppDatabase;
+        use crate::events::EventBus;
+        use crate::models::QuietHoursConfig;
+        use crate::sync::SyncManager;
+        use chrono::NaiveDateTime;
+
+        let q = QuietHoursConfig {
+            enabled: true,
+            start_hhmm: "22:00".into(),
+            end_hhmm: "06:00".into(),
+            weekdays: vec![1], // Monday night -> Tuesday 05:59
+        };
+        let mon_early = NaiveDateTime::parse_from_str("2026-04-06 05:30:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        let mon_night = NaiveDateTime::parse_from_str("2026-04-06 23:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        let tue_early = NaiveDateTime::parse_from_str("2026-04-07 05:30:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        assert!(!is_quiet_time(&q, mon_early), "Senin 05:30 milik Minggu malam");
+        assert!(is_quiet_time(&q, mon_night));
+        assert!(is_quiet_time(&q, tue_early), "Selasa 05:30 milik Senin malam");
+
+        let db = AppDatabase::open_in_memory(Some("pc-alm"), Some("PC"), Some("windows")).unwrap();
+        let events = EventBus::new();
+        let sync = SyncManager::new(db.clone(), events.clone());
+        let engine = AlarmEngine::new(db.clone(), sync, events);
+
+        let a1 = db.create_alarm("Once", "07:00", "once", json!({}), 5, true, None).unwrap();
+        let a2 = db.create_alarm("Other", "08:00", "daily", json!({}), 5, true, None).unwrap();
+        engine.trigger_alarm_now(a1.clone());
+        assert_eq!(engine.get_active_ringing_alarm().unwrap().id, a1.id);
+
+        // Dismissing a different id must NOT stop a1
+        engine.dismiss_alarm_by_id(&a2.id, true);
+        assert_eq!(engine.get_active_ringing_alarm().unwrap().id, a1.id);
+
+        // Dismissing a1 remotely clears active alarm and disables 'once' alarm
+        engine.dismiss_alarm_by_id(&a1.id, true);
+        assert!(engine.get_active_ringing_alarm().is_none());
+        let saved_a1 = db.get_alarms().unwrap().into_iter().find(|a| a.id == a1.id).unwrap();
+        assert!(!saved_a1.enabled);
+    }
+
+    #[test]
+    fn v322_schedule_import_csv_excel_float_and_time_tokens() {
+        use crate::schedule_import::{excel_fraction_to_hhmm, extract_hhmm_tokens, parse_csv_str};
+
+        assert_eq!(excel_fraction_to_hhmm(0.5), "12:00");
+        assert_eq!(excel_fraction_to_hhmm(0.375), "09:00");
+        assert_eq!(
+            extract_hhmm_tokens("Pertemuan 1: 08:00-09:40 Ruang 301"),
+            vec!["08:00".to_string(), "09:40".to_string()]
+        );
+        assert_eq!(
+            crate::schedule_import::parse_time_range("Pertemuan 1: 08:00-09:40 Ruang 3.01"),
+            (Some("08:00".to_string()), Some("09:40".to_string()))
+        );
+        // Headerless CSV with UTF-8 BOM must NOT drop row 0
+        let csv_data = "\u{feff}Basis Data;Senin;08:00;09:40;Kuliah;Lab 1\nJaringan;Selasa;10:00;11:40;Kuliah;Lab 2\n";
+        let items = parse_csv_str(csv_data);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Basis Data");
+        assert_eq!(items[0].start_time, "08:00");
+    }
+
+    #[test]
+    fn v322_streak_finance_db_and_modal_click_block() {
+        use crate::console_ui::{hit_test, ConsoleRenderer, ConsoleVm, FormKind};
+        use crate::db::AppDatabase;
+        use crate::finance::{calculate_budget_progress, calculate_cash_flow_summary, export_transactions_csv};
+        use crate::models::{Budget, Habit, HabitLog, Transaction, Wallet};
+        use crate::streak::evaluate_habit;
+        use crate::win_notifications::set_registry_app_banner;
+
+        // Streak: rolling 7-day freeze, anchor_date, duplicate tie-break
+        let h = Habit {
+            id: "h-1".into(),
+            title: "Gym".into(),
+            category: "Sehat".into(),
+            schedule_type: "alternate_day".into(),
+            schedule_config: json!({ "anchor_date": "2026-12-02" }),
+            start_date: "2026-12-01".into(),
+            freeze_quota: 2,
+            is_archived: false,
+            created_at: "2026-12-01T00:00:00Z".into(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            deleted_at: None,
+            updated_by_device: "pc".into(),
+        };
+        let logs = vec![
+            HabitLog {
+                id: "l-old".into(),
+                habit_id: "h-1".into(),
+                log_date: "2026-12-02".into(),
+                status: "missed".into(),
+                note: String::new(),
+                created_at: "2026-12-02T01:00:00Z".into(),
+                updated_at: "2026-12-02T01:00:00Z".into(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+            HabitLog {
+                id: "l-new".into(),
+                habit_id: "h-1".into(),
+                log_date: "2026-12-02".into(),
+                status: "done".into(),
+                note: String::new(),
+                created_at: "2026-12-02T01:00:00Z".into(),
+                updated_at: "2026-12-02T05:00:00Z".into(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+            HabitLog {
+                id: "l-frz-old".into(),
+                habit_id: "h-1".into(),
+                log_date: "2026-12-01".into(),
+                status: "frozen".into(),
+                note: String::new(),
+                created_at: "2026-12-01T00:00:00Z".into(),
+                updated_at: "2026-12-01T00:00:00Z".into(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+            HabitLog {
+                id: "l-frz-recent".into(),
+                habit_id: "h-1".into(),
+                log_date: "2026-12-20".into(),
+                status: "frozen".into(),
+                note: String::new(),
+                created_at: "2026-12-20T00:00:00Z".into(),
+                updated_at: "2026-12-20T00:00:00Z".into(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+        ];
+        let rep = evaluate_habit(&h, &logs, "2026-12-22");
+        assert_eq!(rep.freezes_used_this_month, 1, "freeze 2026-12-01 di luar window 7 hari");
+        assert_eq!(rep.today_status, "pending", "anchor_date 2026-12-02 -> 2026-12-22 due");
+        assert_eq!(rep.best_streak, 1, "log updated_at terbaru ('done') harus menang");
+
+        // Finance: CSV formula neutralization, deleted wallet exclusion, start_day clamp, saturating math
+        let w_active = Wallet {
+            id: "w-1".into(),
+            name: "Tunai".into(),
+            wallet_type: "cash".into(),
+            initial_balance: i64::MAX - 10,
+            is_archived: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+            deleted_at: None,
+            updated_by_device: "pc".into(),
+        };
+        let w_del = Wallet {
+            id: "w-del".into(),
+            name: "Hapus".into(),
+            wallet_type: "cash".into(),
+            initial_balance: 0,
+            is_archived: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+            deleted_at: Some("2026-12-05T00:00:00Z".into()),
+            updated_by_device: "pc".into(),
+        };
+        let txs = vec![
+            Transaction {
+                id: "t-1".into(),
+                wallet_id: "w-1".into(),
+                transfer_to_wallet_id: None,
+                tx_type: "expense".into(),
+                category: "=CMD|calc".into(),
+                amount: 1000,
+                tx_date: "2026-12-10".into(),
+                note: "+danger".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+            Transaction {
+                id: "t-del".into(),
+                wallet_id: "w-del".into(),
+                transfer_to_wallet_id: None,
+                tx_type: "income".into(),
+                category: "Bonus".into(),
+                amount: 500_000,
+                tx_date: "2026-12-10".into(),
+                note: String::new(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                deleted_at: None,
+                updated_by_device: "pc".into(),
+            },
+        ];
+        let cf = calculate_cash_flow_summary(&[w_active.clone(), w_del.clone()], &txs, "2026-12-22");
+        assert_eq!(cf.monthly_income, 0);
+        assert_eq!(cf.monthly_expense, 1000);
+        let csv_out = export_transactions_csv(&[w_active, w_del], &txs);
+        assert!(csv_out.contains("'=CMD|calc"));
+        assert!(csv_out.contains("'+danger"));
+        assert!(!csv_out.contains("t-del"));
+
+        let b = Budget {
+            id: "b-1".into(),
+            category: "Makan".into(),
+            period_type: "monthly".into(),
+            limit_amount: 100_000,
+            start_day: -5,
+            created_at: String::new(),
+            updated_at: String::new(),
+            deleted_at: None,
+            updated_by_device: "pc".into(),
+        };
+        let prog = calculate_budget_progress(&b, &[], "2026-12-15");
+        assert_eq!(prog.period_start, "2026-12-01");
+
+        // DB: validation & pruning & https base_url
+        let db = AppDatabase::open_in_memory(Some("pc-v"), Some("PC"), Some("windows")).unwrap();
+        let w = db.create_wallet("Cash", "cash", 0).unwrap();
+        assert!(db.create_transaction(&w.id, None, "expense", "Makan", 1000, "2026/12/10", "").is_err());
+        assert!(db.create_alarm("Pagi", "7:00", "daily", json!({}), 5, true, None).is_ok());
+        assert_eq!(db.get_alarms().unwrap()[0].time_hhmm, "07:00");
+        assert!(db.create_alarm("Bad", "25:99", "daily", json!({}), 5, true, None).is_err());
+        for i in 0..310 {
+            db.add_sync_log("peer", i, 0, "success", "test").unwrap();
+        }
+        assert!(db.get_sync_logs(500).unwrap().len() <= 300);
+
+        // Registry NUL injection guard (Windows-only registry backend)
+        #[cfg(windows)]
+        assert!(set_registry_app_banner("App\0Bad", true, true).is_err());
+
+        // P0 #10: Console modal backdrop clears background hits
+        let mut renderer = ConsoleRenderer::new();
+        let mut vm = ConsoleVm::new(crate::app_core::IslandSettings::default());
+        vm.form = FormKind::AddWallet;
+        let mut fb = vec![0u8; 1160 * 740 * 4];
+        let mut hits = Vec::new();
+        renderer.render_to_bgra(&vm, 1160.0, 740.0, 1.0, &mut fb, 1160, 740, &mut hits);
+        assert!(hit_test(&hits, 40.0, 200.0).is_none(), "klik luar modal tidak boleh menembus sidebar");
+
+        // P0 #9: SyncManager disconnect_peer_ws & verify_ws_token failure does not burn nonce
+        let sync_mgr = crate::sync::SyncManager::new(
+            AppDatabase::open_in_memory(Some("pc-s"), Some("PC"), Some("windows")).unwrap(),
+            crate::events::EventBus::new(),
+        );
+        let (ws_tx, ws_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        sync_mgr.test_insert_ws_client("peer-drop", ws_tx);
+        sync_mgr.disconnect_peer_ws("peer-drop");
+        assert_eq!(sync_mgr.test_ws_client_count(), 0);
+        assert!(ws_rx.is_closed());
+        let bad_secret = [0xAAu8; 32];
+        assert!(!crypto::verify_ws_token(&bad_secret, "p1", 1_765_000_000, "n-1", "deadbeef"));
+        assert!(sync_mgr.test_mark_nonce_if_fresh("ws:p1:n-1"));
+
+        // P0 #10: Empty/mismatched SystemGlyph bitmap never panics in Canvas::draw_text
+        let mut g_pm = tiny_skia::Pixmap::new(64, 32).unwrap();
+        let mut g_fonts = crate::gfx::FontBook::new();
+        let mut g_canvas = crate::gfx::Canvas::new(&mut g_pm, 1.0);
+        g_canvas.draw_text(&mut g_fonts, "A\u{2764}\u{1F600}", 2.0, 20.0, crate::gfx::FontFace::InterReg, 14.0, crate::gfx::Rgba::hex(0xFFFFFF, 255));
+
+        // P0 #3: https:// enforcement
+        assert!(crate::ai_tokens::is_https_url("https://api.example.com"));
+        assert!(!crate::ai_tokens::is_https_url("http://api.example.com"));
+    }
+
+    #[test]
+    fn v330_taskbar_appbar_rect_grouping_and_settings_defaults() {
+        use crate::app_core::IslandSettings;
+        use crate::db::AppDatabase;
+        use crate::taskbar_sys::{
+            compute_appbar_rect, display_name_from_app_key, group_taskbar_items, RunningWindow,
+        };
+        use crate::win_sys::MonitorRect;
+
+        let defaults = IslandSettings::default();
+        assert!(defaults.custom_taskbar_enabled, "locked decision: default ON");
+        assert!(defaults.taskbar_hide_windows_bar);
+        assert_eq!(defaults.taskbar_height, 46);
+        assert!(defaults.taskbar_show_sys_stats);
+        assert_eq!(
+            defaults.taskbar_pinned_apps,
+            vec!["awaken:console".to_string(), "awaken:explorer".to_string()]
+        );
+
+        let db = AppDatabase::open_in_memory(Some("pc-tb"), Some("PC"), Some("windows")).unwrap();
+        let mut s = IslandSettings::load(&db);
+        assert!(s.custom_taskbar_enabled);
+        s.custom_taskbar_enabled = false;
+        s.taskbar_height = 52;
+        s.explorer_show_hidden = true;
+        s.explorer_favorites = vec!["D:\\laporan antigravity".into()];
+        s.save(&db).unwrap();
+        let loaded = IslandSettings::load(&db);
+        assert!(!loaded.custom_taskbar_enabled);
+        assert_eq!(loaded.taskbar_height, 52);
+        assert!(loaded.explorer_show_hidden);
+        assert_eq!(loaded.explorer_favorites, vec!["D:\\laporan antigravity".to_string()]);
+
+        let mon = MonitorRect { index: 1, left: 0, top: 0, right: 1920, bottom: 1080, is_primary: true };
+        let rect = compute_appbar_rect(mon, 46);
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (0, 1034, 1920, 1080));
+        assert_eq!(rect.width(), 1920);
+        assert_eq!(rect.height(), 46);
+
+        let pinned = vec!["awaken:console".into(), "awaken:explorer".into(), "C:\\Apps\\Code.exe".into()];
+        let running = vec![
+            RunningWindow {
+                hwnd: 10, pid: 100, title: "main.rs".into(), exe_path: "C:\\Apps\\Code.exe".into(),
+                app_key: "c:\\apps\\code.exe".into(), is_minimized: false, is_active: true,
+            },
+            RunningWindow {
+                hwnd: 11, pid: 100, title: "lib.rs".into(), exe_path: "C:\\Apps\\Code.exe".into(),
+                app_key: "c:\\apps\\code.exe".into(), is_minimized: true, is_active: false,
+            },
+            RunningWindow {
+                hwnd: 12, pid: 200, title: "Browser".into(), exe_path: "C:\\Apps\\Chrome.exe".into(),
+                app_key: "c:\\apps\\chrome.exe".into(), is_minimized: false, is_active: false,
+            },
+        ];
+        let grouped = group_taskbar_items(&pinned, &running);
+        assert_eq!(grouped.len(), 4);
+        assert_eq!(grouped[2].windows.len(), 2);
+        assert!(grouped[2].active);
+        assert!(grouped[2].pinned);
+        assert!(!grouped[3].pinned);
+        assert_eq!(display_name_from_app_key("c:\\apps\\code.exe", None), "Code");
+    }
+
+    #[test]
+    fn v330_taskbar_renderer_dark_and_light_never_panic() {
+        use crate::taskbar_sys::{RunningWindow, TaskbarItem};
+        use crate::taskbar_ui::{hit_test, TaskbarAction, TaskbarRenderer, TaskbarViewModel};
+
+        let mut renderer = TaskbarRenderer::new();
+        let (lw, lh) = (1280.0f32, 46.0f32);
+        let mut bgra = vec![0u8; (lw as usize) * (lh as usize) * 4];
+        let mut hits = Vec::new();
+        for is_dark in [true, false] {
+            let mut vm = TaskbarViewModel {
+                is_dark,
+                items: vec![
+                    TaskbarItem {
+                        app_key: "awaken:console".into(),
+                        display_name: "AWAKEN".into(),
+                        exe_path: String::new(),
+                        pinned: true,
+                        windows: vec![],
+                        active: false,
+                    },
+                    TaskbarItem {
+                        app_key: "awaken:explorer".into(),
+                        display_name: "File Explorer".into(),
+                        exe_path: String::new(),
+                        pinned: true,
+                        windows: vec![RunningWindow {
+                            hwnd: 1, pid: 1, title: "D:\\".into(), exe_path: String::new(),
+                            app_key: "awaken:explorer".into(), is_minimized: false, is_active: true,
+                        }],
+                        active: true,
+                    },
+                ],
+                battery_pct: Some(80),
+                ac_plugged: true,
+                unread_notifications: 3,
+                hover_pos: Some((640.0, 23.0)),
+                ..Default::default()
+            };
+            renderer.render_to_bgra(&mut vm, lw, lh, 1.0, &mut bgra, lw as u32, lh as u32, &mut hits);
+            assert!(matches!(hit_test(&hits, 24.0, 23.0), Some(TaskbarAction::StartConsole)));
+            assert!(matches!(hit_test(&hits, 64.0, 23.0), Some(TaskbarAction::OpenExplorer)));
+            assert!(matches!(hit_test(&hits, lw - 3.0, 23.0), Some(TaskbarAction::ShowDesktop)));
+        }
+    }
+
+    #[test]
+    fn v330_explorer_natural_sort_breadcrumbs_validation_and_search() {
+        use crate::explorer_fs::{
+            classify_file_kind, create_new_folder, filter_entries_instant, natural_cmp,
+            read_directory, rename_entry, search_recursive_cancellable, sort_entries,
+            split_breadcrumbs, validate_windows_filename, FileKind, FsEntry, SortColumn, SortOrder,
+        };
+        use std::cmp::Ordering;
+        use std::path::Path;
+        use std::sync::{atomic::{AtomicU64, Ordering as AOrd}, Arc};
+
+        assert_eq!(natural_cmp("file2.txt", "file10.txt"), Ordering::Less);
+        assert_eq!(natural_cmp("Alpha", "alpha"), Ordering::Equal);
+        assert_eq!(classify_file_kind(Path::new("main.rs"), false), FileKind::Code);
+        assert_eq!(classify_file_kind(Path::new("dir"), true), FileKind::Folder);
+
+        #[cfg(windows)]
+        let sample_path = Path::new(r"D:\laporan antigravity\projects\AWAKEN");
+        #[cfg(not(windows))]
+        let sample_path = Path::new("/home/user/projects/AWAKEN");
+        let segs = split_breadcrumbs(sample_path);
+        assert!(segs.len() >= 3);
+        assert_eq!(segs.last().unwrap().label, "AWAKEN");
+
+        assert!(validate_windows_filename("Folder Baru").is_ok());
+        assert!(validate_windows_filename("").is_err());
+        assert!(validate_windows_filename("CON").is_err());
+        assert!(validate_windows_filename("bad:name").is_err());
+        assert!(validate_windows_filename("trail.").is_err());
+
+        let mut list = vec![
+            FsEntry { name: "file10.txt".into(), path: "file10.txt".into(), is_dir: false, is_hidden: false, size: 100, modified_epoch: 1, modified_label: String::new(), kind: FileKind::Document },
+            FsEntry { name: "zeta".into(), path: "zeta".into(), is_dir: true, is_hidden: false, size: 0, modified_epoch: 1, modified_label: String::new(), kind: FileKind::Folder },
+            FsEntry { name: "file2.txt".into(), path: "file2.txt".into(), is_dir: false, is_hidden: false, size: 20, modified_epoch: 2, modified_label: String::new(), kind: FileKind::Document },
+        ];
+        sort_entries(&mut list, SortColumn::Name, SortOrder::Asc);
+        assert_eq!(list[0].name, "zeta");
+        assert_eq!(list[1].name, "file2.txt");
+        assert_eq!(list[2].name, "file10.txt");
+        assert_eq!(filter_entries_instant(&list, "file2").len(), 1);
+
+        // Temp filesystem CRUD + cancellable recursive search
+        let tmp = std::env::temp_dir().join(format!("awaken_exp_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let created = create_new_folder(&tmp, "SubA").unwrap();
+        let renamed = rename_entry(&created, "SubB").unwrap();
+        std::fs::write(renamed.join("needle_target.txt"), b"hello").unwrap();
+        let rd = read_directory(&tmp, false).unwrap();
+        assert_eq!(rd.len(), 1);
+        assert_eq!(rd[0].name, "SubB");
+
+        let gen = Arc::new(AtomicU64::new(1));
+        let found = search_recursive_cancellable(&tmp, "needle_target", false, &gen, 1, 4, 20);
+        assert_eq!(found.len(), 1);
+        gen.store(2, AOrd::Relaxed);
+        let cancelled = search_recursive_cancellable(&tmp, "needle_target", false, &gen, 1, 4, 20);
+        assert!(cancelled.is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v330_explorer_renderer_virtualized_list_and_modal_never_panic() {
+        use crate::explorer_fs::{FileKind, FsEntry};
+        use crate::explorer_ui::{
+            hit_test, ExplorerAction, ExplorerModal, ExplorerRenderer, ExplorerViewModel,
+        };
+        use std::path::PathBuf;
+
+        let mut renderer = ExplorerRenderer::new();
+        let (lw, lh) = (1120.0f32, 700.0f32);
+        let mut bgra = vec![0u8; (lw as usize) * (lh as usize) * 4];
+        let mut hits = Vec::new();
+        let mut vm = ExplorerViewModel::new(PathBuf::from("."), true);
+        vm.current_mut().all_entries = (0..1200)
+            .map(|i| FsEntry {
+                name: format!("item_{i}.rs"),
+                path: PathBuf::from(format!("item_{i}.rs")),
+                is_dir: false,
+                is_hidden: false,
+                size: i as u64 * 10,
+                modified_epoch: 1767000000,
+                modified_label: "29/12/2026 22:00".into(),
+                kind: FileKind::Code,
+            })
+            .collect();
+        vm.current_mut().visible_entries = vm.current().all_entries.clone();
+        vm.current_mut().scroll_y = 6400.0;
+        renderer.render_to_bgra(&vm, lw, lh, 1.0, &mut bgra, lw as u32, lh as u32, &mut hits);
+        assert!(hits.len() < 120, "virtualized list must emit only viewport hits");
+
+        // Modal overlay clears background hits so clicks cannot pierce through
+        vm.modal = ExplorerModal::NewFolder;
+        vm.modal_input = "TestFolder".into();
+        renderer.render_to_bgra(&vm, lw, lh, 1.0, &mut bgra, lw as u32, lh as u32, &mut hits);
+        assert!(hit_test(&hits, 40.0, 200.0).is_none());
+        assert!(matches!(hit_test(&hits, (lw - 400.0) * 0.5 + 340.0, (lh - 156.0) * 0.5 + 123.0), Some(ExplorerAction::SubmitModal)));
+    }
+
+    #[test]
+    fn v340_launcher_math_eval_and_commands() {
+        use crate::launcher::{eval_math_expr, format_calc_result};
+        assert_eq!(format_calc_result(eval_math_expr("= (150000 + 50000) * 12").unwrap()), "2400000");
+        assert_eq!(format_calc_result(eval_math_expr("10 / 4").unwrap()), "2.5");
+        assert_eq!(format_calc_result(eval_math_expr("= -5 + 12 % 5").unwrap()), "-3");
+        assert!(eval_math_expr("10 / 0").is_none());
+        assert!(eval_math_expr("hello world").is_none());
+        assert!(eval_math_expr("2 + ").is_none());
+    }
+
+    #[test]
+    fn v340_explorer_virtual_zip_browse_and_zipslip_guard() {
+        use crate::explorer_fs::{
+            extract_zip_entries, make_virtual_zip_path, parse_virtual_zip_path,
+            read_zip_directory, split_breadcrumbs,
+        };
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let tmp = std::env::temp_dir().join(format!("awaken_zip_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let archive = tmp.join("demo.zip");
+        {
+            let f = std::fs::File::create(&archive).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = SimpleFileOptions::default();
+            zw.start_file("readme.md", opt).unwrap();
+            zw.write_all(b"hello").unwrap();
+            zw.start_file("src/main.rs", opt).unwrap();
+            zw.write_all(b"fn main() {}").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let vz_root = make_virtual_zip_path(&archive, "");
+        assert_eq!(parse_virtual_zip_path(&vz_root).unwrap().inner_dir, "");
+        let root_items = read_zip_directory(&archive, "").unwrap();
+        assert_eq!(root_items.len(), 2);
+        assert!(root_items.iter().any(|e| e.is_dir && e.name == "src"));
+        assert!(root_items.iter().any(|e| !e.is_dir && e.name == "readme.md"));
+
+        let sub_items = read_zip_directory(&archive, "src").unwrap();
+        assert_eq!(sub_items.len(), 1);
+        assert_eq!(sub_items[0].name, "main.rs");
+
+        let crumbs = split_breadcrumbs(&make_virtual_zip_path(&archive, "src"));
+        assert_eq!(crumbs.last().unwrap().label, "src");
+
+        let out_dir = tmp.join("out");
+        assert_eq!(extract_zip_entries(&archive, &out_dir, 1024 * 1024).unwrap(), 2);
+        assert!(out_dir.join("src/main.rs").is_file());
+
+        // Zip-Slip archive must be rejected
+        let evil_zip = tmp.join("evil.zip");
+        {
+            let f = std::fs::File::create(&evil_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = SimpleFileOptions::default();
+            zw.start_file("../escape.txt", opt).unwrap();
+            zw.write_all(b"boom").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(extract_zip_entries(&evil_zip, &tmp.join("evil_out"), 1024 * 1024).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v340_file_index_search_and_exclusions() {
+        use crate::file_index::FileIndex;
+
+        let tmp = std::env::temp_dir().join(format!("awaken_idx_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("projects")).unwrap();
+        std::fs::create_dir_all(tmp.join("node_modules/pkg")).unwrap();
+        std::fs::write(tmp.join("projects/alpha_notes.md"), b"ok").unwrap();
+        std::fs::write(tmp.join("node_modules/pkg/alpha_notes.md"), b"skip").unwrap();
+
+        let idx = FileIndex::new();
+        idx.load_for_test(vec![tmp.clone()]);
+        assert!(idx.covers_path(&tmp.join("projects")));
+        let found = idx.search_files("alpha notes", None, 10);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].path.ends_with("projects\\alpha_notes.md") || found[0].path.ends_with("projects/alpha_notes.md"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v340_launcher_and_start_menu_renderers_never_panic() {
+        use crate::file_index::StartAppEntry;
+        use crate::launcher::{LauncherAction, LauncherItem, LauncherKind, LauncherRenderer, LAUNCHER_H, LAUNCHER_W};
+        use crate::start_menu::{hit_test, StartMenuAction, StartMenuRenderer, START_H, START_W};
+        use std::path::PathBuf;
+
+        let mut lr = LauncherRenderer::new();
+        let mut lbuf = vec![0u8; (LAUNCHER_W as usize) * (LAUNCHER_H as usize) * 4];
+        let mut lhits = Vec::new();
+        let litems = vec![LauncherItem {
+            kind: LauncherKind::Calc,
+            title: "= 120".into(),
+            subtitle: "Salin".into(),
+            action: LauncherAction::CopyText("120".into()),
+        }];
+        for dark in [true, false] {
+            lr.render_to_bgra("= 10*12", &litems, 0, None, dark, 1.0, &mut lbuf, LAUNCHER_W as u32, LAUNCHER_H as u32, &mut lhits);
+            assert_eq!(lhits.len(), 1);
+        }
+
+        let mut sr = StartMenuRenderer::new();
+        let mut sbuf = vec![0u8; (START_W as usize) * (START_H as usize) * 4];
+        let mut shits = Vec::new();
+        let apps = vec![StartAppEntry {
+            name: "Discord".into(),
+            name_lower: "discord".into(),
+            target_path: PathBuf::from("Discord.lnk"),
+        }];
+        for dark in [true, false] {
+            sr.render_to_bgra("", &apps, 0.0, None, None, dark, 1.0, &mut sbuf, START_W as u32, START_H as u32, &mut shits);
+            assert!(matches!(hit_test(&shits, 40.0, 88.0), Some(StartMenuAction::OpenConsole)));
+        }
+    }
+
+    #[test]
+    fn v350_linux_parsers_desktop_entries_proc_trash_and_mpris() {
+        use crate::linux_sys::{
+            format_trashinfo, parse_desktop_entry, parse_mpris_metadata, parse_proc_meminfo,
+            parse_proc_mounts, parse_wpctl_volume,
+        };
+
+        // .desktop parsing (valid app, field code strip, NoDisplay skip)
+        let ok_entry = "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n";
+        let parsed = parse_desktop_entry(ok_entry).expect("valid desktop entry");
+        assert_eq!(parsed.name, "Firefox");
+        assert_eq!(parsed.exec, "firefox");
+        assert!(parse_desktop_entry("[Desktop Entry]\nType=Application\nName=Hidden\nExec=x\nNoDisplay=true\n").is_none());
+
+        // /proc/meminfo
+        let mem = "MemTotal:       16384000 kB\nMemFree:         2048000 kB\nMemAvailable:    8192000 kB\n";
+        let (pct, used_gb, total_gb) = parse_proc_meminfo(mem);
+        assert_eq!(pct, 50);
+        assert!((used_gb - total_gb * 0.5).abs() < 0.1);
+
+        // /proc/mounts
+        let mounts = "tmpfs /run tmpfs rw 0 0\n/dev/nvme0n1p3 / btrfs rw 0 0\n/dev/nvme0n1p2 /boot ext4 rw 0 0\n/dev/sda1 /mnt/Data\\040Disk ntfs3 rw 0 0\n";
+        let parsed_mounts = parse_proc_mounts(mounts);
+        assert_eq!(parsed_mounts.len(), 2);
+        assert_eq!(parsed_mounts[0].1, "/");
+        assert_eq!(parsed_mounts[1].1, "/mnt/Data Disk");
+
+        // wpctl volume
+        assert_eq!(parse_wpctl_volume("Volume: 0.65"), Some((0.65, false)));
+        assert_eq!(parse_wpctl_volume("Volume: 0.40 [MUTED]"), Some((0.40, true)));
+        assert_eq!(parse_wpctl_volume("Invalid"), None);
+
+        // MPRIS metadata
+        let mpris = "Playing\tNights\tFrank Ocean\tBlonde\t45000000\t307000000\n";
+        let (title, artist, album, playing, pos, dur) =
+            parse_mpris_metadata(mpris).expect("valid mpris");
+        assert_eq!(title, "Nights");
+        assert_eq!(artist, "Frank Ocean");
+        assert_eq!(album, "Blonde");
+        assert!(playing);
+        assert!((pos - 45.0).abs() < 0.01);
+        assert!((dur - 307.0).abs() < 0.01);
+
+        // FreeDesktop .trashinfo
+        let ti = format_trashinfo("/home/user/My File.txt", "2026-12-30T01:00:00");
+        assert!(ti.contains("Path=/home/user/My%20File.txt\n"));
+        assert!(ti.contains("DeletionDate=2026-12-30T01:00:00\n"));
+
+        // Ensure Fedora KDE shell scripts stay strictly LF (no CRLF).
+        let pack_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("linux")
+            .join("fedora-kde");
+        for name in ["install-fedora-kde.sh", "uninstall-fedora-kde.sh"] {
+            let p = pack_dir.join(name);
+            let bytes = std::fs::read(&p).expect("read shell script");
+            assert!(!bytes.contains(&b'\r'), "{name} must use LF line endings");
+        }
+    }
+
+    #[test]
+    fn v351_wcag_aa_palette_contrast_dark_and_light() {
+        use crate::gfx::{contrast_ratio, ThemePalette};
+
+        for (mode, pal) in [("dark", ThemePalette::dark()), ("light", ThemePalette::light())] {
+            let surfaces = [
+                ("canvas", pal.canvas),
+                ("surface", pal.surface),
+                ("surface_subtle", pal.surface_subtle),
+                ("surface_elevated", pal.surface_elevated),
+            ];
+            let fgs = [
+                ("text_primary", pal.text_primary),
+                ("text_secondary", pal.text_secondary),
+                ("text_muted", pal.text_muted),
+                ("accent", pal.accent),
+                ("warning", pal.warning),
+                ("danger", pal.danger),
+            ];
+            for (sname, bg) in surfaces {
+                for (fname, fg) in fgs {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{mode} {fname} on {sname} contrast {ratio:.2} < 4.5"
+                    );
+                }
+            }
+            let accent_soft_ratio = contrast_ratio(pal.accent, pal.accent_soft);
+            assert!(
+                accent_soft_ratio >= 4.5,
+                "{mode} accent on accent_soft contrast {accent_soft_ratio:.2} < 4.5"
+            );
+        }
+    }
+
+    #[test]
+    fn v351_kdotool_uuid_id_map_roundtrip() {
+        use crate::linux_sys::KdotoolIdMap;
+
+        let mut map = KdotoolIdMap::default();
+        let u1 = "{a1b2c3d4-e5f6-7890-abcd-ef1234567890}";
+        let u2 = "{b2c3d4e5-f6a7-8901-bcde-f12345678901}";
+        let h1 = map.register(u1, 0);
+        let h2 = map.register(u2, 1);
+        let h3 = map.register("424242", 2);
+        assert!(h1 > 0 && h2 > 0);
+        assert_ne!(h1, h2);
+        assert_eq!(h3, 424242);
+        assert_eq!(map.resolve(h1).as_deref(), Some(u1));
+        assert_eq!(map.resolve(h2).as_deref(), Some(u2));
+        assert_eq!(map.resolve(h3).as_deref(), Some("424242"));
+        assert_eq!(map.register(u1, 99), h1);
+        assert_eq!(map.resolve(9999999), None);
+        map.clear();
+        assert_eq!(map.resolve(h1), None);
+    }
+
+    #[test]
+    fn v351_explorer_zip_bomb_streaming_cap() {
+        use crate::explorer_fs::extract_zip_entries;
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let tmp = std::env::temp_dir().join(format!("awaken_zipcap_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let archive = tmp.join("big.zip");
+        {
+            let f = std::fs::File::create(&archive).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = SimpleFileOptions::default();
+            zw.start_file("payload.bin", opt).unwrap();
+            zw.write_all(&vec![b'A'; 4096]).unwrap();
+            zw.finish().unwrap();
+        }
+        let out_dir = tmp.join("out");
+        let res = extract_zip_entries(&archive, &out_dir, 1024);
+        assert!(res.is_err(), "extraction exceeding cap must fail");
+        assert!(!out_dir.join("payload.bin").exists(), "partial output must be removed");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v351_taskbar_hovered_system_button_keys() {
+        use crate::taskbar_ui::{TaskbarAction, TaskbarHit, TaskbarViewModel};
+
+        let cases = [
+            (TaskbarAction::StartConsole, "__start"),
+            (TaskbarAction::OpenExplorer, "__exp"),
+            (TaskbarAction::Search, "__search"),
+            (TaskbarAction::Notifications, "__notif"),
+            (TaskbarAction::ToggleMute, "__vol"),
+            (TaskbarAction::AppClick("firefox".into()), "firefox"),
+        ];
+        for (act, expected_key) in cases {
+            let mut vm = TaskbarViewModel::default();
+            vm.items.push(crate::taskbar_sys::TaskbarItem {
+                app_key: "firefox".into(),
+                display_name: "Firefox".into(),
+                exe_path: String::new(),
+                pinned: false,
+                windows: Vec::new(),
+                active: false,
+            });
+            let hits = vec![TaskbarHit {
+                x: 0.0,
+                y: 0.0,
+                w: 40.0,
+                h: 40.0,
+                action: act,
+            }];
+            vm.hover_pos = Some((10.0, 10.0));
+            let key = vm.hovered_app_key(&hits);
+            assert_eq!(key.as_deref(), Some(expected_key));
+            assert!(vm.step_animations(0.016, key.as_deref()));
+            assert!(vm.hover_anim.get(expected_key).copied().unwrap_or(0.0) > 0.0);
+        }
+    }
+
+    #[test]
+    fn v351_console_sidebar_no_overlap_at_min_height() {
+        use crate::app_core::IslandSettings;
+        use crate::console_ui::{ConsoleAction, ConsoleRenderer, ConsoleVm};
+        use crate::island_win::mock_snapshot;
+
+        let mut vm = ConsoleVm::new(IslandSettings::default());
+        vm.snapshot = Some(mock_snapshot());
+        let mut renderer = ConsoleRenderer::new();
+        let (w, h) = (900u32, 520u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut hits = Vec::new();
+        renderer.render_to_bgra(&vm, w as f32, h as f32, 1.0, &mut buf, w, h, &mut hits);
+
+        let theme_hit = hits
+            .iter()
+            .find(|hit| hit.action == ConsoleAction::ToggleTheme)
+            .expect("theme toggle hit");
+        for hit in &hits {
+            if matches!(hit.action, ConsoleAction::Nav(_) | ConsoleAction::OpenExplorer) {
+                let overlap_x = hit.x < theme_hit.x + theme_hit.w && hit.x + hit.w > theme_hit.x;
+                let overlap_y = hit.y < theme_hit.y + theme_hit.h && hit.y + hit.h > theme_hit.y;
+                assert!(!(overlap_x && overlap_y), "sidebar hit {:?} overlaps theme button", hit.action);
+            }
+        }
+    }
+
+    #[test]
+    fn v351_fedora_kde_assets_and_shortcuts_consistent() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let pack = root.join("linux").join("fedora-kde");
+        assert!(root.join("desktop-rust/icons/icon.png").is_file());
+
+        let install = std::fs::read_to_string(pack.join("install-fedora-kde.sh")).unwrap();
+        assert!(install.contains("desktop-rust/icons/icon.png"));
+        assert!(!install.contains("assets/icon/app_icon.png"));
+        assert!(install.contains("kdotool"));
+        assert!(install.contains("/KWin reconfigure"));
+
+        let uninstall = std::fs::read_to_string(pack.join("uninstall-fedora-kde.sh")).unwrap();
+        assert!(uninstall.contains("kglobalshortcutsrc"));
+        assert!(uninstall.contains("/KWin reconfigure"));
+
+        let kksrc = std::fs::read_to_string(pack.join("kwin/awaken-kde-shortcuts.kksrc")).unwrap();
+        assert!(kksrc.contains("[awaken-desktop.desktop][Global Shortcuts]"));
+        assert!(!kksrc.contains("[awaken-console.desktop]"));
+
+        let colors = std::fs::read_to_string(pack.join("themes/AwakenObsidianCarbon.colors")).unwrap();
+        assert!(colors.contains("BackgroundNormal=14,14,17"));
+        assert!(colors.contains("BackgroundNormal=34,197,94"));
+        assert!(colors.contains("ForegroundInactive=145,145,155"));
+        assert!(!colors.contains("113,113,122"));
+
+        for rel in [
+            "install-fedora-kde.sh",
+            "uninstall-fedora-kde.sh",
+            "awaken-desktop.desktop",
+            "awaken-explorer.desktop",
+            "kwin/awaken-kde-shortcuts.kksrc",
+            "kwin/awaken-window-rules.kwinrule",
+            "systemd/awaken-desktop.service",
+            "themes/AwakenObsidianCarbon.colors",
+            "README.md",
+        ] {
+            let bytes = std::fs::read(pack.join(rel)).unwrap();
+            assert!(!bytes.contains(&b'\r'), "{rel} must use LF line endings");
+        }
     }
 }

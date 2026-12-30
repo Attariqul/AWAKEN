@@ -49,7 +49,6 @@ pub struct CpuSampler {
 pub struct ActiveDownload {
     pub name: String,
     pub bytes: u64,
-    pub path: std::path::PathBuf,
 }
 
 /// Only treat a `.crdownload` or `.part` file as an active browser download if it was
@@ -139,7 +138,6 @@ pub fn scan_active_downloads(
             out.push(ActiveDownload {
                 name: clean,
                 bytes,
-                path: entry.path(),
             });
         }
     }
@@ -195,11 +193,12 @@ mod imp {
         CloseHandle, FILETIME, GlobalFree, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateFontW,
-        DEFAULT_CHARSET, DeleteDC, DeleteObject, EnumDisplayMonitors, FIXED, GDI_ERROR,
-        GGI_MARK_NONEXISTING_GLYPHS, GGO_GRAY8_BITMAP, GLYPHMETRICS, GetGlyphIndicesW,
-        GetGlyphOutlineW, GetMonitorInfoW, HDC, HMONITOR, MAT2, MONITOR_DEFAULTTONEAREST,
-        MONITORINFO, MonitorFromPoint, MonitorFromWindow, OUT_TT_PRECIS, SelectObject,
+        ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
+        CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, EnumDisplayMonitors, FIXED, GDI_ERROR,
+        GGI_MARK_NONEXISTING_GLYPHS, GGO_GRAY8_BITMAP, GLYPHMETRICS, GetDC, GetGlyphIndicesW,
+        GetGlyphOutlineW, GetMonitorInfoW, HBITMAP, HDC, HMONITOR, MAT2, MONITOR_DEFAULTTONEAREST,
+        MONITORINFO, MonitorFromPoint, MonitorFromWindow, OUT_TT_PRECIS, ReleaseDC, SelectObject,
     };
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
@@ -208,8 +207,8 @@ mod imp {
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
-        GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HeapCompact,
-        SetProcessWorkingSetSizeEx,
+        GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+        HeapCompact, SetProcessWorkingSetSizeEx,
     };
     use windows_sys::Win32::System::Power::{
         GetSystemPowerStatus, SYSTEM_POWER_STATUS, SetSuspendState,
@@ -236,10 +235,129 @@ mod imp {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, keybd_event};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, FindWindowW, GetClassNameW, GetSystemMetrics, GetWindowRect,
-        GetWindowTextLengthW, IsWindowVisible, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-        SW_SHOWNORMAL, ShowWindow,
+        FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect, GetWindowTextLengthW,
+        IsWindowVisible, PostMessageW, SW_HIDE, SW_SHOWNORMAL, ShowWindow,
     };
+
+    pub struct DibSurface {
+        pub hdc: HDC,
+        hbmp: HBITMAP,
+        prev: *mut c_void,
+        bits: *mut u8,
+        pub w: u32,
+        pub h: u32,
+    }
+
+    impl DibSurface {
+        pub unsafe fn new(w: u32, h: u32) -> Option<Self> {
+            let screen = GetDC(ptr::null_mut());
+            let hdc = CreateCompatibleDC(screen);
+            ReleaseDC(ptr::null_mut(), screen);
+            if hdc.is_null() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    biHeight: -(h as i32), // Top-down DIB matches tiny-skia
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [std::mem::zeroed(); 1],
+            };
+            let mut bits: *mut c_void = ptr::null_mut();
+            let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+            if hbmp.is_null() || bits.is_null() {
+                DeleteDC(hdc);
+                return None;
+            }
+            let prev = SelectObject(hdc, hbmp);
+            Some(Self {
+                hdc,
+                hbmp,
+                prev,
+                bits: bits as *mut u8,
+                w,
+                h,
+            })
+        }
+
+        pub fn slice_mut(&mut self) -> &mut [u8] {
+            unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h * 4) as usize) }
+        }
+    }
+
+    impl Drop for DibSurface {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.hdc, self.prev);
+                DeleteObject(self.hbmp);
+                DeleteDC(self.hdc);
+            }
+        }
+    }
+
+    pub struct ComGuard(bool);
+
+    impl ComGuard {
+        pub fn init_sta() -> Self {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            Self(hr.is_ok())
+        }
+
+        pub fn init_mta() -> Self {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            Self(hr.is_ok())
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+
+    pub fn process_basename_from_pid(pid: u32) -> Option<String> {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::CloseHandle as WinCloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+            let _ = WinCloseHandle(handle);
+            if !ok || len == 0 {
+                return None;
+            }
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            let base = full.rsplit(['\\', '/']).next().unwrap_or(&full).trim();
+            (!base.is_empty()).then(|| base.to_string())
+        }
+    }
 
     const CF_UNICODETEXT: u32 = 13;
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -376,7 +494,6 @@ mod imp {
     }
 
     pub fn resolve_target_monitor(mode: &str, cursor_pt: Option<(i32, i32)>) -> MonitorRect {
-        let mons = enumerate_monitors();
         if mode == "cursor" {
             let pt = if let Some((x, y)) = cursor_pt {
                 POINT { x, y }
@@ -401,6 +518,7 @@ mod imp {
                 };
             }
         }
+        let mons = enumerate_monitors();
         if let Some(rest) = mode.strip_prefix("monitor_") {
             if let Ok(idx) = rest.parse::<usize>() {
                 if let Some(m) = mons.iter().find(|m| m.index == idx) {
@@ -501,8 +619,9 @@ mod imp {
                 let _ = CloseClipboard();
                 return None;
             }
+            let max_u16 = (GlobalSize(hdata) / 2).min(65536);
             let mut len = 0usize;
-            while len < 65536 && *ptr16.add(len) != 0 {
+            while len < max_u16 && *ptr16.add(len) != 0 {
                 len += 1;
             }
             let slice = std::slice::from_raw_parts(ptr16, len);
@@ -690,10 +809,15 @@ mod imp {
                     DeleteObject(hfont);
                     continue;
                 }
-                let gw = gm.gmBlackBoxX as usize;
-                let gh = gm.gmBlackBoxY as usize;
+                let mut gw = gm.gmBlackBoxX as usize;
+                let mut gh = gm.gmBlackBoxY as usize;
                 let mut bitmap = Vec::new();
                 if need > 0 && gw > 0 && gh > 0 {
+                    let Some(expected) = gw.checked_mul(gh) else {
+                        SelectObject(hdc, prev);
+                        DeleteObject(hfont);
+                        continue;
+                    };
                     let mut raw = vec![0u8; need as usize];
                     let got = GetGlyphOutlineW(
                         hdc,
@@ -704,20 +828,31 @@ mod imp {
                         raw.as_mut_ptr() as *mut c_void,
                         &mat,
                     );
-                    if got != gdi_err {
-                        let stride = (gw + 3) & !3;
-                        bitmap.resize(gw * gh, 0);
-                        for row in 0..gh {
-                            let src_off = row * stride;
-                            let dst_off = row * gw;
-                            if src_off + gw <= raw.len() {
-                                for col in 0..gw {
-                                    let v = raw[src_off + col] as u16;
-                                    bitmap[dst_off + col] = ((v * 255 + 32) / 64).min(255) as u8;
-                                }
+                    if got == gdi_err {
+                        SelectObject(hdc, prev);
+                        DeleteObject(hfont);
+                        continue;
+                    }
+                    let stride = (gw + 3) & !3;
+                    bitmap.resize(expected, 0);
+                    for row in 0..gh {
+                        let src_off = row * stride;
+                        let dst_off = row * gw;
+                        if src_off + gw <= raw.len() {
+                            for col in 0..gw {
+                                let v = raw[src_off + col] as u16;
+                                bitmap[dst_off + col] = ((v * 255 + 32) / 64).min(255) as u8;
                             }
                         }
                     }
+                } else {
+                    gw = 0;
+                    gh = 0;
+                }
+                if bitmap.len() < gw.saturating_mul(gh) {
+                    gw = 0;
+                    gh = 0;
+                    bitmap.clear();
                 }
                 SelectObject(hdc, prev);
                 DeleteObject(hfont);
@@ -822,10 +957,10 @@ mod imp {
                 1400,
             );
             IcmpCloseHandle(handle);
-            if count == 0 {
+            if count == 0 || reply_buf.len() < std::mem::size_of::<ICMP_ECHO_REPLY>() {
                 return Err("Timeout".into());
             }
-            let reply = &*(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY);
+            let reply = std::ptr::read_unaligned(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY);
             if reply.Status != 0 {
                 return Err(format!("ICMP err {}", reply.Status));
             }
@@ -863,11 +998,18 @@ mod imp {
                 return false;
             }
             if is_win11_osd {
-                let sw = GetSystemMetrics(SM_CXSCREEN);
-                let sh = GetSystemMetrics(SM_CYSCREEN);
-                let cx = (wr.left + wr.right) / 2;
-                if sw > 0 && sh > 0 && ((cx - sw / 2).abs() > sw / 5 || wr.top < (sh * 55) / 100) {
-                    return false;
+                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                    let mw = mi.rcMonitor.right - mi.rcMonitor.left;
+                    let mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                    let cx = (wr.left + wr.right) / 2;
+                    let mcx = mi.rcMonitor.left + mw / 2;
+                    let rel_top = wr.top - mi.rcMonitor.top;
+                    if mw > 0 && mh > 0 && ((cx - mcx).abs() > mw / 5 || rel_top < (mh * 55) / 100) {
+                        return false;
+                    }
                 }
             }
             if IsWindowVisible(hwnd) != 0 {
@@ -932,31 +1074,70 @@ mod imp {
 #[cfg(windows)]
 #[allow(unused_imports)]
 pub use imp::{
-    battery_status, clipboard_get_text, clipboard_set_text, enumerate_monitors,
-    focus_existing_instance, is_autostart_enabled, lock_workstation, memory_metrics,
-    monitor_dpi_scale, pick_open_file, ping_host, rasterize_system_glyph, resolve_target_monitor,
-    restart_system, sample_system_stats, send_vk, set_autostart_enabled, shell_open,
-    shutdown_system, sleep_system, suppress_legacy_osd_window, suppress_osd_hwnd, trim_working_set,
-    try_acquire_single_instance, wait_for_previous_instance_exit,
+    ComGuard, DibSurface, battery_status, clipboard_get_text, clipboard_set_text,
+    enumerate_monitors, focus_existing_instance, is_autostart_enabled, lock_workstation,
+    memory_metrics, monitor_dpi_scale, pick_open_file, ping_host, process_basename_from_pid,
+    rasterize_system_glyph, resolve_target_monitor, restart_system, sample_system_stats, send_vk,
+    set_autostart_enabled, shell_open, shutdown_system, sleep_system, suppress_legacy_osd_window,
+    suppress_osd_hwnd, trim_working_set, try_acquire_single_instance,
+    wait_for_previous_instance_exit,
 };
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_sys::{
+    battery_status, clipboard_get_text, clipboard_set_text, enumerate_monitors,
+    focus_existing_instance, is_autostart_enabled, lock_workstation, memory_metrics, ping_host,
+    restart_system, sample_system_stats, set_autostart_enabled, shell_open, shutdown_system,
+    sleep_system, trim_working_set, try_acquire_single_instance, wait_for_previous_instance_exit,
+};
+#[cfg(target_os = "linux")]
+pub fn resolve_target_monitor(_mode: &str, _cursor_pt: Option<(i32, i32)>) -> MonitorRect {
+    enumerate_monitors()[0]
+}
+#[cfg(target_os = "linux")]
+pub fn monitor_dpi_scale(_mon: &MonitorRect, _fallback_hwnd: isize) -> f32 {
+    1.0
+}
+#[cfg(target_os = "linux")]
+pub fn pick_open_file(
+    _owner: isize,
+    title: &str,
+    _filter_pairs: &[(&str, &str)],
+) -> Option<std::path::PathBuf> {
+    crate::linux_sys::pick_open_file(title)
+}
+#[cfg(target_os = "linux")]
+pub fn rasterize_system_glyph(_ch: char, _px_size: f32, _weight: u16) -> Option<SystemGlyph> {
+    None
+}
+#[cfg(target_os = "linux")]
+pub fn suppress_osd_hwnd(_hwnd_raw: isize) -> bool {
+    false
+}
+#[cfg(target_os = "linux")]
+pub fn suppress_legacy_osd_window() -> bool {
+    false
+}
+#[cfg(target_os = "linux")]
+pub fn send_vk(_vk: u8) {}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn try_acquire_single_instance() -> bool {
     true
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn focus_existing_instance(_open_console: bool) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn wait_for_previous_instance_exit(_max_wait_ms: u64) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn memory_metrics() -> MemoryMetrics {
     MemoryMetrics::default()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn trim_working_set() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn enumerate_monitors() -> Vec<MonitorRect> {
     vec![MonitorRect {
         index: 1,
@@ -967,69 +1148,69 @@ pub fn enumerate_monitors() -> Vec<MonitorRect> {
         is_primary: true,
     }]
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn resolve_target_monitor(_mode: &str, _cursor_pt: Option<(i32, i32)>) -> MonitorRect {
     enumerate_monitors()[0]
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn monitor_dpi_scale(_mon: &MonitorRect, _fallback_hwnd: isize) -> f32 {
     1.0
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn shell_open(_target: &str) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn clipboard_set_text(_text: &str) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn clipboard_get_text() -> Option<String> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pick_open_file(_owner: isize, _title: &str, _filter_pairs: &[(&str, &str)]) -> Option<std::path::PathBuf> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn is_autostart_enabled() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
     Ok(())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn rasterize_system_glyph(_ch: char, _px_size: f32, _weight: u16) -> Option<SystemGlyph> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn battery_status() -> (Option<u8>, bool) {
     (None, false)
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn sample_system_stats(_sampler: &mut CpuSampler) -> SystemStats {
     SystemStats::default()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn ping_host(_host: &str) -> Result<u32, String> {
     Err("Unsupported".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn suppress_osd_hwnd(_hwnd_raw: isize) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn suppress_legacy_osd_window() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn send_vk(_vk: u8) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn lock_workstation() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn sleep_system() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn restart_system() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn shutdown_system() {}

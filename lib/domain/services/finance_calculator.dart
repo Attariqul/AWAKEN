@@ -265,6 +265,10 @@ class FinanceCalculator {
     final monthPrefix = refYmd.substring(0, 7); // YYYY-MM
 
     final balances = calculateAllWalletBalances(wallets, transactions);
+    final deletedWalletIds = <String>{
+      for (final w in wallets)
+        if (w.isDeleted) w.id,
+    };
     var totalBalance = 0;
     for (final wallet in wallets) {
       if (wallet.isDeleted || wallet.isArchived) continue;
@@ -276,7 +280,7 @@ class FinanceCalculator {
     final expenseByCategory = <String, int>{};
 
     for (final tx in transactions) {
-      if (tx.isDeleted) continue;
+      if (tx.isDeleted || deletedWalletIds.contains(tx.walletId)) continue;
       if (!tx.txDate.startsWith(monthPrefix)) continue;
 
       switch (tx.txType) {

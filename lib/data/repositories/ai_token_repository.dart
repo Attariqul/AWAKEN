@@ -33,22 +33,89 @@ class AiTokenRepository {
   }
 
   Future<List<AiAccountWithLatest>> getAccounts() async {
-    final accountRows = await _appDb.db.query(
-      'ai_provider_accounts',
-      orderBy: 'enabled DESC, label COLLATE NOCASE ASC',
-    );
+    // Correlated subquery compatible with all Android system SQLite 3.x versions (no ROW_NUMBER()).
+    final rows = await _appDb.db.rawQuery('''
+      SELECT
+        a.id AS a_id,
+        a.provider AS a_provider,
+        a.label AS a_label,
+        a.base_url AS a_base_url,
+        a.org_or_project_id AS a_org_or_project_id,
+        a.monthly_budget_usd AS a_monthly_budget_usd,
+        a.token_quota_limit AS a_token_quota_limit,
+        a.alert_threshold_pct AS a_alert_threshold_pct,
+        a.refresh_interval_sec AS a_refresh_interval_sec,
+        a.enabled AS a_enabled,
+        a.api_key_masked AS a_api_key_masked,
+        a.last_alerted_date AS a_last_alerted_date,
+        a.created_at AS a_created_at,
+        a.updated_at AS a_updated_at,
+        s.id AS s_id,
+        s.account_id AS s_account_id,
+        s.fetched_at AS s_fetched_at,
+        s.status AS s_status,
+        s.metric_kind AS s_metric_kind,
+        s.balance_usd AS s_balance_usd,
+        s.spent_usd AS s_spent_usd,
+        s.limit_usd AS s_limit_usd,
+        s.tokens_used AS s_tokens_used,
+        s.tokens_remaining AS s_tokens_remaining,
+        s.tokens_limit AS s_tokens_limit,
+        s.requests_remaining AS s_requests_remaining,
+        s.requests_limit AS s_requests_limit,
+        s.remaining_pct AS s_remaining_pct,
+        s.reset_at AS s_reset_at,
+        s.error_message AS s_error_message
+      FROM ai_provider_accounts a
+      LEFT JOIN ai_usage_snapshots s
+        ON s.id = (
+          SELECT s2.id
+          FROM ai_usage_snapshots s2
+          WHERE s2.account_id = a.id
+          ORDER BY s2.fetched_at DESC, s2.rowid DESC
+          LIMIT 1
+        )
+      ORDER BY a.enabled DESC, a.label COLLATE NOCASE ASC
+    ''');
+
     final out = <AiAccountWithLatest>[];
-    for (final row in accountRows) {
-      final account = AiProviderAccount.fromMap(row);
-      final latestRows = await _appDb.db.query(
-        'ai_usage_snapshots',
-        where: 'account_id = ?',
-        whereArgs: <Object?>[account.id],
-        orderBy: 'fetched_at DESC',
-        limit: 1,
-      );
-      final latest =
-          latestRows.isEmpty ? null : AiUsageSnapshot.fromMap(latestRows.first);
+    for (final r in rows) {
+      final account = AiProviderAccount.fromMap(<String, Object?>{
+        'id': r['a_id'],
+        'provider': r['a_provider'],
+        'label': r['a_label'],
+        'base_url': r['a_base_url'],
+        'org_or_project_id': r['a_org_or_project_id'],
+        'monthly_budget_usd': r['a_monthly_budget_usd'],
+        'token_quota_limit': r['a_token_quota_limit'],
+        'alert_threshold_pct': r['a_alert_threshold_pct'],
+        'refresh_interval_sec': r['a_refresh_interval_sec'],
+        'enabled': r['a_enabled'],
+        'api_key_masked': r['a_api_key_masked'],
+        'last_alerted_date': r['a_last_alerted_date'],
+        'created_at': r['a_created_at'],
+        'updated_at': r['a_updated_at'],
+      });
+      final latest = r['s_id'] == null
+          ? null
+          : AiUsageSnapshot.fromMap(<String, Object?>{
+              'id': r['s_id'],
+              'account_id': r['s_account_id'],
+              'fetched_at': r['s_fetched_at'],
+              'status': r['s_status'],
+              'metric_kind': r['s_metric_kind'],
+              'balance_usd': r['s_balance_usd'],
+              'spent_usd': r['s_spent_usd'],
+              'limit_usd': r['s_limit_usd'],
+              'tokens_used': r['s_tokens_used'],
+              'tokens_remaining': r['s_tokens_remaining'],
+              'tokens_limit': r['s_tokens_limit'],
+              'requests_remaining': r['s_requests_remaining'],
+              'requests_limit': r['s_requests_limit'],
+              'remaining_pct': r['s_remaining_pct'],
+              'reset_at': r['s_reset_at'],
+              'error_message': r['s_error_message'],
+            });
       out.add(AiAccountWithLatest(account: account, latest: latest));
     }
     return out;
@@ -98,6 +165,12 @@ class AiTokenRepository {
             ? input.tokenQuotaLimit
             : null;
 
+    if (cleanBaseUrl != null &&
+        cleanBaseUrl.isNotEmpty &&
+        !cleanBaseUrl.toLowerCase().startsWith('https://')) {
+      throw ArgumentError('Base URL kustom wajib menggunakan https://.');
+    }
+
     final saved = AiProviderAccount(
       id: id,
       provider: input.provider,
@@ -118,11 +191,17 @@ class AiTokenRepository {
       updatedAt: now,
     );
 
-    await _appDb.db.insert(
-      'ai_provider_accounts',
-      saved.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    // Avoid ConflictAlgorithm.replace: DELETE+INSERT triggers ON DELETE CASCADE on ai_usage_snapshots!
+    if (existing != null) {
+      await _appDb.db.update(
+        'ai_provider_accounts',
+        saved.toMap(),
+        where: 'id = ?',
+        whereArgs: <Object?>[id],
+      );
+    } else {
+      await _appDb.db.insert('ai_provider_accounts', saved.toMap());
+    }
     return saved;
   }
 

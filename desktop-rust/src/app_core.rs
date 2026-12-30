@@ -27,6 +27,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_taskbar_height() -> u32 {
+    46
+}
+
+fn default_taskbar_pinned() -> Vec<String> {
+    vec!["awaken:console".to_string(), "awaken:explorer".to_string()]
+}
+
 fn default_lyrics_lang() -> String {
     "id".to_string()
 }
@@ -48,8 +56,26 @@ pub struct IslandSettings {
     pub hud_osd: bool,
     #[serde(default = "default_true")]
     pub show_downloads_pill: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub discord_jockie_lyrics: bool,
+    #[serde(default = "default_true")]
+    pub custom_taskbar_enabled: bool,
+    #[serde(default = "default_true")]
+    pub taskbar_hide_windows_bar: bool,
+    #[serde(default = "default_taskbar_height")]
+    pub taskbar_height: u32,
+    #[serde(default = "default_true")]
+    pub taskbar_show_sys_stats: bool,
+    #[serde(default = "default_taskbar_pinned")]
+    pub taskbar_pinned_apps: Vec<String>,
+    #[serde(default)]
+    pub explorer_favorites: Vec<String>,
+    #[serde(default)]
+    pub explorer_show_hidden: bool,
+    #[serde(default = "default_true")]
+    pub launcher_hotkey_enabled: bool,
+    #[serde(default)]
+    pub file_index_roots: Vec<String>,
 }
 
 impl Default for IslandSettings {
@@ -65,7 +91,16 @@ impl Default for IslandSettings {
             lyrics_lang: default_lyrics_lang(),
             hud_osd: true,
             show_downloads_pill: true,
-            discord_jockie_lyrics: true,
+            discord_jockie_lyrics: false,
+            custom_taskbar_enabled: true,
+            taskbar_hide_windows_bar: true,
+            taskbar_height: default_taskbar_height(),
+            taskbar_show_sys_stats: true,
+            taskbar_pinned_apps: default_taskbar_pinned(),
+            explorer_favorites: Vec::new(),
+            explorer_show_hidden: false,
+            launcher_hotkey_enabled: true,
+            file_index_roots: Vec::new(),
         }
     }
 }
@@ -130,8 +165,63 @@ impl IslandSettings {
             .get_meta("island_discord_jockie_lyrics")
             .ok()
             .flatten()
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+        let custom_taskbar_enabled = db
+            .get_meta("taskbar_enabled")
+            .ok()
+            .flatten()
             .map(|v| v != "0" && v != "false")
             .unwrap_or(true);
+        let taskbar_hide_windows_bar = db
+            .get_meta("taskbar_hide_win_bar")
+            .ok()
+            .flatten()
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
+        let taskbar_height = db
+            .get_meta("taskbar_height")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or_else(default_taskbar_height)
+            .clamp(38, 64);
+        let taskbar_show_sys_stats = db
+            .get_meta("taskbar_show_sys_stats")
+            .ok()
+            .flatten()
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
+        let taskbar_pinned_apps = db
+            .get_meta("taskbar_pinned_apps")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .unwrap_or_else(default_taskbar_pinned);
+        let explorer_favorites = db
+            .get_meta("explorer_favorites")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .unwrap_or_default();
+        let explorer_show_hidden = db
+            .get_meta("explorer_show_hidden")
+            .ok()
+            .flatten()
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+        let launcher_hotkey_enabled = db
+            .get_meta("launcher_hotkey_enabled")
+            .ok()
+            .flatten()
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
+        let file_index_roots = db
+            .get_meta("file_index_roots")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .unwrap_or_default();
         let auto_start = win_sys::is_autostart_enabled();
         Self {
             theme_mode,
@@ -145,6 +235,15 @@ impl IslandSettings {
             hud_osd,
             show_downloads_pill,
             discord_jockie_lyrics,
+            custom_taskbar_enabled,
+            taskbar_hide_windows_bar,
+            taskbar_height,
+            taskbar_show_sys_stats,
+            taskbar_pinned_apps,
+            explorer_favorites,
+            explorer_show_hidden,
+            launcher_hotkey_enabled,
+            file_index_roots,
         }
     }
 
@@ -174,6 +273,36 @@ impl IslandSettings {
             "island_discord_jockie_lyrics",
             if self.discord_jockie_lyrics { "1" } else { "0" },
         )?;
+        db.set_meta(
+            "taskbar_enabled",
+            if self.custom_taskbar_enabled { "1" } else { "0" },
+        )?;
+        db.set_meta(
+            "taskbar_hide_win_bar",
+            if self.taskbar_hide_windows_bar { "1" } else { "0" },
+        )?;
+        db.set_meta("taskbar_height", &self.taskbar_height.clamp(38, 64).to_string())?;
+        db.set_meta(
+            "taskbar_show_sys_stats",
+            if self.taskbar_show_sys_stats { "1" } else { "0" },
+        )?;
+        if let Ok(json) = serde_json::to_string(&self.taskbar_pinned_apps) {
+            db.set_meta("taskbar_pinned_apps", &json)?;
+        }
+        if let Ok(json) = serde_json::to_string(&self.explorer_favorites) {
+            db.set_meta("explorer_favorites", &json)?;
+        }
+        db.set_meta(
+            "explorer_show_hidden",
+            if self.explorer_show_hidden { "1" } else { "0" },
+        )?;
+        db.set_meta(
+            "launcher_hotkey_enabled",
+            if self.launcher_hotkey_enabled { "1" } else { "0" },
+        )?;
+        if let Ok(json) = serde_json::to_string(&self.file_index_roots) {
+            db.set_meta("file_index_roots", &json)?;
+        }
         let _ = win_sys::set_autostart_enabled(self.auto_start);
         Ok(())
     }
@@ -189,6 +318,7 @@ pub struct AppCore {
     pub screen_time: ScreenTimeTracker,
     pub discord_jockie: DiscordJockieMonitor,
     pub discord_jockie_enabled: Arc<AtomicBool>,
+    pub file_index: crate::file_index::FileIndex,
     pub events: EventBus,
     pub rt: tokio::runtime::Runtime,
     pub force_exit: Arc<AtomicBool>,
@@ -210,6 +340,7 @@ impl AppCore {
         let discord_jockie = DiscordJockieMonitor::new(discord_jockie_enabled.clone());
         let ai_tokens = AiTokenMonitor::new(db.clone(), alarm.clone());
         let screen_time = ScreenTimeTracker::new(db.clone());
+        let file_index = crate::file_index::FileIndex::new();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -227,6 +358,7 @@ impl AppCore {
             screen_time,
             discord_jockie,
             discord_jockie_enabled,
+            file_index,
             events,
             rt,
             force_exit: Arc::new(AtomicBool::new(false)),
@@ -246,6 +378,8 @@ impl AppCore {
             .start(self.events.clone(), self.force_exit.clone());
         self.discord_jockie
             .start(handle.clone(), self.events.clone(), self.force_exit.clone());
+        self.file_index
+            .start(self.settings().file_index_roots, self.force_exit.clone());
         win32_notch::set_hud_osd_enabled(self.settings().hud_osd);
         win32_notch::start_shortcut_thread(self.events.clone(), self.force_exit.clone());
     }
@@ -258,6 +392,10 @@ impl AppCore {
         self.discord_jockie.request_reprobe();
     }
 
+    pub fn set_fullscreen_game_mode(&self, active: bool) {
+        self.discord_jockie.set_fullscreen_paused(active);
+    }
+
     pub fn screen_time_summary(&self) -> Result<ScreenTimeSummary, String> {
         let today = finance::today_local_ymd();
         self.db.get_screen_time_summary(&today, 14)
@@ -265,6 +403,7 @@ impl AppCore {
 
     pub fn request_exit(&self) {
         self.force_exit.store(true, Ordering::SeqCst);
+        crate::taskbar_sys::restore_windows_taskbar_emergency();
         self.sync.stop_host();
         self.sync.disconnect_ws();
         win32_notch::stop_shortcut_thread();
@@ -276,10 +415,12 @@ impl AppCore {
     }
 
     pub fn update_settings<F: FnOnce(&mut IslandSettings)>(&self, f: F) -> Result<IslandSettings, String> {
-        let next = {
+        let (prev, next) = {
             let mut g = self.settings.lock().map_err(|e| e.to_string())?;
+            let prev = g.clone();
             f(&mut g);
-            g.clone()
+            g.taskbar_height = g.taskbar_height.clamp(38, 64);
+            (prev, g.clone())
         };
         next.save(&self.db)?;
         self.discord_jockie_enabled.store(
@@ -287,7 +428,18 @@ impl AppCore {
             Ordering::Relaxed,
         );
         win32_notch::set_hud_osd_enabled(next.hud_osd);
+        let taskbar_changed = prev.custom_taskbar_enabled != next.custom_taskbar_enabled
+            || prev.taskbar_hide_windows_bar != next.taskbar_hide_windows_bar
+            || prev.taskbar_height != next.taskbar_height
+            || prev.taskbar_show_sys_stats != next.taskbar_show_sys_stats
+            || prev.taskbar_pinned_apps != next.taskbar_pinned_apps
+            || prev.theme_mode != next.theme_mode
+            || prev.monitor_mode != next.monitor_mode
+            || prev.fullscreen_auto_hide != next.fullscreen_auto_hide;
         self.events.emit(AppEvent::SettingsChanged);
+        if taskbar_changed {
+            self.events.emit(AppEvent::TaskbarSettingsChanged);
+        }
         Ok(next)
     }
 
@@ -574,7 +726,7 @@ impl AppCore {
     // ---- Notifications ----
     pub fn scan_windows_notification_apps(&self) -> Result<Vec<NotificationAppRule>, String> {
         let rules = self.notif_router.scan_and_sync_registry_apps()?;
-        self.events.emit(AppEvent::NotificationRulesUpdated(rules.clone()));
+        self.events.emit(AppEvent::NotificationRulesUpdated);
         Ok(rules)
     }
 
@@ -592,8 +744,8 @@ impl AppCore {
             self.request_exit();
         } else {
             self.notif_router.notify_wake();
-            let info = self.notif_router.access_info();
-            self.events.emit(AppEvent::NotificationAccessChanged(info));
+            let _info = self.notif_router.access_info();
+            self.events.emit(AppEvent::NotificationAccessChanged);
         }
         Ok(msg)
     }
@@ -820,10 +972,15 @@ impl AppCore {
     }
 
     pub fn remove_paired_device(&self, peer_id: &str) -> Result<(), String> {
+        self.sync.disconnect_peer_ws(peer_id);
         crypto::delete_peer_secret(&self.db.secrets_fallback_path(), peer_id);
         self.db.remove_paired_device(peer_id)?;
         self.events.emit(AppEvent::DataChanged);
         Ok(())
+    }
+
+    pub fn dismiss_alarm_by_id(&self, alarm_id: &str, from_remote: bool) {
+        self.alarm.dismiss_alarm_by_id(alarm_id, from_remote);
     }
 
     pub fn export_encrypted_backup(&self, passphrase: &str) -> Result<String, String> {

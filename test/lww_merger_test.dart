@@ -183,6 +183,22 @@ void main() {
       expect(allRows.length, 3);
       final deletedCount = allRows.where((r) => r['deleted_at'] != null).length;
       expect(deletedCount, 2);
+
+      // Empty-string habit_id / log_date must be skipped cleanly; empty deleted_at normalized to null
+      final malformed = await merger.mergeTables(<String, List<Map<String, Object?>>>{
+        'habit_logs': <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 'log-bad-empty',
+            'habit_id': '',
+            'log_date': '2026-04-09',
+            'status': 'done',
+            'updated_at': '2026-04-09T06:00:00.000Z',
+            'deleted_at': '',
+            'updated_by_device': 'device-z',
+          },
+        ],
+      });
+      expect(malformed.skipped, 1);
     });
   });
 }

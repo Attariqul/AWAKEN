@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:awaken/core/crypto/secret_store.dart';
 import 'package:awaken/core/database/app_database.dart';
 import 'package:awaken/core/providers/app_providers.dart';
@@ -9,6 +11,8 @@ import 'package:awaken/features/ai_tokens/ai_tokens_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 void main() {
   test('parser 6 provider AI, maskApiKey, dan low-quota guard bekerja akurat', () {
@@ -80,7 +84,7 @@ void main() {
         'data': <Map<String, dynamic>>[
           <String, dynamic>{
             'results': <Map<String, dynamic>>[
-              <String, dynamic>{'amount': '6.00', 'currency': 'USD'},
+              <String, dynamic>{'amount': '600.00', 'currency': 'USD'},
             ],
           },
         ],
@@ -209,6 +213,21 @@ void main() {
     expect(list.length, 1);
     expect(list.first.latest?.id, 'snap-94');
 
+    // P0 #4 regression: editing an account AFTER snapshots exist must NOT trigger ON DELETE CASCADE wipe!
+    await repo.upsertAccount(
+      const AiProviderAccountInput(
+        id: 'acc-test-1',
+        provider: AiProviderId.deepseek,
+        label: 'DeepSeek Edited After Snapshots',
+        monthlyBudgetUsd: 50.0,
+      ),
+    );
+    final countAfterEdit = await db.db.rawQuery(
+      'SELECT COUNT(*) AS c FROM ai_usage_snapshots WHERE account_id = ?',
+      <Object?>[saved.id],
+    );
+    expect((countAfterEdit.first['c'] as num).toInt(), 90);
+
     final countRows = await db.db.rawQuery(
       'SELECT COUNT(*) AS c FROM ai_usage_snapshots WHERE account_id = ?',
       <Object?>[saved.id],
@@ -297,5 +316,120 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
     }
     await tester.runAsync(() => db.close());
+  });
+
+  test('v3.2.2 AiTokenService sends Gemini x-goog-api-key header, rejects http://, and paginates Anthropic cents', () async {
+    final db = await AppDatabase.openInMemory(deviceId: 'ai-mock-1', platform: 'android');
+    addTearDown(db.close);
+    final store = InMemorySecretStore();
+    final repo = AiTokenRepository(db, store);
+
+    final seenUris = <Uri>[];
+    final seenHeaders = <Map<String, String>>[];
+    var antPage = 0;
+
+    final client = MockClient((http.Request req) async {
+      seenUris.add(req.url);
+      seenHeaders.add(req.headers);
+      if (req.url.host.contains('generativelanguage')) {
+        return http.Response('{"models":[]}', 200);
+      }
+      if (req.url.path.endsWith('/cost_report')) {
+        antPage += 1;
+        if (antPage == 1) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'data': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'results': <Map<String, dynamic>>[
+                    <String, dynamic>{'amount': '250'},
+                  ],
+                },
+              ],
+              'has_more': true,
+              'next_page': 'cursor-2',
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'data': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'results': <Map<String, dynamic>>[
+                  <String, dynamic>{'amount': '350'},
+                ],
+              },
+            ],
+            'has_more': false,
+          }),
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/usage_report/messages')) {
+        return http.Response('{"data":[]}', 200);
+      }
+      return http.Response('error', 500);
+    });
+
+    final service = AiTokenService(repo, client: client);
+    addTearDown(service.dispose);
+
+    // P0 #3: Gemini must NOT leak key in query string
+    final gemAcc = await repo.upsertAccount(
+      const AiProviderAccountInput(
+        id: 'gem-1',
+        provider: AiProviderId.gemini,
+        label: 'Gemini Test',
+        apiKey: 'AIzaSySecretKey123456',
+      ),
+    );
+    final gemSnap = await service.fetchLiveSnapshot(gemAcc, 'AIzaSySecretKey123456');
+    expect(gemSnap.status, 'ok');
+    expect(seenUris.first.queryParameters.containsKey('key'), isFalse);
+    expect(seenHeaders.first['x-goog-api-key'], 'AIzaSySecretKey123456');
+
+    // P0 #11: Anthropic cents + next_page pagination + limit=31
+    final antAcc = await repo.upsertAccount(
+      const AiProviderAccountInput(
+        id: 'ant-1',
+        provider: AiProviderId.anthropicAdmin,
+        label: 'Anthropic Test',
+        apiKey: 'sk-ant-admin-1234567890',
+        monthlyBudgetUsd: 20.0,
+      ),
+    );
+    final antSnap = await service.fetchLiveSnapshot(antAcc, 'sk-ant-admin-1234567890');
+    expect(antSnap.status, 'ok');
+    expect(antSnap.spentUsd, closeTo(6.0, 1e-6));
+    expect(seenUris.where((u) => u.path.endsWith('/cost_report')).first.queryParameters['limit'], '31');
+
+    // P1 #17: http:// baseUrl rejected
+    expect(
+      () => repo.upsertAccount(
+        const AiProviderAccountInput(
+          id: 'bad-http',
+          provider: AiProviderId.deepseek,
+          label: 'Insecure',
+          apiKey: 'sk-1234567890',
+          baseUrl: 'http://insecure.example.com',
+        ),
+      ),
+      throwsArgumentError,
+    );
+
+    // P0 #3: thrown exception containing Gemini API key URL must NOT leak AIza into errorMessage
+    final throwingClient = MockClient((http.Request req) async {
+      throw http.ClientException(
+        'Connection failed for https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSecretLeak999',
+        req.url,
+      );
+    });
+    final leakService = AiTokenService(repo, client: throwingClient);
+    addTearDown(leakService.dispose);
+    final errSnap = await leakService.fetchLiveSnapshot(gemAcc, 'AIzaSecretLeak999');
+    expect(errSnap.status, 'error');
+    expect(errSnap.errorMessage ?? '', isNot(contains('AIza')));
+    expect(errSnap.errorMessage ?? '', isNot(contains('key=')));
   });
 }

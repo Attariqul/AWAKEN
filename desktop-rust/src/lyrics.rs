@@ -2,9 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const USER_AGENT: &str = concat!("AWAKEN-Desktop/", env!("CARGO_PKG_VERSION"));
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LyricLine {
@@ -15,9 +13,6 @@ pub struct LyricLine {
 #[derive(Clone, Debug)]
 pub struct LyricCandidate {
     pub source: String,
-    pub track_name: String,
-    pub artist_name: String,
-    pub album_name: String,
     pub duration: f64,
     pub lrc: String,
     pub score: f64,
@@ -439,12 +434,8 @@ pub fn score_lrclib_candidate(
     Some(score)
 }
 
-fn http_client() -> Option<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(7))
-        .build()
-        .ok()
+fn http_client() -> Option<&'static reqwest::Client> {
+    crate::ai_tokens::shared_http_client().ok()
 }
 
 async fn fetch_lrclib_exact(
@@ -477,7 +468,7 @@ async fn fetch_lrclib_exact(
     if !resp.status().is_success() {
         return None;
     }
-    let val: serde_json::Value = resp.json().await.ok()?;
+    let val: serde_json::Value = crate::ai_tokens::read_json_capped(resp).await.ok()?;
     let synced = val.get("syncedLyrics")?.as_str()?;
     if synced.trim().is_empty() {
         return None;
@@ -516,9 +507,6 @@ async fn fetch_lrclib_exact(
     )? - 3.0;
     Some(LyricCandidate {
         source: "LRCLIB".into(),
-        track_name: item_track,
-        artist_name: item_artist,
-        album_name: item_album,
         duration: item_dur,
         lrc: synced.to_string(),
         score,
@@ -551,7 +539,7 @@ async fn fetch_netease_candidates(
     if !resp.status().is_success() {
         return Vec::new();
     }
-    let Ok(val) = resp.json::<serde_json::Value>().await else {
+    let Ok(val) = crate::ai_tokens::read_json_capped(resp).await else {
         return Vec::new();
     };
     let Some(songs) = val
@@ -640,7 +628,7 @@ async fn fetch_netease_candidates(
         if !lresp.status().is_success() {
             continue;
         }
-        let Ok(lval) = lresp.json::<serde_json::Value>().await else {
+        let Ok(lval) = crate::ai_tokens::read_json_capped(lresp).await else {
             continue;
         };
         let Some(lrc) = lval
@@ -665,9 +653,6 @@ async fn fetch_netease_candidates(
         ) {
             out.push(LyricCandidate {
                 source: "NetEase".into(),
-                track_name: s_name,
-                artist_name: s_artist,
-                album_name: s_album,
                 duration: s_dur,
                 lrc: lrc.to_string(),
                 score: score + 0.5,
@@ -774,7 +759,7 @@ pub async fn fetch_auto_lyrics_candidates(
         .await
     {
         if resp.status().is_success() {
-            if let Ok(serde_json::Value::Array(list)) = resp.json::<serde_json::Value>().await {
+            if let Ok(serde_json::Value::Array(list)) = crate::ai_tokens::read_json_capped(resp).await {
                 for (idx, item) in list.iter().take(20).enumerate() {
                     let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()) else {
                         continue;
@@ -813,9 +798,6 @@ pub async fn fetch_auto_lyrics_candidates(
                     ) {
                         candidates.push(LyricCandidate {
                             source: "LRCLIB".into(),
-                            track_name: item_track,
-                            artist_name: item_artist,
-                            album_name: item_album,
                             duration: item_dur,
                             lrc: synced.to_string(),
                             score,
@@ -904,7 +886,7 @@ async fn translate_chunk_google(
     if !resp.status().is_success() {
         return None;
     }
-    let val: serde_json::Value = resp.json().await.ok()?;
+    let val: serde_json::Value = crate::ai_tokens::read_json_capped(resp).await.ok()?;
     let arr = val.as_array()?;
     let segs = arr.first()?.as_array()?;
     let mut translated = String::new();

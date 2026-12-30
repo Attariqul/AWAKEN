@@ -9,9 +9,62 @@ use chrono::{Datelike, Local, SecondsFormat, TimeZone, Utc};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+pub(crate) const MAX_JSON_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 512 * 1024;
+
+pub(crate) fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(12))
+                .user_agent(format!("AWAKEN-Desktop/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| format!("Gagal membuat HTTP client: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+pub(crate) async fn read_response_capped(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len as usize > max_bytes {
+            return Err(format!("Respons melebihi batas {max_bytes} byte."));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Gagal membaca respons: {}", e.without_url()))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("Respons melebihi batas {max_bytes} byte."));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+pub(crate) async fn read_json_capped(resp: reqwest::Response) -> Result<Value, String> {
+    let bytes = read_response_capped(resp, MAX_JSON_BYTES).await?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("JSON tidak valid: {e}"))
+}
+
+pub(crate) fn sanitize_reqwest_err(e: reqwest::Error) -> String {
+    e.without_url().to_string()
+}
+
+pub(crate) fn is_https_url(url: &str) -> bool {
+    url.trim().to_ascii_lowercase().starts_with("https://")
+}
 
 pub fn default_base_url(provider: &str) -> &'static str {
     match provider {
@@ -325,11 +378,12 @@ pub fn parse_anthropic_admin_usage(
         if let Some(results) = bucket.get("results").and_then(Value::as_array) {
             for r in results {
                 if let Some(amt) = r.get("amount").and_then(val_f64) {
-                    spent_usd += amt.max(0.0);
+                    // Anthropic cost_report returns amounts in USD cents.
+                    spent_usd += amt.max(0.0) / 100.0;
                 }
             }
         } else if let Some(amt) = bucket.get("amount").and_then(val_f64) {
-            spent_usd += amt.max(0.0);
+            spent_usd += amt.max(0.0) / 100.0;
         }
     }
 
@@ -444,20 +498,76 @@ fn utc_month_bounds() -> (String, String, i64, i64) {
     )
 }
 
-fn resolve_base_url(provider: &str, custom: Option<&str>) -> String {
-    custom
+fn resolve_base_url(provider: &str, custom: Option<&str>) -> Result<String, String> {
+    let raw = custom
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| default_base_url(provider).to_string())
+        .unwrap_or_else(|| default_base_url(provider).to_string());
+    if raw.is_empty() {
+        return Err("Base URL provider kosong.".into());
+    }
+    if !is_https_url(&raw) {
+        return Err("Base URL provider wajib menggunakan https://.".into());
+    }
+    Ok(raw)
 }
 
-fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .user_agent(format!("AWAKEN-Desktop/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("Gagal membuat HTTP client: {e}"))
+async fn fetch_anthropic_paginated(
+    client: &reqwest::Client,
+    url: &str,
+    api_key: &str,
+    start_iso: &str,
+    end_iso: &str,
+) -> Result<Value, String> {
+    let mut all_data: Vec<Value> = Vec::new();
+    let mut page_cursor: Option<String> = None;
+    let mut seen_cursors = std::collections::HashSet::new();
+
+    for _ in 0..12 {
+        let mut req = client
+            .get(url)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .query(&[
+                ("starting_at", start_iso),
+                ("ending_at", end_iso),
+                ("bucket_width", "1d"),
+                ("limit", "31"),
+            ]);
+        if let Some(ref cursor) = page_cursor {
+            req = req.query(&[("page", cursor.as_str())]);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Gagal terhubung ke Anthropic Admin: {}", sanitize_reqwest_err(e)))?;
+        if !resp.status().is_success() {
+            return Err(map_auth_error("anthropic_admin", resp.status().as_u16()));
+        }
+        let json = read_json_capped(resp).await?;
+        if let Some(arr) = json.get("data").and_then(Value::as_array) {
+            all_data.extend(arr.iter().cloned());
+        }
+        let has_more = json.get("has_more").and_then(Value::as_bool).unwrap_or(false);
+        let next = json
+            .get("next_page")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if has_more {
+            if let Some(cursor) = next {
+                if seen_cursors.insert(cursor.clone()) {
+                    page_cursor = Some(cursor);
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+
+    Ok(serde_json::json!({ "data": all_data }))
 }
 
 fn map_auth_error(provider: &str, status: u16) -> String {
@@ -485,14 +595,14 @@ pub async fn fetch_live_snapshot(
         _ => "rate_limit_tokens",
     };
 
-    let client = match build_http_client() {
+    let client = match shared_http_client() {
         Ok(c) => c,
         Err(e) => return error_snapshot(&account.id, metric_kind, e),
     };
-    let base = resolve_base_url(&account.provider, account.base_url.as_deref());
-    if base.is_empty() {
-        return error_snapshot(&account.id, metric_kind, "Base URL provider kosong.");
-    }
+    let base = match resolve_base_url(&account.provider, account.base_url.as_deref()) {
+        Ok(b) => b,
+        Err(e) => return error_snapshot(&account.id, metric_kind, e),
+    };
 
     match account.provider.as_str() {
         "openrouter" => {
@@ -506,7 +616,7 @@ pub async fn fetch_live_snapshot(
             let mut last_err: Option<String> = None;
             match credits_resp {
                 Ok(r) if r.status().is_success() => {
-                    credits_json = r.json::<Value>().await.ok();
+                    credits_json = read_json_capped(r).await.ok();
                 }
                 Ok(r) => {
                     let code = r.status().as_u16();
@@ -519,7 +629,7 @@ pub async fn fetch_live_snapshot(
                     return error_snapshot(
                         &account.id,
                         metric_kind,
-                        format!("Gagal terhubung ke OpenRouter: {e}"),
+                        format!("Gagal terhubung ke OpenRouter: {}", sanitize_reqwest_err(e)),
                     );
                 }
             }
@@ -530,7 +640,7 @@ pub async fn fetch_live_snapshot(
                 .send()
                 .await
             {
-                Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+                Ok(r) if r.status().is_success() => read_json_capped(r).await.ok(),
                 Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => {
                     return error_snapshot(
                         &account.id,
@@ -563,7 +673,7 @@ pub async fn fetch_live_snapshot(
                     return error_snapshot(
                         &account.id,
                         metric_kind,
-                        format!("Gagal terhubung ke DeepSeek: {e}"),
+                        format!("Gagal terhubung ke DeepSeek: {}", sanitize_reqwest_err(e)),
                     )
                 }
             };
@@ -571,7 +681,7 @@ pub async fn fetch_live_snapshot(
             if !resp.status().is_success() {
                 return error_snapshot(&account.id, metric_kind, map_auth_error("deepseek", code));
             }
-            match resp.json::<Value>().await {
+            match read_json_capped(resp).await {
                 Ok(json) => match parse_deepseek_usage(&account.id, &json, account.monthly_budget_usd) {
                     Ok(snap) => snap,
                     Err(e) => error_snapshot(&account.id, metric_kind, e),
@@ -603,7 +713,7 @@ pub async fn fetch_live_snapshot(
                     return error_snapshot(
                         &account.id,
                         metric_kind,
-                        format!("Gagal terhubung ke OpenAI Admin: {e}"),
+                        format!("Gagal terhubung ke OpenAI Admin: {}", sanitize_reqwest_err(e)),
                     )
                 }
             };
@@ -614,7 +724,7 @@ pub async fn fetch_live_snapshot(
                     map_auth_error("openai_admin", resp.status().as_u16()),
                 );
             }
-            let costs_json = match resp.json::<Value>().await {
+            let costs_json = match read_json_capped(resp).await {
                 Ok(j) => j,
                 Err(e) => {
                     return error_snapshot(
@@ -638,7 +748,7 @@ pub async fn fetch_live_snapshot(
                 usage_req = usage_req.header("OpenAI-Organization", org);
             }
             let usage_json = match usage_req.send().await {
-                Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+                Ok(r) if r.status().is_success() => read_json_capped(r).await.ok(),
                 _ => None,
             };
 
@@ -655,60 +765,20 @@ pub async fn fetch_live_snapshot(
         }
         "anthropic_admin" => {
             let (start_iso, end_iso, _, _) = utc_month_bounds();
-            let resp = match client
-                .get(format!("{base}/organizations/cost_report"))
-                .header("x-api-key", api_key)
-                .header("anthropic-version", "2023-06-01")
-                .query(&[
-                    ("starting_at", start_iso.as_str()),
-                    ("ending_at", end_iso.as_str()),
-                    ("bucket_width", "1d"),
-                ])
-                .send()
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    return error_snapshot(
-                        &account.id,
-                        metric_kind,
-                        format!("Gagal terhubung ke Anthropic Admin: {e}"),
-                    )
-                }
-            };
-            if !resp.status().is_success() {
-                return error_snapshot(
-                    &account.id,
-                    metric_kind,
-                    map_auth_error("anthropic_admin", resp.status().as_u16()),
-                );
-            }
-            let cost_json = match resp.json::<Value>().await {
-                Ok(j) => j,
-                Err(e) => {
-                    return error_snapshot(
-                        &account.id,
-                        metric_kind,
-                        format!("Gagal membaca biaya Anthropic: {e}"),
-                    )
-                }
-            };
+            let cost_url = format!("{base}/organizations/cost_report");
+            let cost_json =
+                match fetch_anthropic_paginated(client, &cost_url, api_key, &start_iso, &end_iso)
+                    .await
+                {
+                    Ok(j) => j,
+                    Err(e) => return error_snapshot(&account.id, metric_kind, e),
+                };
 
-            let usage_json = match client
-                .get(format!("{base}/organizations/usage_report/messages"))
-                .header("x-api-key", api_key)
-                .header("anthropic-version", "2023-06-01")
-                .query(&[
-                    ("starting_at", start_iso.as_str()),
-                    ("ending_at", end_iso.as_str()),
-                    ("bucket_width", "1d"),
-                ])
-                .send()
-                .await
-            {
-                Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
-                _ => None,
-            };
+            let usage_url = format!("{base}/organizations/usage_report/messages");
+            let usage_json =
+                fetch_anthropic_paginated(client, &usage_url, api_key, &start_iso, &end_iso)
+                    .await
+                    .ok();
 
             match parse_anthropic_admin_usage(
                 &account.id,
@@ -733,7 +803,7 @@ pub async fn fetch_live_snapshot(
                     return error_snapshot(
                         &account.id,
                         metric_kind,
-                        format!("Gagal terhubung ke Groq: {e}"),
+                        format!("Gagal terhubung ke Groq: {}", sanitize_reqwest_err(e)),
                     )
                 }
             };
@@ -759,7 +829,7 @@ pub async fn fetch_live_snapshot(
         "gemini" => {
             let resp = match client
                 .get(format!("{base}/models"))
-                .query(&[("key", api_key)])
+                .header("x-goog-api-key", api_key)
                 .send()
                 .await
             {
@@ -768,7 +838,7 @@ pub async fn fetch_live_snapshot(
                     return error_snapshot(
                         &account.id,
                         metric_kind,
-                        format!("Gagal terhubung ke Gemini API: {e}"),
+                        format!("Gagal terhubung ke Gemini API: {}", sanitize_reqwest_err(e)),
                     )
                 }
             };

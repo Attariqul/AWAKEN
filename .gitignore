@@ -55,6 +55,10 @@ app.*.map.json
 # Pure Rust Desktop build artifacts & local secrets
 desktop-rust/target/
 secrets_fallback.json
+.secrets.json
+android/key.properties
+*.jks
+*.keystore
 desktop-rust/sparse/cert/
 desktop-rust/sparse/Assets/
 *.cer

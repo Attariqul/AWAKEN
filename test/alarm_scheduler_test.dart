@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'package:awaken/core/database/app_database.dart';
 import 'package:awaken/data/models/alarm_model.dart';
+import 'package:awaken/data/repositories/alarm_repository.dart';
 import 'package:awaken/domain/services/alarm_scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -84,8 +86,11 @@ void main() {
       );
 
       expect(overnightQuiet.isQuietTime(DateTime(2026, 4, 6, 23, 0)), isTrue);
-      expect(overnightQuiet.isQuietTime(DateTime(2026, 4, 6, 5, 30)), isTrue);
-      expect(overnightQuiet.isQuietTime(DateTime(2026, 4, 6, 6, 0)), isFalse);
+      // Senin 05:30 adalah lanjutan Minggu malam (bukan Senin malam)
+      expect(overnightQuiet.isQuietTime(DateTime(2026, 4, 6, 5, 30)), isFalse);
+      // Selasa 05:30 adalah lanjutan Senin malam
+      expect(overnightQuiet.isQuietTime(DateTime(2026, 4, 7, 5, 30)), isTrue);
+      expect(overnightQuiet.isQuietTime(DateTime(2026, 4, 7, 6, 0)), isFalse);
 
       final daily = _buildAlarm(timeHhmm: '23:00');
       // Senin 23:00 ada di jam senyap; Selasa tidak masuk weekdays quietHours.
@@ -137,6 +142,48 @@ void main() {
       expect(ascii.decode(wav.sublist(8, 12)), 'WAVE');
       expect(ascii.decode(wav.sublist(12, 16)), 'fmt ');
       expect(ascii.decode(wav.sublist(36, 40)), 'data');
+    });
+
+    test('v3.2.2 once alarm auto-populates date and legacy once without date stops after dismiss', () async {
+      final db = await AppDatabase.openInMemory(
+        deviceId: 'alarm-dev',
+        deviceName: 'Test Phone',
+        platform: 'android',
+      );
+      addTearDown(db.close);
+      final repo = AlarmRepository(db);
+
+      final created = await repo.createAlarm(
+        title: 'Sekali Jalan',
+        timeHhmm: '07:15',
+        repeatRule: AlarmRepeatRule.once,
+      );
+      expect(created.repeatConfig['date'], isA<String>());
+      expect(
+        RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(created.repeatConfig['date'] as String),
+        isTrue,
+      );
+
+      final legacyDismissedOnce = AlarmModel(
+        id: 'legacy-once-1',
+        title: 'Legacy Once',
+        timeHhmm: '06:00',
+        repeatRule: AlarmRepeatRule.once,
+        repeatConfig: const <String, dynamic>{},
+        enabled: true,
+        snoozeMin: 5,
+        createdAt: '2026-04-01T00:00:00.000Z',
+        updatedAt: '2026-04-02T00:00:00.000Z',
+        lastDismissedAt: '2026-04-02T06:00:00.000Z',
+        updatedByDevice: 'alarm-dev',
+      );
+      expect(
+        AlarmScheduler.computeNextTrigger(
+          legacyDismissedOnce,
+          DateTime(2026, 4, 6, 8, 0),
+        ),
+        isNull,
+      );
     });
   });
 }

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AWAKEN Desktop
+Comment=AWAKEN Dynamic Island, Taskbar & Personal Operations Console
+Exec=awaken-desktop --toggle-console
+Icon=awaken-desktop
+Terminal=false
+Categories=Utility;System;
+StartupWMClass=id.awaken.desktop
+Keywords=awaken;island;taskbar;dashboard;finance;habits;

@@ -22,8 +22,7 @@ mod imp {
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-        COINIT_APARTMENTTHREADED, STGM_READ,
+        CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ,
     };
     use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 
@@ -67,23 +66,7 @@ mod imp {
         ) -> HRESULT;
     }
 
-    struct ComGuard(bool);
-
-    impl ComGuard {
-        fn acquire() -> Self {
-            // STA prevents poisoning the UI thread into MTA.
-            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            Self(hr.is_ok())
-        }
-    }
-
-    impl Drop for ComGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
+    use crate::win_sys::ComGuard;
 
     unsafe fn prop_to_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
         let mut pv = unsafe { store.GetValue(key).ok()? };
@@ -178,7 +161,7 @@ mod imp {
     }
 
     pub fn current_default_audio_output() -> Option<AudioOutputDevice> {
-        let _com = ComGuard::acquire();
+        let _com = ComGuard::init_sta();
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
@@ -191,7 +174,7 @@ mod imp {
     }
 
     pub fn list_audio_outputs() -> Vec<AudioOutputDevice> {
-        let _com = ComGuard::acquire();
+        let _com = ComGuard::init_sta();
         unsafe {
             let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -228,7 +211,7 @@ mod imp {
         if device_id.is_empty() {
             return false;
         }
-        let _com = ComGuard::acquire();
+        let _com = ComGuard::init_sta();
         let wide_id: Vec<u16> = device_id.encode_utf16().chain([0]).collect();
         unsafe {
             let mut raw: *mut c_void = std::ptr::null_mut();
@@ -265,7 +248,7 @@ mod imp {
     }
 
     pub fn get_master_volume() -> Option<(f32, bool)> {
-        let _com = ComGuard::acquire();
+        let _com = ComGuard::init_sta();
         let vol = default_render_volume()?;
         unsafe {
             let level = vol.GetMasterVolumeLevelScalar().ok()?;
@@ -275,7 +258,7 @@ mod imp {
     }
 
     pub fn step_master_volume(delta: f32) -> Option<(f32, bool)> {
-        let _com = ComGuard::acquire();
+        let _com = ComGuard::init_sta();
         let vol = default_render_volume()?;
         unsafe {
             let cur = vol.GetMasterVolumeLevelScalar().ok()?;
@@ -291,7 +274,7 @@ mod imp {
     }
 
     pub fn toggle_master_mute() -> Option<(f32, bool)> {
-        let _com = ComGuard::acquire();
+        let _com = ComGuard::init_sta();
         let vol = default_render_volume()?;
         unsafe {
             let cur_mute = vol.GetMute().ok()?.as_bool();
@@ -312,27 +295,33 @@ pub use imp::{
     set_default_audio_output, step_master_volume, toggle_master_mute,
 };
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_sys::{
+    current_default_audio_output, get_master_volume, list_audio_outputs,
+    set_default_audio_output, step_master_volume, toggle_master_mute,
+};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn current_default_audio_output() -> Option<AudioOutputDevice> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn list_audio_outputs() -> Vec<AudioOutputDevice> {
     Vec::new()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_default_audio_output(_device_id: &str) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn get_master_volume() -> Option<(f32, bool)> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn step_master_volume(_delta: f32) -> Option<(f32, bool)> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn toggle_master_mute() -> Option<(f32, bool)> {
     None
 }

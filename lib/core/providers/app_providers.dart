@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,9 +8,6 @@ import '../crypto/aes_hmac_crypto.dart';
 import '../crypto/crypto_provider.dart';
 import '../crypto/secret_store.dart';
 import '../database/app_database.dart';
-import '../desktop/desktop_island_channel.dart';
-import '../../features/island/desktop_island_controller.dart';
-import '../../features/island/desktop_island_models.dart';
 import '../../data/models/ai_token_models.dart';
 import '../../data/models/alarm_model.dart';
 import '../../data/models/budget_model.dart';
@@ -40,6 +38,7 @@ import '../../sync/lan_sync_server.dart';
 import '../../sync/lww_merger.dart';
 
 const String _kQuietHoursMetaKey = 'quiet_hours_config';
+const String _kThemeModeMetaKey = 'theme_mode';
 
 /// Root providers yang dapat di-override pada `main.dart` maupun pengujian widget.
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
@@ -117,9 +116,11 @@ final excelScheduleImporterProvider = Provider<ExcelScheduleImporter>(
   (ref) => const ExcelScheduleImporter(),
 );
 
-final aiTokenServiceProvider = Provider<AiTokenService>(
-  (ref) => AiTokenService(ref.watch(aiTokenRepositoryProvider)),
-);
+final aiTokenServiceProvider = Provider<AiTokenService>((ref) {
+  final service = AiTokenService(ref.watch(aiTokenRepositoryProvider));
+  ref.onDispose(service.dispose);
+  return service;
+});
 
 final screenTimeServiceProvider = Provider<ScreenTimeService>(
   (ref) => ScreenTimeService(ref.watch(screenTimeRepositoryProvider)),
@@ -139,7 +140,20 @@ final lanSyncServerProvider = Provider<LanSyncServer>((ref) {
     syncRepository: ref.watch(syncRepositoryProvider),
     crypto: ref.watch(cryptoProvider),
     secretStore: ref.watch(secretStoreProvider),
-    onDataMerged: () => invalidateAllDataContainer(ref),
+    onDataMerged: () {
+      invalidateAllDataContainer(ref);
+      unawaited(
+        (() async {
+          try {
+            final alarms = await ref.read(alarmRepositoryProvider).getAlarms();
+            final quiet = await ref.read(quietHoursProvider.future);
+            await ref
+                .read(alarmSchedulerProvider)
+                .syncScheduledAlarms(alarms, quietHours: quiet);
+          } catch (_) {}
+        })(),
+      );
+    },
   );
   ref.onDispose(() {
     server.dispose();
@@ -172,28 +186,44 @@ final lanDiscoveryServiceProvider = Provider<LanDiscoveryService>((ref) {
 // UI & Sync Runtime State Providers
 // ---------------------------------------------------------------------------
 
-final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.dark);
+class ThemeModeNotifier extends StateNotifier<ThemeMode> {
+  ThemeModeNotifier(this._db) : super(ThemeMode.dark) {
+    unawaited(_load());
+  }
+
+  final AppDatabase _db;
+  bool _userChanged = false;
+
+  Future<void> _load() async {
+    final raw = await _db.getMeta(_kThemeModeMetaKey);
+    if (!mounted || _userChanged || raw == null) return;
+    final loaded = raw == 'light' ? ThemeMode.light : ThemeMode.dark;
+    if (state != loaded) {
+      state = loaded;
+    }
+  }
+
+  Future<void> setMode(ThemeMode mode) async {
+    _userChanged = true;
+    state = mode;
+    await _db.setMeta(
+      _kThemeModeMetaKey,
+      mode == ThemeMode.light ? 'light' : 'dark',
+    );
+  }
+
+  Future<void> toggle() =>
+      setMode(state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
+}
+
+final themeModeProvider =
+    StateNotifierProvider<ThemeModeNotifier, ThemeMode>((ref) {
+  return ThemeModeNotifier(ref.watch(appDatabaseProvider));
+});
 
 final syncHostActiveProvider = StateProvider<bool>((ref) => false);
 
 final connectedWsPeerIdProvider = StateProvider<String?>((ref) => null);
-
-final desktopIslandBridgeProvider = Provider<DesktopIslandBridge>(
-  (ref) => MethodChannelDesktopIslandBridge(),
-);
-
-final desktopIslandInitialModeProvider = Provider<DesktopWindowMode>(
-  (ref) => DesktopWindowMode.fullWindow,
-);
-
-final desktopIslandControllerProvider =
-    StateNotifierProvider<DesktopIslandController, DesktopIslandState>((ref) {
-  return DesktopIslandController(
-    ref,
-    ref.watch(desktopIslandBridgeProvider),
-    initialMode: ref.watch(desktopIslandInitialModeProvider),
-  );
-});
 
 // ---------------------------------------------------------------------------
 // Reactive Data Providers

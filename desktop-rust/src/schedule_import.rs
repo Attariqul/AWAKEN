@@ -1,6 +1,5 @@
 use crate::models::ScheduleItemInput;
-use calamine::{open_workbook_auto, open_workbook_auto_from_rs, Data, Reader};
-use std::io::Cursor;
+use calamine::{open_workbook_auto, Data, Reader};
 use std::path::Path;
 
 pub fn import_schedule_from_file(path: &Path) -> Result<Vec<ScheduleItemInput>, String> {
@@ -19,45 +18,18 @@ pub fn import_schedule_from_file(path: &Path) -> Result<Vec<ScheduleItemInput>, 
     }
 }
 
-pub fn import_schedule_from_bytes(file_name: &str, bytes: &[u8]) -> Result<Vec<ScheduleItemInput>, String> {
-    let ext = Path::new(file_name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    if ext == "csv" {
-        let content = String::from_utf8_lossy(bytes);
-        return Ok(parse_csv_str(&content));
-    }
-    if ext == "xlsx" || ext == "xls" || ext == "ods" {
-        let mut workbook = open_workbook_auto_from_rs(Cursor::new(bytes))
-            .map_err(|e| format!("Gagal membuka Excel: {e}"))?;
-        let mut out = Vec::new();
-        for sheet_name in workbook.sheet_names().to_vec() {
-            if let Ok(range) = workbook.worksheet_range(&sheet_name) {
-                let rows: Vec<Vec<String>> = range
-                    .rows()
-                    .map(|r| r.iter().map(cell_to_string).collect())
-                    .collect();
-                out.extend(parse_rows(&rows));
-            }
-        }
-        return Ok(out);
-    }
-    Err("Format file harus .xlsx, .xls, atau .csv".into())
-}
-
-fn parse_csv_str(content: &str) -> Vec<ScheduleItemInput> {
-    let delimiter = if content.lines().next().unwrap_or("").contains(';') {
+pub(crate) fn parse_csv_str(content: &str) -> Vec<ScheduleItemInput> {
+    let cleaned = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let delimiter = if cleaned.lines().next().unwrap_or("").contains(';') {
         b';'
     } else {
         b','
     };
     let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(false)
         .delimiter(delimiter)
         .flexible(true)
-        .from_reader(content.as_bytes());
+        .from_reader(cleaned.as_bytes());
     let mut rows = Vec::new();
     for rec in rdr.records().flatten() {
         rows.push(rec.iter().map(|s| s.trim().to_string()).collect::<Vec<_>>());
@@ -85,20 +57,35 @@ fn import_excel(path: &Path) -> Result<Vec<ScheduleItemInput>, String> {
     Ok(out)
 }
 
+pub(crate) fn excel_fraction_to_hhmm(day_fraction: f64) -> String {
+    let frac = day_fraction.rem_euclid(1.0);
+    let total_min = ((frac * 1440.0).round() as u32) % 1440;
+    format!("{:02}:{:02}", total_min / 60, total_min % 60)
+}
+
 fn cell_to_string(cell: &Data) -> String {
     match cell {
         Data::Empty => String::new(),
         Data::String(s) => s.trim().to_string(),
         Data::Int(i) => i.to_string(),
         Data::Float(f) => {
-            if f.fract() == 0.0 {
+            if *f > 0.0 && *f < 1.0 {
+                excel_fraction_to_hhmm(*f)
+            } else if f.fract() == 0.0 {
                 format!("{}", *f as i64)
             } else {
                 f.to_string()
             }
         }
         Data::Bool(b) => b.to_string(),
-        Data::DateTime(dt) => dt.to_string(),
+        Data::DateTime(dt) => {
+            let v = dt.as_f64();
+            if v >= 0.0 && (v < 1.0 || v.fract() > 1e-6) {
+                excel_fraction_to_hhmm(v)
+            } else {
+                dt.to_string()
+            }
+        }
         _ => cell.to_string().trim().to_string(),
     }
 }
@@ -218,29 +205,75 @@ fn parse_day_of_week(raw: &str) -> Option<i64> {
     }
 }
 
-fn normalize_hhmm(raw: &str) -> Option<String> {
-    let cleaned = raw.trim().replace('.', ":");
-    let mut digits = Vec::new();
-    for part in cleaned.split(':') {
-        let p: String = part.chars().filter(|c| c.is_ascii_digit()).collect();
-        if !p.is_empty() {
-            digits.push(p);
+/// Extracts all valid `\b([01]?\d|2[0-3])[:.]([0-5]\d)\b` tokens in order without regex crate.
+pub(crate) fn extract_hhmm_tokens(raw: &str) -> Vec<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        // Word boundary before hour
+        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        // Try 2-digit hour then 1-digit hour
+        let mut matched_end: Option<usize> = None;
+        for h_len in [2usize, 1usize] {
+            if i + h_len + 3 > bytes.len() {
+                continue;
+            }
+            if !bytes[i..i + h_len].iter().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let sep = bytes[i + h_len];
+            if sep != b':' && sep != b'.' {
+                continue;
+            }
+            let m_start = i + h_len + 1;
+            if m_start + 2 > bytes.len()
+                || !bytes[m_start].is_ascii_digit()
+                || !bytes[m_start + 1].is_ascii_digit()
+            {
+                continue;
+            }
+            // Word boundary after minute
+            if m_start + 2 < bytes.len() && bytes[m_start + 2].is_ascii_alphanumeric() {
+                continue;
+            }
+            let h = std::str::from_utf8(&bytes[i..i + h_len])
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(99);
+            let m = std::str::from_utf8(&bytes[m_start..m_start + 2])
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(99);
+            if h < 24 && m < 60 {
+                out.push(format!("{h:02}:{m:02}"));
+                matched_end = Some(m_start + 2);
+                break;
+            }
+        }
+        if let Some(end) = matched_end {
+            i = end;
+        } else {
+            i += 1;
         }
     }
-    if digits.len() >= 2 {
-        let h: u32 = digits[0].parse().ok()?;
-        let m: u32 = digits[1].parse().ok()?;
-        if h < 24 && m < 60 {
-            return Some(format!("{h:02}:{m:02}"));
-        }
-    }
-    None
+    out
 }
 
-fn parse_time_range(raw: &str) -> (Option<String>, Option<String>) {
-    let normalized = raw.replace('–', "-").replace("s/d", "-");
-    let parts: Vec<&str> = normalized.split('-').collect();
-    let s = parts.first().and_then(|p| normalize_hhmm(p));
-    let e = parts.get(1).and_then(|p| normalize_hhmm(p));
+pub(crate) fn normalize_hhmm(raw: &str) -> Option<String> {
+    extract_hhmm_tokens(raw).into_iter().next()
+}
+
+pub(crate) fn parse_time_range(raw: &str) -> (Option<String>, Option<String>) {
+    let tokens = extract_hhmm_tokens(raw);
+    let s = tokens.first().cloned();
+    let e = tokens.get(1).cloned();
     (s, e)
 }

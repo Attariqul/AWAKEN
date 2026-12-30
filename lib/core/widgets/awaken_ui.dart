@@ -155,11 +155,15 @@ class AwakenMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strokeColor = showTile ? Colors.white : context.tokens.textPrimary;
     return SizedBox(
       width: size,
       height: size,
       child: CustomPaint(
-        painter: _AwakenMarkPainter(showTile: showTile),
+        painter: _AwakenMarkPainter(
+          showTile: showTile,
+          strokeColor: strokeColor,
+        ),
       ),
     );
   }
@@ -167,8 +171,12 @@ class AwakenMark extends StatelessWidget {
 
 class _AwakenMarkPainter extends CustomPainter {
   final bool showTile;
+  final Color strokeColor;
 
-  const _AwakenMarkPainter({required this.showTile});
+  const _AwakenMarkPainter({
+    required this.showTile,
+    required this.strokeColor,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -215,7 +223,7 @@ class _AwakenMarkPainter extends CustomPainter {
     canvas.drawPath(
       arch,
       Paint()
-        ..color = Colors.white
+        ..color = strokeColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = s * 0.21
         ..strokeCap = StrokeCap.round
@@ -227,7 +235,7 @@ class _AwakenMarkPainter extends CustomPainter {
       Offset(cx, cy + s * 0.23),
       s * 0.092,
       Paint()
-        ..color = Colors.white
+        ..color = strokeColor
         ..style = PaintingStyle.fill
         ..isAntiAlias = true,
     );
@@ -235,7 +243,8 @@ class _AwakenMarkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _AwakenMarkPainter oldDelegate) =>
-      oldDelegate.showTile != showTile;
+      oldDelegate.showTile != showTile ||
+      oldDelegate.strokeColor != strokeColor;
 }
 
 /// Pill status semantik dengan ikon vektor + label teks (tidak mengandalkan warna saja).
@@ -262,35 +271,38 @@ class AwakenStatusBadge extends StatelessWidget {
         color.withValues(alpha: t.isDark ? 0.18 : 0.12);
     final textColor = t.isDark ? t.textPrimary : color;
 
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 8 : 10,
-        vertical: compact ? 4 : 6,
-      ),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (icon != null) ...<Widget>[
-            Icon(icon, size: compact ? 13 : 15, color: color),
-            SizedBox(width: compact ? 4 : 6),
-          ],
-          Flexible(
-            child: Text(
-              label,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: compact ? 11.5 : 12,
-                fontWeight: FontWeight.w700,
-                color: textColor,
+    return Semantics(
+      label: label,
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 8 : 10,
+          vertical: compact ? 4 : 6,
+        ),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: color.withValues(alpha: 0.4)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (icon != null) ...<Widget>[
+              Icon(icon, size: compact ? 13 : 15, color: color),
+              SizedBox(width: compact ? 4 : 6),
+            ],
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: compact ? 11.5 : 12,
+                  fontWeight: FontWeight.w700,
+                  color: textColor,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

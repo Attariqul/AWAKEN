@@ -178,6 +178,28 @@ fn split_camel_case(input: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[cfg(windows)]
+struct RoGuard(bool);
+
+#[cfg(windows)]
+impl RoGuard {
+    fn init_mta() -> Self {
+        use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+        let hr = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        // Call RoUninitialize only if S_OK or S_FALSE (never on RPC_E_CHANGED_MODE).
+        Self(hr.is_ok())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for RoGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::WinRT::RoUninitialize() };
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct WinNotificationRouter {
     db: AppDatabase,
@@ -190,14 +212,14 @@ pub struct WinNotificationRouter {
 
 impl WinNotificationRouter {
     pub fn new(db: AppDatabase, alarm: AlarmEngine) -> Self {
-        let initial_access = probe_notification_access(false);
+        // Avoid WinRT RoInitialize/probe on the main UI thread; worker thread populates cache.
         Self {
             db,
             alarm,
             listener_active: Arc::new(AtomicBool::new(false)),
-            latest_access: Arc::new(Mutex::new(initial_access)),
+            latest_access: Arc::new(Mutex::new(NotificationAccessInfo::default())),
             wake_tx: Arc::new(Mutex::new(None)),
-            discord_jockie_enabled: Arc::new(AtomicBool::new(true)),
+            discord_jockie_enabled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -230,6 +252,13 @@ impl WinNotificationRouter {
     }
 
     pub fn access_info(&self) -> NotificationAccessInfo {
+        self.latest_access
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn refresh_access_cache(&self) -> NotificationAccessInfo {
         let running = self.listener_active.load(Ordering::SeqCst);
         let fresh = probe_notification_access(running);
         if let Ok(mut g) = self.latest_access.lock() {
@@ -241,7 +270,7 @@ impl WinNotificationRouter {
     pub fn request_access(&self, events: &EventBus) -> Result<NotificationAccessInfo, String> {
         #[cfg(windows)]
         {
-            let current = self.access_info();
+            let current = self.refresh_access_cache();
             if !current.has_package_identity {
                 return Err(
                     "Identitas Sparse MSIX belum aktif pada proses ini. Klik 'Aktifkan Identitas Sparse' terlebih dahulu."
@@ -250,13 +279,10 @@ impl WinNotificationRouter {
             }
 
             let status_res = std::thread::spawn(|| -> Result<String, String> {
-                use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
                 use windows::UI::Notifications::Management::{
                     UserNotificationListener, UserNotificationListenerAccessStatus,
                 };
-                unsafe {
-                    let _ = RoInitialize(RO_INIT_MULTITHREADED);
-                }
+                let _ro = RoGuard::init_mta();
                 let listener = UserNotificationListener::Current()
                     .map_err(|e| format!("Gagal membuka UserNotificationListener: {e}"))?;
                 let async_op = listener
@@ -276,8 +302,8 @@ impl WinNotificationRouter {
 
             let _ = status_res;
             self.notify_wake();
-            let updated = self.access_info();
-            events.emit(AppEvent::NotificationAccessChanged(updated.clone()));
+            let updated = self.refresh_access_cache();
+            events.emit(AppEvent::NotificationAccessChanged);
             Ok(updated)
         }
         #[cfg(not(windows))]
@@ -312,8 +338,8 @@ impl WinNotificationRouter {
     ) -> Result<NotificationAppRule, String> {
         set_registry_app_banner(&rule.app_id, rule.allow_windows_banner, rule.show_in_notch)?;
         let saved = self.db.upsert_notification_app_rule(rule)?;
-        if let Ok(all_rules) = self.db.get_notification_app_rules() {
-            events.emit(AppEvent::NotificationRulesUpdated(all_rules));
+        if self.db.get_notification_app_rules().is_ok() {
+            events.emit(AppEvent::NotificationRulesUpdated);
         }
         events.emit(AppEvent::DataChanged);
         Ok(saved)
@@ -349,10 +375,8 @@ impl WinNotificationRouter {
             self.db
                 .ensure_notification_app_discovered(app_id, &fallback_name, reg_banner)?;
 
-        if is_new {
-            if let Ok(all_rules) = self.db.get_notification_app_rules() {
-                events.emit(AppEvent::NotificationRulesUpdated(all_rules));
-            }
+        if is_new && self.db.get_notification_app_rules().is_ok() {
+            events.emit(AppEvent::NotificationRulesUpdated);
         }
 
         let is_fullscreen = win32_notch::is_fullscreen_or_busy_active();
@@ -408,15 +432,12 @@ impl WinNotificationRouter {
         #[cfg(windows)]
         {
             use windows::Foundation::TypedEventHandler;
-            use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
             use windows::UI::Notifications::Management::{
                 UserNotificationListener, UserNotificationListenerAccessStatus,
             };
             use windows::UI::Notifications::{NotificationKinds, UserNotificationChangedEventArgs};
 
-            unsafe {
-                let _ = RoInitialize(RO_INIT_MULTITHREADED);
-            }
+            let _ro = RoGuard::init_mta();
 
             let mut seen_ids: HashSet<u32> = HashSet::new();
             let mut baseline_seeded = false;
@@ -431,10 +452,10 @@ impl WinNotificationRouter {
                 let has_identity = has_current_package_identity().is_some();
                 if !has_identity {
                     self.listener_active.store(false, Ordering::SeqCst);
-                    let info = self.access_info();
+                    let info = self.refresh_access_cache();
                     if info.access_status != last_access_code {
                         last_access_code = info.access_status.clone();
-                        events.emit(AppEvent::NotificationAccessChanged(info));
+                        events.emit(AppEvent::NotificationAccessChanged);
                     }
                     let _ = wake_rx.recv_timeout(Duration::from_millis(2500));
                     continue;
@@ -452,10 +473,10 @@ impl WinNotificationRouter {
 
                 if access != UserNotificationListenerAccessStatus::Allowed {
                     self.listener_active.store(false, Ordering::SeqCst);
-                    let info = self.access_info();
+                    let info = self.refresh_access_cache();
                     if info.access_status != last_access_code {
                         last_access_code = info.access_status.clone();
-                        events.emit(AppEvent::NotificationAccessChanged(info));
+                        events.emit(AppEvent::NotificationAccessChanged);
                     }
                     let _ = wake_rx.recv_timeout(Duration::from_millis(2000));
                     continue;
@@ -464,8 +485,8 @@ impl WinNotificationRouter {
                 self.listener_active.store(true, Ordering::SeqCst);
                 if last_access_code != "allowed" {
                     last_access_code = "allowed".to_string();
-                    let info = self.access_info();
-                    events.emit(AppEvent::NotificationAccessChanged(info));
+                    let _info = self.refresh_access_cache();
+                    events.emit(AppEvent::NotificationAccessChanged);
                 }
 
                 if !event_registered {
@@ -654,7 +675,6 @@ pub fn has_current_package_identity() -> Option<String> {
 pub fn probe_notification_access(listener_running: bool) -> NotificationAccessInfo {
     #[cfg(windows)]
     {
-        use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
         use windows::UI::Notifications::Management::{
             UserNotificationListener, UserNotificationListenerAccessStatus,
         };
@@ -678,9 +698,7 @@ pub fn probe_notification_access(listener_running: bool) -> NotificationAccessIn
             };
         };
 
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-        }
+        let _ro = RoGuard::init_mta();
 
         match UserNotificationListener::Current().and_then(|l| l.GetAccessStatus()) {
             Ok(UserNotificationListenerAccessStatus::Allowed) => NotificationAccessInfo {
@@ -901,7 +919,11 @@ fn lookup_aumid_class_display_name(aumid: &str) -> Option<String> {
         RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
     };
 
-    let sub = format!(r"Software\Classes\AppUserModelId\{aumid}");
+    let trimmed = aumid.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let sub = format!(r"Software\Classes\AppUserModelId\{trimmed}");
     let wide: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         let mut hkey = HKEY::default();
@@ -929,7 +951,11 @@ pub fn read_registry_app_banner(app_id: &str) -> Option<bool> {
             RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
         };
 
-        let sub = format!(r"{NOTIF_SETTINGS_SUBKEY}\{}", app_id.trim());
+        let trimmed = app_id.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return None;
+        }
+        let sub = format!(r"{NOTIF_SETTINGS_SUBKEY}\{trimmed}");
         let wide: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
         let mut hkey = HKEY::default();
         if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut hkey) }
@@ -967,8 +993,8 @@ pub fn set_registry_app_banner(
         };
 
         let trimmed = app_id.trim();
-        if trimmed.is_empty() {
-            return Err("AUMID aplikasi kosong.".into());
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return Err("AUMID aplikasi kosong atau tidak valid.".into());
         }
         let sub = format!(r"{NOTIF_SETTINGS_SUBKEY}\{trimmed}");
         let wide_sub: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
@@ -1165,9 +1191,20 @@ fn resolve_sparse_script_path() -> Result<PathBuf, String> {
             }
         }
     }
-    candidates.push(PathBuf::from(
-        r"D:\laporan antigravity\projects\AWAKEN\desktop-rust\sparse\register_sparse_identity.ps1",
-    ));
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("sparse").join("register_sparse_identity.ps1"));
+        candidates.push(
+            cwd.join("desktop-rust")
+                .join("sparse")
+                .join("register_sparse_identity.ps1"),
+        );
+    }
+    #[cfg(debug_assertions)]
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("sparse")
+            .join("register_sparse_identity.ps1"),
+    );
 
     for cand in candidates {
         if cand.exists() {

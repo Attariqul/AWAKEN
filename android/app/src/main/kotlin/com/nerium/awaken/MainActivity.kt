@@ -1,6 +1,7 @@
 package com.nerium.awaken
 
 import android.app.AppOpsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -14,11 +15,19 @@ import io.flutter.plugin.common.MethodChannel
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val SCREEN_TIME_CHANNEL = "com.nerium.awaken/screen_time"
+        private const val EVENT_ACTIVITY_RESUMED = 1 // MOVE_TO_FOREGROUND
+        private const val EVENT_ACTIVITY_PAUSED = 2 // MOVE_TO_BACKGROUND
+        private const val EVENT_SCREEN_NON_INTERACTIVE = 16
+        private const val EVENT_ACTIVITY_STOPPED = 23
+        private const val EVENT_DEVICE_SHUTDOWN = 26
     }
+
+    private val bgExecutor = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -32,10 +41,22 @@ class MainActivity : FlutterActivity() {
                     openUsageAccessSettings()
                     result.success(true)
                 }
-                "queryScreenTime14d" -> result.success(queryScreenTime14d())
+                "queryScreenTime14d" -> {
+                    bgExecutor.execute {
+                        val data = queryScreenTime14d()
+                        runOnUiThread {
+                            result.success(data)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onDestroy() {
+        bgExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     private fun hasUsageAccess(): Boolean {
@@ -82,46 +103,95 @@ class MainActivity : FlutterActivity() {
             val pm = packageManager
             val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-            val cal = Calendar.getInstance()
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            // Keep today + previous 13 days = 14 local days
-            cal.add(Calendar.DAY_OF_YEAR, -13)
+            val nowMs = System.currentTimeMillis()
+            val startCal = Calendar.getInstance()
+            startCal.set(Calendar.HOUR_OF_DAY, 0)
+            startCal.set(Calendar.MINUTE, 0)
+            startCal.set(Calendar.SECOND, 0)
+            startCal.set(Calendar.MILLISECOND, 0)
+            // Keep today + previous 13 local days = 14 local days
+            startCal.add(Calendar.DAY_OF_MONTH, -13)
+            val windowStartMs = startCal.timeInMillis
 
+            val dayMsByDate = mutableMapOf<String, MutableMap<String, Long>>()
+            val activeStarts = mutableMapOf<String, Long>()
             val labelCache = mutableMapOf<String, String>()
 
-            for (i in 0 until 14) {
-                val dayStart = cal.timeInMillis
-                val dayEnd = dayStart + 86_400_000L - 1L
-                val dateKey = dateFmt.format(cal.time)
-                val stats = usm.queryUsageStats(
-                    UsageStatsManager.INTERVAL_DAILY,
-                    dayStart,
-                    dayEnd,
-                ) ?: emptyList()
-
-                var dayTotalSec = 0L
-                val appMap = mutableMapOf<String, Long>()
-                for (entry in stats) {
-                    val sec = entry.totalTimeInForeground / 1000L
-                    if (sec <= 0L) continue
-                    val pkg = entry.packageName ?: continue
-                    val label = labelCache.getOrPut(pkg) {
-                        resolveFriendlyAppName(pm, pkg)
+            fun addInterval(pkg: String, rawStart: Long, rawEnd: Long) {
+                var s = maxOf(rawStart, windowStartMs)
+                val endClamped = minOf(rawEnd, nowMs)
+                if (endClamped <= s) return
+                val label = labelCache.getOrPut(pkg) { resolveFriendlyAppName(pm, pkg) }
+                val c = Calendar.getInstance()
+                while (s < endClamped) {
+                    c.timeInMillis = s
+                    val key = dateFmt.format(c.time)
+                    c.set(Calendar.HOUR_OF_DAY, 0)
+                    c.set(Calendar.MINUTE, 0)
+                    c.set(Calendar.SECOND, 0)
+                    c.set(Calendar.MILLISECOND, 0)
+                    c.add(Calendar.DAY_OF_MONTH, 1)
+                    val nextMidnight = c.timeInMillis
+                    val segEnd = minOf(endClamped, nextMidnight)
+                    val dur = segEnd - s
+                    if (dur > 0L) {
+                        val bucket = dayMsByDate.getOrPut(key) { mutableMapOf() }
+                        bucket[label] = (bucket[label] ?: 0L) + dur
                     }
-                    dayTotalSec += sec
-                    appMap[label] = (appMap[label] ?: 0L) + sec
+                    s = segEnd
                 }
+            }
 
+            // Use queryEvents partitioned at exact local midnight to eliminate UTC INTERVAL_DAILY double-counting.
+            val events = usm.queryEvents(windowStartMs, nowMs)
+            val event = UsageEvents.Event()
+            while (events != null && events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val ts = event.timeStamp
+                val pkg = event.packageName
+                when (event.eventType) {
+                    EVENT_ACTIVITY_RESUMED -> {
+                        if (!pkg.isNullOrEmpty()) {
+                            activeStarts.putIfAbsent(pkg, ts)
+                        }
+                    }
+                    EVENT_ACTIVITY_PAUSED, EVENT_ACTIVITY_STOPPED -> {
+                        if (!pkg.isNullOrEmpty()) {
+                            val start = activeStarts.remove(pkg)
+                            if (start != null && ts > start) {
+                                addInterval(pkg, start, ts)
+                            }
+                        }
+                    }
+                    EVENT_SCREEN_NON_INTERACTIVE, EVENT_DEVICE_SHUTDOWN -> {
+                        for ((activePkg, start) in activeStarts) {
+                            if (ts > start) addInterval(activePkg, start, ts)
+                        }
+                        activeStarts.clear()
+                    }
+                }
+            }
+            // Close still-foreground apps at query time
+            for ((activePkg, start) in activeStarts) {
+                if (nowMs > start) addInterval(activePkg, start, nowMs)
+            }
+
+            for ((dateKey, appMsMap) in dayMsByDate) {
+                val appSecMap = mutableMapOf<String, Long>()
+                var dayTotalSec = 0L
+                for ((label, ms) in appMsMap) {
+                    val sec = ms / 1000L
+                    if (sec > 0L) {
+                        appSecMap[label] = sec
+                        dayTotalSec += sec
+                    }
+                }
                 if (dayTotalSec > 0L) {
                     output[dateKey] = mapOf(
                         "active_seconds" to dayTotalSec,
-                        "apps" to appMap,
+                        "apps" to appSecMap,
                     )
                 }
-                cal.add(Calendar.DAY_OF_YEAR, 1)
             }
         } catch (_: Throwable) {
             // Do not crash on OEM ROMs (HyperOS/MIUI) with restricted UsageStats behavior.

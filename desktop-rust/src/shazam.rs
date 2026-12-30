@@ -24,7 +24,6 @@ pub struct ShazamMatch {
     pub title: String,
     pub artist: String,
     pub offset_sec: f64,
-    pub cover_url: Option<String>,
     pub cover_bytes: Option<Vec<u8>>,
 }
 
@@ -192,8 +191,8 @@ impl SignatureGenerator {
     }
 
     fn do_peak_recognition(&mut self) {
-        let fft_m46 = self.fft_outputs[(self.fft_pos + 256 - 46) & 255];
-        let fft_m49 = self.spread_ffts[(self.spread_pos + 256 - 49) & 255];
+        let fft_m46 = &self.fft_outputs[(self.fft_pos + 256 - 46) & 255];
+        let fft_m49 = &self.spread_ffts[(self.spread_pos + 256 - 49) & 255];
         let fft_pass = (self.spread_written - 46) as u32;
 
         const NB_OFFSETS: [isize; 8] = [-10, -7, -4, -3, 1, 2, 5, 8];
@@ -267,6 +266,7 @@ impl SignatureGenerator {
         }
     }
 
+    #[cfg(test)]
     pub fn encode_binary(&self) -> Vec<u8> {
         encode_signature_binary(self.number_samples, &self.bands)
     }
@@ -366,10 +366,7 @@ pub async fn recognize_pcm_16k_mono(samples: &[i16]) -> Result<Option<ShazamMatc
         "https://amp.shazam.com/discovery/v5/en/US/iphone/-/tag/{uuid_a}/{uuid_b}"
     );
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::ai_tokens::shared_http_client()?;
 
     let payload = json!({
         "timezone": "Asia/Jakarta",
@@ -401,17 +398,17 @@ pub async fn recognize_pcm_16k_mono(samples: &[i16]) -> Result<Option<ShazamMatc
         .header("Accept-Language", "en")
         .header("User-Agent", "Shazam/3685 CFNetwork/1197 Darwin/20.0.0")
         .json(&payload)
+        .timeout(Duration::from_secs(6))
         .send()
         .await
-        .map_err(|e| format!("Shazam request error: {e}"))?;
+        .map_err(|e| format!("Shazam request error: {}", crate::ai_tokens::sanitize_reqwest_err(e)))?;
 
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("Shazam HTTP {status}"));
     }
 
-    let val: serde_json::Value = resp
-        .json()
+    let val: serde_json::Value = crate::ai_tokens::read_json_capped(resp)
         .await
         .map_err(|e| format!("Shazam JSON error: {e}"))?;
 
@@ -448,7 +445,7 @@ pub async fn recognize_pcm_16k_mono(samples: &[i16]) -> Result<Option<ShazamMatc
         .and_then(|i| i.get("coverart").or_else(|| i.get("coverarthq")))
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| s.starts_with("http"))
+        .filter(|s| crate::ai_tokens::is_https_url(s))
         .map(str::to_string);
 
     let mut cover_bytes = None;
@@ -460,9 +457,12 @@ pub async fn recognize_pcm_16k_mono(samples: &[i16]) -> Result<Option<ShazamMatc
             .await
         {
             if c_resp.status().is_success() {
-                if let Ok(bytes) = c_resp.bytes().await {
-                    if !bytes.is_empty() && bytes.len() <= 512 * 1024 {
-                        cover_bytes = Some(bytes.to_vec());
+                if let Ok(bytes) =
+                    crate::ai_tokens::read_response_capped(c_resp, crate::ai_tokens::MAX_IMAGE_BYTES)
+                        .await
+                {
+                    if !bytes.is_empty() {
+                        cover_bytes = Some(bytes);
                     }
                 }
             }
@@ -473,7 +473,6 @@ pub async fn recognize_pcm_16k_mono(samples: &[i16]) -> Result<Option<ShazamMatc
         title,
         artist,
         offset_sec,
-        cover_url,
         cover_bytes,
     }))
 }

@@ -16,11 +16,26 @@ struct Args {
     generate_icons: Option<PathBuf>,
     #[arg(long)]
     probe_discord_song: Option<PathBuf>,
+    #[arg(long)]
+    restore_taskbar: bool,
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    explorer: Option<PathBuf>,
+    #[arg(long)]
+    toggle_launcher: bool,
+    #[arg(long)]
+    toggle_start_menu: bool,
+    #[arg(long)]
+    toggle_console: bool,
+    #[arg(long)]
+    toggle_taskbar: bool,
+    #[arg(long)]
+    toggle_island: bool,
 }
 
 fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        awaken_desktop_lib::restore_windows_taskbar_emergency();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let data_dir = dir.join("data");
@@ -56,13 +71,20 @@ fn install_panic_hook() {
 fn main() {
     install_panic_hook();
     let args = Args::parse();
-    if let Err(err) = awaken_desktop_lib::run_app(
-        args.background,
-        args.relaunch,
-        args.render_preview,
-        args.generate_icons,
-        args.probe_discord_song,
-    ) {
+    if let Err(err) = awaken_desktop_lib::run_app(awaken_desktop_lib::RunOptions {
+        background: args.background,
+        relaunch: args.relaunch,
+        render_preview: args.render_preview,
+        generate_icons: args.generate_icons,
+        probe_discord_song: args.probe_discord_song,
+        restore_taskbar: args.restore_taskbar,
+        explorer: args.explorer,
+        toggle_launcher: args.toggle_launcher,
+        toggle_start_menu: args.toggle_start_menu,
+        toggle_console: args.toggle_console,
+        toggle_taskbar: args.toggle_taskbar,
+        toggle_island: args.toggle_island,
+    }) {
         eprintln!("AWAKEN error: {err}");
         std::process::exit(1);
     }

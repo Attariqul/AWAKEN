@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AWAKEN File Explorer
+Comment=Standalone multi-tab Obsidian Carbon file explorer with ZIP preview
+Exec=awaken-desktop --explorer %f
+Icon=awaken-desktop
+Terminal=false
+Categories=System;FileManager;Utility;
+MimeType=inode/directory;
+StartupWMClass=id.awaken.explorer
+Keywords=files;explorer;folder;zip;awaken;
